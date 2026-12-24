@@ -4,19 +4,19 @@ namespace writer
 // ---- Writing ---------------------------------------------------------------------------------
 
 @inline(never)
-priv fn word(mut o: Vec<u8>, w: str, n: i64) {
+pub fn word(mut o: Vec<u8>, w: str, n: i64) {
     o.push('\\')
     o.push_str(w)
     o.push_i64(n)
 }
 
-priv fn colour_no(mut cs: Vec<u32>, c: u32) -> i64 {
+pub fn colour_no(mut cs: Vec<u32>, c: u32) -> i64 {
     for i in 0..cs.len() { if cs[i] == c { return i.to_i64() + 1 } }
     cs.push(c)
     cs.len().to_i64()
 }
 
-priv fn put_text(mut o: Vec<u8>, c: u16) {
+pub fn put_text(mut o: Vec<u8>, c: u16) {
     if c == 9 { o.push_str("\\tab ") } else if c == '\\' || c == '{' || c == '}' {
         o.push('\\')
         o.push(c.to_u8())
@@ -42,7 +42,7 @@ priv fn put_run_style(mut o: Vec<u8>, s: Style, mut cs: Vec<u32>) {
 }
 
 /// The control words of the number styles, and of a paragraph's four borders.
-priv const PN: [str; 5] = ["pndec", "pnlcltr", "pnucltr", "pnlcrm", "pnucrm"]
+pub const PN: [str; 5] = ["pndec", "pnlcltr", "pnucltr", "pnlcrm", "pnucrm"]
 priv const SIDES: [str; 4] = ["brdrb", "brdrt", "brdrl", "brdrr"]
 
 priv fn put_para_style(mut o: Vec<u8>, f: PFmt, num: u32, tabs: Vec<i32>, mut cs: Vec<u32>) {
@@ -91,7 +91,7 @@ priv fn put_para_style(mut o: Vec<u8>, f: PFmt, num: u32, tabs: Vec<i32>, mut cs
 }
 
 /// Counts list items by level.
-priv fn count_item(mut nums: Vec<u32>, f: PFmt) -> u32 {
+pub fn count_item(mut nums: Vec<u32>, f: PFmt) -> u32 {
     let lv = std.num.min(f.indent.to_u64(), 15)
     if f.list == 2 {
         nums[lv] += 1

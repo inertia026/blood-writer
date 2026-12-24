@@ -212,6 +212,8 @@ pub struct Doc {
     dirty: bool = false
     /// Set when an opened file held things this app cannot keep.
     lossy: bool = false
+    /// The mark between the values of a CSV file.
+    sep: u16 = ','
 }
 
 pub fn Pos.before(a: Pos, b: Pos) -> bool { a.p < b.p || (a.p == b.p && a.i < b.i) }

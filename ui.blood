@@ -381,8 +381,8 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
             if a.saving {
                 let w = s.w
                 s.field(C_FIELD0 + F_NAME, "File name")
-                s.w = a.px(210)
-                if a.pdf_out { s.out.push(Ctl { id: 0, q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(32) }, kind: .Say, text: "PDF file" }) } else { s.grid(.Button, 3, 32, [(C_KIND0, 0, "DOCX"), (C_KIND0 + 1, 0, "RTF"), (C_KIND0 + 2, 0, "TXT")]) }
+                s.w = a.px(290)
+                if a.pdf_out { s.out.push(Ctl { id: 0, q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(32) }, kind: .Say, text: "PDF file" }) } else { s.grid(.Button, 5, 32, [(C_KIND0, 0, "DOCX"), (C_KIND0 + 1, 0, "RTF"), (C_KIND0 + 2, 0, "TXT"), (C_KIND0 + 3, 0, "CSV"), (C_KIND0 + 4, 0, "MD")]) }
                 s.w = w
             }
         }
@@ -496,7 +496,7 @@ pub fn App.lit(a: App, id: u32, now: Style, f: PFmt) -> bool {
             if id >= C_MARGIN0 && id < C_MARGIN0 + 3 { return a.here() == a.here().even([720u32, 1440, 2160][(id - C_MARGIN0).to_u64()]) }
             if id >= C_PAPERSIZE0 && id < C_PAPERSIZE0 + 5 { return std.num.min(a.here().w, a.here().h) == PAPERS[(id - C_PAPERSIZE0).to_u64()].1 && std.num.max(a.here().w, a.here().h) == PAPERS[(id - C_PAPERSIZE0).to_u64()].2 }
             if id >= C_THEME0 && id < C_THEME0 + 8 { return a.look == (id - C_THEME0).to_u64() }
-            if id >= C_KIND0 && id < C_KIND0 + 3 { return a.save_kind == id - C_KIND0 }
+            if id >= C_KIND0 && id < C_KIND0 + 5 { return a.save_kind == id - C_KIND0 }
             if id >= C_PRINTER0 && id < C_PRINTER0 + 6 { return a.printer == (id - C_PRINTER0).to_u64() }
             if id >= C_FILE0 { return a.file_at == (id - C_FILE0).to_i32() }
             if id >= C_PAPER0 && id < C_PAPER0 + 24 { return a.here().paper == SOFTS[(id - C_PAPER0).to_u64()] || (id == C_PAPER0 && a.here().paper == 0xFFFFFF) }

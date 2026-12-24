@@ -507,3 +507,66 @@ test "each part keeps its own header and footer" {
         }
     }
 }
+
+test "CSV keeps values, quotes and its own separator" {
+    let text = "Name,Price\r\n\"Khan, Ali\",0045\r\n\"say \"\"hi\"\"\",\"two\nlines\"\r\n"
+    let .Some(d) = read_csv(std.bytes.of_str(text)) else { assert false; return }
+    assert d.paras[0].f.cols == 2 && from16(d.paras[2].text) == "Khan, Ali" && from16(d.paras[3].text) == "0045"
+    assert std.text.from_utf8_lossy(write_csv(d)) == text
+    let .Some(e) = read_csv(b"a;b,c;d\n;;") else { assert false; return }
+    assert std.text.from_utf8_lossy(write_csv(e)) == "a;b,c;d\r\n;;\r\n"
+    assert read_csv(b"") is .None
+    let wide = ""
+    for k in 0..70 { wide.push("x,") }
+    assert read_csv(std.bytes.of_str(wide)) is .None
+}
+
+test "Markdown comes back as it was written" {
+    let text = "# Head *x*\n\nSome **bold *both*** and `code_x` ~~out~~ a\\*b snake_case https://example.com/a\n\n- one\n- two [link](https://example.com/b)\n    - deep\n\n1. first\n2. second\n\n> quoted\n\n```\nlet x = *y*;\n```\n\n| A | B |\n| --- | --: |\n| 1 | a \\| b |\n\nline  \nnext\n\n---\n\nend\n"
+    let d = read_md(std.bytes.of_str(text))
+    assert !d.lossy && std.text.from_utf8_lossy(write_md(d)) == text
+    assert d.paras[0].f.head == 1 && d.style(d.paras[0].st[5]).flags & ITALIC != 0
+    for t in ["", "#", "|", "||\n|-|", "- ", "1.", "[", "[]()", "![", "**", "`", "```", ">", "<", "\\", "---\n---", "[a](b", "*a", "- [ ] ", "|a|\n|-|\n||||"] {
+        let e = read_md(std.bytes.of_str(t))
+        let _ = write_md(e)
+    }
+}
+
+priv fn put_number(mut b: Vec<u8>, at: u64, v: u64, n: u64) { for k in 0..n { b[at + k] = (v >> (k * 8) & 255).to_u8() } }
+
+/// The least a DOC file can be: a header, a sector list, a folder and two streams.
+priv fn small_doc(text: str) -> Vec<u8> {
+    let b = Vec.zeroed_u8(512 * 19)
+    for x in [(0u64, 0xE011CFD0u64, 4u64), (30, 9, 2), (32, 6, 2), (44, 1, 4), (48, 1, 4), (56, 4096, 4), (60, 0xFFFFFFFE, 4), (68, 0xFFFFFFFE, 4)] { put_number(mut b, x.0, x.1, x.2) }
+    for k in 1..109u64 { put_number(mut b, 76 + k * 4, 0xFFFFFFFF, 4) }
+    // Sector 0 lists sectors, 1 is the folder, 2 to 9 the text and 10 to 17 the tables.
+    for k in 0..128u64 { put_number(mut b, 512 + k * 4, if k < 2 || k == 9 || k == 17 { 0xFFFFFFFE } else if k < 17 { k + 1 } else { 0xFFFFFFFF }, 4) }
+    for x in [(0u64, "Root Entry", 5u64, 1u64, 0xFFFFFFFEu64, 0u64), (1, "WordDocument", 2, 2, 2, 4096), (2, "0Table", 2, 0xFFFFFFFF, 10, 4096)] {
+        let at = 1024 + x.0 * 128
+        for k in 0..x.1.len() { b[at + k * 2] = x.1.byte(k) }
+        put_number(mut b, at + 66, x.2, 1)
+        put_number(mut b, at + 68, 0xFFFFFFFF, 4)
+        put_number(mut b, at + 72, if x.0 == 1 { x.3 } else { 0xFFFFFFFF }, 4)
+        put_number(mut b, at + 76, if x.0 == 0 { 1 } else { 0xFFFFFFFF }, 4)
+        put_number(mut b, at + 116, x.4, 4)
+        put_number(mut b, at + 120, x.5, 4)
+    }
+    let n = text.len()
+    for x in [(0u64, 0xA5ECu64, 2u64), (2, 193, 2), (0x4C, n, 4), (0x1A2, 0, 4), (0x1A6, 21, 4)] { put_number(mut b, 1536 + x.0, x.1, x.2) }
+    for k in 0..n { b[1536 + 2048 + k] = text.byte(k) }
+    // One piece holds all the text, a byte a character.
+    for x in [(0u64, 2u64, 1u64), (1, 16, 4), (5, 0, 4), (9, n, 4), (15, 0x40000000 + 4096, 4)] { put_number(mut b, 5632 + x.0, x.1, x.2) }
+    b
+}
+
+test "old Word files are read, and damaged ones never crash" {
+    let whole = small_doc("First line\rSecond \x13 PAGE \x14one\x15 end\r")
+    let d = read_old(whole)?
+    assert from16(d.paras[0].text) == "First line" && d.paras[1].text.len() == 12 && d.style(d.paras[1].st[7]).field == 1
+    for k in 0..whole.len() / 5 {
+        let q = whole.clone()
+        q[k * 5] = q[k * 5] ^ 0xA5
+        let _ = try read_old(q)
+    }
+    for k in 0..19u64 { let _ = try read_old(whole.view_of()[..k * 512]) }
+}

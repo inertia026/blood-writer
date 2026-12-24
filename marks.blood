@@ -1,0 +1,818 @@
+/// Reading and writing CSV tables and Markdown.
+namespace writer
+
+// ---- CSV -------------------------------------------------------------------------------------
+
+/// Reads a table of values as one table, or gives nothing when it is empty or too wide for one.
+pub fn read_csv(bytes: [u8]) -> Option<Doc> {
+    let u = decode_text(bytes)
+    // The mark that splits the first line most often is the one between values.
+    let marks: [u16; 4] = [',', ';', 9, '|']
+    let seen: [u64; 4] = [0, 0, 0, 0]
+    let quoted = false
+    for c in u {
+        if c == '"' { quoted = !quoted }
+        if quoted { continue }
+        if c == 10 || c == 13 { break }
+        for k in 0..4u64 { if c == marks[k] { seen[k] += 1 } }
+    }
+    let best: u64 = 0
+    for k in 1..4u64 { if seen[k] > seen[best] { best = k } }
+    let sep = marks[best]
+    let rows: Vec<Vec<Vec<u16>>> = []
+    let row: Vec<Vec<u16>> = []
+    let cell: Vec<u16> = []
+    let i: u64 = 0
+    let fresh = true
+    quoted = false
+    while i < u.len() {
+        let c = u[i]
+        i += 1
+        if quoted {
+            if c != '"' { cell.push(c) } else if i < u.len() && u[i] == '"' {
+                cell.push(c)
+                i += 1
+            } else { quoted = false }
+            continue
+        }
+        if c == '"' && fresh {
+            quoted = true
+            fresh = false
+        } else if c == sep {
+            row.push(std.mem.replace(mut cell, []))
+            fresh = true
+        } else if c == 10 || c == 13 {
+            if c == 13 && i < u.len() && u[i] == 10 { i += 1 }
+            row.push(std.mem.replace(mut cell, []))
+            rows.push(std.mem.replace(mut row, []))
+            fresh = true
+        } else {
+            cell.push(c)
+            fresh = false
+        }
+    }
+    if !fresh || row.len() > 0 {
+        row.push(move cell)
+        rows.push(move row)
+    }
+    let cols: u64 = 0
+    for r in rows { cols = std.num.max(cols, r.len()) }
+    if cols == 0 || cols > 63 { return .None }
+    let d = Doc.for_load()
+    d.sep = sep
+    let size: u32 = if cols > 8 { 16 } else { 20 }
+    let plain = d.style_id(Style { size, ..Style {} })
+    let bold = d.style_id(Style { size, flags: BOLD, ..Style {} })
+    // Columns are as wide as their longest value, within reason.
+    let widths: Vec<i32> = Vec.filled(cols + 1, 0)
+    let all: i32 = 0
+    for k in 0..cols {
+        let most: u64 = 3
+        for r in rows { if k < r.len() { most = std.num.max(most, r[k].len()) } }
+        widths[k + 1] = std.num.min(most, 40).to_i32() * (size.to_i32() * 6) + 300
+        all += widths[k + 1]
+    }
+    if all > d.page.room() {
+        d.page = Page { w: d.page.h, h: d.page.w, left: 720, right: 720, top: 720, bottom: 720, head: 360, foot: 360, ..d.page }
+        // What is wider than the page shares it out.
+        let room = d.page.room()
+        if all > room { for k in 1..cols + 1 { widths[k] = std.num.max(widths[k] * room / all, 100) } }
+    }
+    let grid = list_no(mut d.grids, widths)
+    for r in 0..rows.len() {
+        for k in 0..cols {
+            let f = PFmt { after: 0, space: 100, table: 1, row: r.to_u32(), col: k.to_u32(), cols: cols.to_u32(), grid }
+            let id = if r == 0 && rows.len() > 1 { bold } else { plain }
+            let q = Para.empty(f, id)
+            if k < rows[r].len() {
+                for c in rows[r][k] {
+                    if c == 13 { continue }
+                    if c == 10 {
+                        d.paras.push(std.mem.replace(mut q, Para.empty(f, id)))
+                        continue
+                    }
+                    q.text.push(if c < 32 && c != 9 { 32 } else if c == OBJ { 0xFFFD } else { c })
+                    q.st.push(id)
+                }
+            }
+            d.paras.push(move q)
+        }
+    }
+    d.finish_load()
+    .Some(move d)
+}
+
+/// Adds a value, in quotes if it needs them.
+@inline(never)
+priv fn put_value(mut o: Vec<u16>, v: Vec<u16>, sep: u16) {
+    let quote = v.len() > 0 && (v[0] == 32 || v[v.len() - 1] == 32)
+    for c in v { if c == sep || c == '"' || c == 10 { quote = true } }
+    if quote { o.push('"') }
+    for c in v {
+        if c == '"' { o.push(c) }
+        o.push(c)
+    }
+    if quote { o.push('"') }
+}
+
+/// Tables become rows of values, and any other paragraph a row with one.
+pub fn write_csv(d: Doc) -> Vec<u8> {
+    let o: Vec<u16> = []
+    let n = d.body()
+    let p: u64 = 0
+    while p < n {
+        let f = d.paras[p].f
+        if f.table == 0 {
+            // The empty line that always follows a table is not part of the file.
+            if p + 1 < n || d.paras[p].text.len() > 0 {
+                put_value(mut o, words_of(d.paras[p]), d.sep)
+                o.push(13)
+                o.push(10)
+            }
+            p += 1
+            continue
+        }
+        let at: u32 = 0
+        while p < n && d.paras[p].f.table == f.table && d.paras[p].f.row == f.row {
+            let c = d.paras[p].f
+            while at < c.col {
+                o.push(d.sep)
+                at += 1
+            }
+            let v = words_of(d.paras[p])
+            p += 1
+            while p < n && d.paras[p].f.same_cell(c) {
+                v.push(10)
+                v.append_copy(words_of(d.paras[p]))
+                p += 1
+            }
+            put_value(mut o, v, d.sep)
+        }
+        while at + 1 < f.cols {
+            o.push(d.sep)
+            at += 1
+        }
+        o.push(13)
+        o.push(10)
+    }
+    let out: Vec<u8> = []
+    // Excel needs the mark to read letters beyond English ones.
+    for c in o {
+        if c > 126 {
+            out = [0xEF, 0xBB, 0xBF]
+            break
+        }
+    }
+    out.push_str(from16(o))
+    out
+}
+
+/// A paragraph's text without pictures and other objects.
+@inline(never)
+priv fn words_of(p: Para) -> Vec<u16> {
+    let v: Vec<u16> = []
+    for c in p.text { if c != OBJ { v.push(c) } }
+    v
+}
+
+// ---- Reading Markdown ------------------------------------------------------------------------
+
+priv struct Md {
+    b: Build
+    code: u32
+    /// The paragraph being gathered; a 10 in it is a line break.
+    text: Vec<u16>
+    f: PFmt
+}
+
+@inline(never)
+priv fn head_fmt(head: u32) -> PFmt {
+    PFmt { head, before: if head >= 1 && head <= 3 { 200 } else { 0 }, after: if head == 7 { 0 } else if head == 0 || head == 6 { 160 } else { 80 }, indent: if head == 6 { 1 } else { 0 }, shade: if head == 7 { 0xF1F3F9 } else { NO_COLOR } }
+}
+
+/// Whether `t` goes on with `s` at `i`.
+@inline(never)
+priv fn at_text(t: [u16], i: u64, s: str) -> bool {
+    if i + s.len() > t.len() { return false }
+    for k in 0..s.len() { if t[i + k] != s.byte(k).to_u16() { return false } }
+    true
+}
+
+priv fn is_digit(c: u16) -> bool { c >= '0' && c <= '9' }
+priv fn is_letter(c: u16) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// How many times `c` stands at `i`.
+@inline(never)
+priv fn run_of(t: [u16], i: u64, c: u16) -> u64 {
+    let n: u64 = 0
+    while i + n < t.len() && t[i + n] == c { n += 1 }
+    n
+}
+
+/// A line of three or more of `c`, with nothing else but spaces.
+@inline(never)
+priv fn only(t: [u16], c: u16) -> bool {
+    let n: u64 = 0
+    for x in t { if x == c { n += 1 } else if x != 32 { return false } }
+    n >= 3
+}
+
+@inline(never)
+priv fn trimmed(t: [u16]) -> Vec<u16> {
+    let (a, b) = (0u64, t.len())
+    while a < b && (t[a] == 32 || t[a] == 9) { a += 1 }
+    while b > a && (t[b - 1] == 32 || t[b - 1] == 9) { b -= 1 }
+    t[a..b].to_vec()
+}
+
+/// The length of a list item's mark with the space after it, or 0.
+@inline(never)
+priv fn item_mark(t: [u16]) -> u64 {
+    if t.len() == 0 { return 0 }
+    if t[0] == '-' || t[0] == '*' || t[0] == '+' { return if t.len() == 1 { 1 } else if t[1] == 32 || t[1] == 9 { 2 } else { 0 } }
+    let n: u64 = 0
+    while n < t.len() && n < 9 && is_digit(t[n]) { n += 1 }
+    if n == 0 || n >= t.len() || !(t[n] == '.' || t[n] == ')') { return 0 }
+    if n + 1 == t.len() { n + 1 } else if t[n + 1] == 32 || t[n + 1] == 9 { n + 2 } else { 0 }
+}
+
+/// The cells of a table line.
+@inline(never)
+priv fn cells_of(t: [u16]) -> Vec<Vec<u16>> {
+    let out: Vec<Vec<u16>> = []
+    let now: Vec<u16> = []
+    let line = trimmed(t)
+    let i: u64 = if line.len() > 0 && line[0] == '|' { 1 } else { 0 }
+    let open = true
+    while i < line.len() {
+        open = true
+        if line[i] == '\\' && i + 1 < line.len() {
+            if line[i + 1] != '|' { now.push('\\') }
+            now.push(line[i + 1])
+            i += 2
+            continue
+        }
+        if line[i] == '|' {
+            out.push(trimmed(now))
+            now = []
+            open = false
+        } else { now.push(line[i]) }
+        i += 1
+    }
+    if open { out.push(trimmed(now)) }
+    out
+}
+
+/// The alignment of each column when the line is the one under a table's heading.
+priv fn table_rule(t: [u16]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let bar = false
+    for c in t {
+        if c == '|' { bar = true }
+        if !(c == '|' || c == '-' || c == ':' || c == 32 || c == 9) { return [] }
+    }
+    if !bar { return [] }
+    for c in cells_of(t) {
+        if run_of(c, if c.len() > 0 && c[0] == ':' { 1 } else { 0 }, '-') == 0 { return [] }
+        let (l, r) = (c[0] == ':', c[c.len() - 1] == ':')
+        out.push(if l && r { CENTER } else if r { RIGHT } else { LEFT })
+    }
+    out
+}
+
+@inline(never)
+priv fn Md.flush(mut m: Md) {
+    if m.text.len() == 0 { return }
+    let t = std.mem.replace(mut m.text, [])
+    let s = head_look(m.f.head, Style {})
+    if m.f.head == 0 { s = Style {} }
+    m.inline(t, s, 0)
+    let f = m.f
+    m.b.end_para(f, s)
+}
+
+priv fn Md.code_line(mut m: Md, t: [u16]) {
+    let s = Style { font: m.code, ..head_look(7, Style {}) }
+    m.put_all(t, s)
+    m.b.end_para(head_fmt(7), s)
+}
+
+@inline(never)
+priv fn Md.put_all(mut m: Md, t: [u16], s: Style) {
+    let i: u64 = 0
+    while i < t.len() {
+        let (c, n) = scalar_at(t, i)
+        m.b.put(c, s)
+        i += n
+    }
+}
+
+/// The place of the bracket that closes the one at `i`, or the end of the text.
+@inline(never)
+priv fn closing(t: [u16], i: u64, open: u16, shut: u16) -> u64 {
+    let deep: u64 = 0
+    let k = i
+    while k < t.len() {
+        if t[k] == '\\' { k += 1 } else if t[k] == open { deep += 1 } else if t[k] == shut {
+            deep -= 1
+            if deep == 0 { return k }
+        }
+        k += 1
+    }
+    t.len()
+}
+
+/// Whether a mark of `n` times `c` ends something after `i`.
+priv fn ends_later(t: [u16], i: u64, c: u16, n: u64) -> bool {
+    let k = i
+    while k < t.len() {
+        if t[k] == '\\' {
+            k += 2
+            continue
+        }
+        let r = run_of(t, k, c)
+        if r >= n && k > i && t[k - 1] != 32 { return true }
+        k += std.num.max(r, 1)
+    }
+    false
+}
+
+priv const ENTITIES: [(str, u32); 6] = [("&amp;", 38), ("&lt;", 60), ("&gt;", 62), ("&quot;", 34), ("&#39;", 39), ("&nbsp;", 0xA0)]
+
+/// Adds text with its marks for bold, links and so on turned into formatting.
+@inline(never)
+priv fn Md.inline(mut m: Md, t: [u16], base: Style, depth: u32) {
+    let n = t.len()
+    let on: u32 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = t[i]
+        let s = Style { flags: base.flags | on, ..base }
+        if c == 10 {
+            // A line of its own under the same item.
+            let f = m.f
+            m.b.end_para(PFmt { after: 0, ..f }, s)
+            if f.list != 0 { m.f = PFmt { indent: f.indent + 1, list: 0, ..f } }
+            i += 1
+            continue
+        }
+        if c == '\\' && i + 1 < n && t[i + 1] > 32 && t[i + 1] < 127 && !is_letter(t[i + 1]) && !is_digit(t[i + 1]) {
+            m.b.put(t[i + 1].to_u32(), s)
+            i += 2
+            continue
+        }
+        if c == '`' {
+            let k = run_of(t, i, c)
+            let e = i + k
+            while e < n && run_of(t, e, c) != k { e += std.num.max(run_of(t, e, c), 1) }
+            if e < n {
+                let inner = t[i + k..e].to_vec()
+                if inner.len() > 2 && inner[0] == 32 && inner[inner.len() - 1] == 32 { inner = trimmed(inner) }
+                m.put_all(inner, Style { font: m.code, ..s })
+                i = e + k
+                continue
+            }
+            for x in 0..k { m.b.put('`', s) }
+            i += k
+            continue
+        }
+        if c == '*' || c == '_' || c == '~' {
+            let k = run_of(t, i, c)
+            let before: u16 = if i > 0 { t[i - 1] } else { 32 }
+            let after: u16 = if i + k < n { t[i + k] } else { 32 }
+            let inside = c == '_' && char_class(before) == 1 && char_class(after) == 1
+            i += k
+            while k > 0 {
+                let want: u64 = if k >= 2 { 2 } else { 1 }
+                let flag = if c == '~' { STRIKE } else if want == 2 { BOLD } else { ITALIC }
+                if !inside && (c != '~' || want == 2) && on & flag != 0 && before != 32 {
+                    on = on & ~flag
+                } else if !inside && (c != '~' || want == 2) && on & flag == 0 && after != 32 && after != 10 && ends_later(t, i, c, want) {
+                    on = on | flag
+                } else { for x in 0..want { m.b.put(c.to_u32(), s) } }
+                k -= want
+            }
+            continue
+        }
+        let picture = c == '!' && i + 1 < n && t[i + 1] == '['
+        if (c == '[' || picture) && depth < 6 {
+            let a = if picture { i + 1 } else { i }
+            let e = closing(t, a, '[', ']')
+            if e + 1 < n && t[e + 1] == '(' {
+                let z = closing(t, e + 1, '(', ')')
+                if z < n {
+                    let at = trimmed(t[e + 2..z])
+                    // A title may follow the address.
+                    let cut: u64 = 0
+                    while cut < at.len() && at[cut] != 32 { cut += 1 }
+                    let url = from16(at.view_of()[..cut])
+                    if url.starts_with("<") && url.ends_with(">") { url = url[1..url.len() - 1].clone() }
+                    let label = t[a + 1..e].to_vec()
+                    if picture {
+                        m.b.d.lossy = true
+                        m.inline(label, s, depth + 1)
+                    } else {
+                        let link = if base.link != 0 { 0 } else { m.b.d.web_link(url) }
+                        m.inline(label, if link != 0 { s.with(.Link(link)) } else { s }, depth + 1)
+                    }
+                    i = z + 1
+                    continue
+                }
+            }
+            if e + 1 < n && (t[e + 1] == '[' || t[e + 1] == ':') { m.b.d.lossy = true }
+        }
+        if c == '<' && i + 1 < n {
+            let e = i
+            while e < n && t[e] != '>' { e += 1 }
+            let inner = from16(t[i + 1..e])
+            if e < n && (inner == "br" || inner == "br/" || inner == "br /") {
+                m.b.put(32, s)
+                i = e + 1
+                continue
+            }
+            if e < n && (inner.starts_with("http://") || inner.starts_with("https://") || inner.starts_with("mailto:")) {
+                let link = m.b.d.web_link(inner)
+                m.put_all(t[i + 1..e], s.with(.Link(link)))
+                i = e + 1
+                continue
+            }
+            // Web page code is shown as it stands.
+            if e < n && (is_letter(t[i + 1]) || t[i + 1] == '/' || t[i + 1] == '!') { m.b.d.lossy = true }
+        }
+        if c == '&' {
+            let found = false
+            for x in ENTITIES {
+                if !found && at_text(t, i, x.0) {
+                    m.b.put(x.1, s)
+                    i += x.0.len()
+                    found = true
+                }
+            }
+            if found { continue }
+        }
+        if c == 'h' && base.link == 0 && (i == 0 || char_class(t[i - 1]) != 1) && (at_text(t, i, "http://") || at_text(t, i, "https://")) {
+            let e = i
+            while e < n && t[e] > 32 && t[e] != '<' && t[e] != ')' && t[e] != '*' && t[e] != '`' { e += 1 }
+            while e > i && (t[e - 1] == '.' || t[e - 1] == ',' || t[e - 1] == ';' || t[e - 1] == ':' || t[e - 1] == '!' || t[e - 1] == '?') { e -= 1 }
+            if e > i + 8 {
+                let link = m.b.d.web_link(from16(t[i..e]))
+                m.put_all(t[i..e], s.with(.Link(link)))
+                i = e
+                continue
+            }
+        }
+        let (x, k) = scalar_at(t, i)
+        m.b.put(x, s)
+        i += k
+    }
+}
+
+pub fn read_md(bytes: [u8]) -> Doc {
+    let units = decode_text(bytes)
+    let lines: Vec<Vec<u16>> = [[]]
+    for i in 0..units.len() {
+        let c = units[i]
+        if c == 10 && i > 0 && units[i - 1] == 13 { continue }
+        if c == 10 || c == 13 { lines.push([]) } else {
+            let k = lines.len() - 1
+            if c == 9 { for x in 0..4 - lines[k].len() % 4 { lines[k].push(32) } } else if c >= 32 { lines[k].push(c) }
+        }
+    }
+    let m = Md { b: Build.new(), code: 0, text: [], f: PFmt {} }
+    m.code = m.b.d.font_id("Consolas")
+    // Where the text of each open list item starts.
+    let open: Vec<u64> = []
+    let blank = true
+    let tables: u32 = 0
+    let i: u64 = 0
+    // Settings some programs keep at the top.
+    if at_text(lines[0], 0, "---") {
+        let e: u64 = 1
+        while e < lines.len() && e < 60 && !(lines[e].len() == 3 && at_text(lines[e], 0, "---")) { e += 1 }
+        if e < lines.len() && e < 60 && e > 1 && lines[1].len() > 0 {
+            for k in 0..e + 1 { m.code_line(lines[k]) }
+            m.b.d.lossy = true
+            i = e + 1
+        }
+    }
+    while i < lines.len() {
+        let line = lines[i].clone()
+        i += 1
+        let ind: u64 = run_of(line, 0, 32)
+        let t = trimmed(line)
+        if t.len() == 0 {
+            m.flush()
+            blank = true
+            continue
+        }
+        let gap = blank
+        blank = false
+        let fence = if t[0] == '`' || t[0] == '~' { run_of(t, 0, t[0]) } else { 0 }
+        if fence >= 3 && closing_free(t, fence) {
+            m.flush()
+            // The language named after the marks has no place here.
+            if t.len() > fence { m.b.d.lossy = true }
+            while i < lines.len() {
+                let x = lines[i].clone()
+                i += 1
+                let y = trimmed(x)
+                if y.len() >= fence && run_of(y, 0, t[0]) == y.len() { break }
+                m.code_line(x.view_of()[std.num.min(ind, run_of(x, 0, 32))..])
+            }
+            continue
+        }
+        if gap {
+            while open.len() > 0 && ind < open[open.len() - 1] && item_mark(t) == 0 { open.truncate(open.len() - 1) }
+            if ind >= 4 && open.len() == 0 {
+                m.code_line(line.view_of()[4..])
+                blank = true
+                continue
+            }
+        }
+        let marks = if t[0] == '#' { run_of(t, 0, '#') } else { 0 }
+        if marks >= 1 && marks <= 6 && (t.len() == marks || t[marks] == 32) {
+            m.flush()
+            open = []
+            let x = trimmed(t.view_of()[marks..])
+            let e = x.len()
+            while e > 0 && x[e - 1] == '#' { e -= 1 }
+            if e == 0 || x[e - 1] == 32 { x = trimmed(x.view_of()[..e]) }
+            if marks > 3 { m.b.d.lossy = true }
+            m.f = head_fmt(std.num.min(marks, 3).to_u32())
+            m.text = move x
+            if m.text.len() == 0 { m.b.end_para(head_fmt(1), Style {}) }
+            m.flush()
+            continue
+        }
+        if m.text.len() > 0 && m.f.head == 0 && m.f.list == 0 && (run_of(t, 0, '=') == t.len() || run_of(t, 0, '-') == t.len()) {
+            m.f = head_fmt(if t[0] == '=' { 1 } else { 2 })
+            m.flush()
+            continue
+        }
+        if only(t, '-') || only(t, '*') || only(t, '_') {
+            m.flush()
+            open = []
+            m.b.end_para(PFmt { border: 1 }, Style {})
+            continue
+        }
+        if t[0] == '>' {
+            let k: u64 = 0
+            while k < t.len() && (t[k] == '>' || t[k] == 32) { k += 1 }
+            if m.f.head != 6 || k == t.len() { m.flush() }
+            if k == t.len() { continue }
+            open = []
+            m.f = head_fmt(6)
+            if m.text.len() > 0 { m.text.push(32) }
+            m.text.append_move(t.view_of()[k..].to_vec())
+            m.stop_line(line)
+            continue
+        }
+        let mark = item_mark(t)
+        if mark != 0 && (m.text.len() == 0 || open.len() > 0 || !is_digit(t[0]) || (t[0] == '1' && !is_digit(t[1]))) {
+            m.flush()
+            while open.len() > 0 && ind < open[open.len() - 1] { open.truncate(open.len() - 1) }
+            let k = mark
+            while k < t.len() && t[k] == 32 { k += 1 }
+            m.f = PFmt { list: if is_digit(t[0]) { 2 } else { 1 }, indent: std.num.min(open.len(), 12).to_u32(), after: 60 }
+            open.push(ind + mark)
+            if at_text(t, k, "[ ] ") || at_text(t, k, "[x] ") || at_text(t, k, "[X] ") {
+                m.text.push(if t[k + 1] == 32 { 0x2610 } else { 0x2611 })
+                k += 3
+            }
+            m.text.append_move(t.view_of()[k..].to_vec())
+            if m.text.len() == 0 {
+                let f = m.f
+                m.b.end_para(f, Style {})
+            }
+            m.stop_line(line)
+            continue
+        }
+        if m.text.len() == 0 && i < lines.len() {
+            let sides = table_rule(lines[i])
+            let top = cells_of(t)
+            if sides.len() > 0 && sides.len() <= 63 && top.len() == sides.len() {
+                tables += 1
+                let row: u32 = 0
+                i += 1
+                let now = move top
+                loop {
+                    for k in 0..sides.len() {
+                        let s = Style { flags: if row == 0 { BOLD } else { 0 }, ..Style {} }
+                        m.f = PFmt { after: 0, space: 100, table: tables, row, col: k.to_u32(), cols: sides.len().to_u32(), align: sides[k] }
+                        if k < now.len() { m.inline(now[k], s, 0) }
+                        let f = m.f
+                        m.b.end_para(f, s)
+                    }
+                    if now.len() > sides.len() { m.b.d.lossy = true }
+                    row += 1
+                    if i >= lines.len() { break }
+                    let has = false
+                    for c in lines[i] { if c == '|' { has = true } }
+                    if !has { break }
+                    now = cells_of(lines[i])
+                    i += 1
+                }
+                open = []
+                continue
+            }
+        }
+        if m.text.len() == 0 { m.f = PFmt { indent: std.num.min(open.len(), 12).to_u32() } } else if m.text[m.text.len() - 1] != 10 { m.text.push(32) }
+        m.text.append_copy(t)
+        m.stop_line(line)
+    }
+    m.flush()
+    let b = move m.b
+    b.finish()
+}
+
+/// Whether a code fence's line has no such marks after the first ones.
+priv fn closing_free(t: [u16], n: u64) -> bool {
+    for k in n..t.len() { if t[k] == '`' { return false } }
+    true
+}
+
+/// Two spaces or a backslash at the end of a line keep the break after it.
+priv fn Md.stop_line(mut m: Md, line: [u16]) {
+    let n = line.len()
+    let k = m.text.len()
+    if k == 0 { return }
+    if n > 2 && line[n - 1] == 32 && line[n - 2] == 32 { m.text.push(10) } else if m.text[k - 1] == '\\' { m.text[k - 1] = 10 }
+}
+
+// ---- Writing Markdown ------------------------------------------------------------------------
+
+priv const CODE: u32 = 256
+priv const MARKS: [(u32, str); 3] = [(BOLD, "**"), (ITALIC, "*"), (STRIKE, "~~")]
+
+/// Writes a paragraph's text. `base` holds the flags its heading or table row gives anyway.
+@inline(never)
+priv fn put_words(mut o: Vec<u16>, d: Doc, p: Para, base: u32, cell: bool) {
+    let n = p.text.len()
+    let code = p.f.head == 7
+    let look: Vec<u32> = []
+    for i in 0..n {
+        let s = d.style(p.st[i])
+        let face = d.fonts[s.font.to_u64()].clone()
+        look.push(if code { 0 } else { (s.flags & (BOLD | ITALIC | STRIKE) & ~base) | (if same_name(face, "Consolas") || same_name(face, "Courier New") { CODE } else { 0 }) })
+    }
+    // Marks must touch the words they are for, so a space only keeps what both its sides have.
+    let last: u32 = 0
+    for i in 0..n { if p.text[i] == 32 || p.text[i] == 9 || p.text[i] == OBJ { look[i] = look[i] & last } else { last = look[i] } }
+    last = 0
+    for k in 0..n {
+        let i = n - 1 - k
+        if p.text[i] == 32 || p.text[i] == 9 || p.text[i] == OBJ { look[i] = look[i] & last } else { last = look[i] }
+    }
+    let on: u32 = 0
+    let link: u32 = 0
+    let skip: u64 = 0
+    for i in 0..n + 1 {
+        if i < skip { continue }
+        let want: u32 = if i < n { look[i] } else { 0 }
+        let to: u32 = if i < n && !code { d.style(p.st[i]).link } else { 0 }
+        if want != on || to != link {
+            if on & CODE != 0 { o.push('`') }
+            // What stays on outside keeps its marks; everything inside a change is closed.
+            let keep: u64 = 0
+            if to == link && (on | want) & CODE == 0 { while keep < 3 && on & MARKS[keep].0 == want & MARKS[keep].0 { keep += 1 } }
+            for k in 0..3 - keep { if on & MARKS[2 - k].0 != 0 { o.append_move(to16(MARKS[2 - k].1)) } }
+            if to != link {
+                if link != 0 {
+                    o.append_move(to16("]("))
+                    o.append_move(to16(swap_byte(swap_byte(d.links[link.to_u64() - 1], ')', "%29"), ' ', "%20")))
+                    o.push(')')
+                }
+                link = to
+                if to != 0 {
+                    // An address that is its own label needs no more than itself.
+                    let e = i
+                    while e < n && d.style(p.st[e]).link == to && look[e] == 0 { e += 1 }
+                    let url = to16(d.links[to.to_u64() - 1])
+                    if (at_text(url, 0, "http://") || at_text(url, 0, "https://")) && p.text.view_of()[i..e].to_vec() == url && (e == n || p.text[e] <= 32) {
+                        o.append_move(move url)
+                        skip = e
+                        link = 0
+                        on = 0
+                        continue
+                    }
+                    o.push('[')
+                }
+            }
+            for k in keep..3 { if want & MARKS[k].0 != 0 { o.append_move(to16(MARKS[k].1)) } }
+            if want & CODE != 0 { o.push('`') }
+            on = want
+        }
+        if i == n { break }
+        let c = p.text[i]
+        if c == OBJ { continue }
+        if !code && on & CODE == 0 {
+            let inside = i > 0 && i + 1 < n && char_class(p.text[i - 1]) == 1 && char_class(p.text[i + 1]) == 1
+            let entity = false
+            if c == '&' { for k in i + 1..std.num.min(i + 8, n) { if p.text[k] == ';' { entity = true } } }
+            let starts = i == 0 && !cell && p.f.list == 0 && (c == '#' || c == '>' || ((c == '-' || c == '+') && item_mark(p.text) != 0))
+            if c == '\\' || c == '`' || (c == '*' && !(i > 0 && i + 1 < n && p.text[i - 1] == 32 && p.text[i + 1] == 32)) || c == '[' || entity || starts || (c == '_' && !inside) || (c == '~' && i + 1 < n && p.text[i + 1] == c) || (c == ']' && link != 0) || (c == '<' && i + 1 < n && p.text[i + 1] != 32) { o.push('\\') }
+            if i > 0 && (c == '.' || c == ')') && !cell && p.f.list == 0 && item_mark(p.text) == i + 2 { o.push('\\') }
+        }
+        if c == '|' && cell { o.push('\\') }
+        if i == 0 && p.f.list != 0 && (c == 0x2610 || c == 0x2611) { o.append_move(to16(if c == 0x2610 { "[ ]" } else { "[x]" })) } else { o.push(c) }
+    }
+}
+
+pub fn write_md(d: Doc) -> Vec<u8> {
+    let o: Vec<u16> = []
+    let n = d.body()
+    let nums: Vec<u32> = Vec.filled(16, 0)
+    let p: u64 = 0
+    let fence = false
+    while p < n {
+        let f = d.paras[p].f
+        let next = if p + 1 < n { d.paras[p + 1].f } else { PFmt { head: 99 } }
+        if f.table != 0 {
+            let at: u32 = 0
+            while p < n && d.paras[p].f.table == f.table {
+                let c = d.paras[p].f
+                if at == 0 || c.row != d.paras[p - 1].f.row {
+                    at = 0
+                    o.append_move(to16("|"))
+                }
+                while at < c.col {
+                    o.append_move(to16("  |"))
+                    at += 1
+                }
+                o.push(32)
+                let first = true
+                while p < n && d.paras[p].f.same_cell(c) {
+                    if !first { o.push(32) }
+                    put_words(mut o, d, d.paras[p], if c.row == 0 { BOLD } else { 0 }, true)
+                    first = false
+                    p += 1
+                }
+                o.append_move(to16(" |"))
+                at += 1
+                if p < n && d.paras[p].f.table == f.table && d.paras[p].f.row == c.row { continue }
+                while at < f.cols {
+                    o.append_move(to16("  |"))
+                    at += 1
+                }
+                o.push(10)
+                if c.row == 0 {
+                    o.push('|')
+                    let sides: Vec<u32> = Vec.filled(f.cols.to_u64(), 0)
+                    let (a, b) = d.table_span(p - 1)
+                    for q in a..b { if d.paras[q].f.row == 0 { sides[d.paras[q].f.col.to_u64()] = d.paras[q].f.align } }
+                    for x in sides { o.append_move(to16(match x { 1 => " :-: |", 2 => " --: |", _ => " --- |" })) }
+                    o.push(10)
+                }
+            }
+            o.push(10)
+            continue
+        }
+        count_item(mut nums, f)
+        let empty = d.paras[p].text.len() == 0
+        if f.head == 7 {
+            if !fence { o.append_move(to16("```\n")) }
+            put_words(mut o, d, d.paras[p], 0, false)
+            o.push(10)
+            fence = next.head == 7
+            if !fence { o.append_move(to16("```\n\n")) }
+            p += 1
+            continue
+        }
+        if f.border == 1 && empty { o.append_move(to16("---\n\n")) } else if !empty || f.list != 0 {
+            let deep = if f.head == 0 { f.indent } else { 0 }
+            // Text that is only set in stays plain unless a list is open to hold it.
+            if f.list == 0 && deep > 0 && !under_list(d, p) { deep = 0 }
+            for k in 0..deep * 4 { o.push(32) }
+            if f.list == 1 { o.append_move(to16("- ")) }
+            if f.list == 2 {
+                let no = nums[std.num.min(f.indent, 15).to_u64()]
+                o.append_move(to16("$no. "))
+            }
+            let head = match f.head { 1 | 4 => "# ", 2 | 5 => "## ", 3 => "### ", 6 => "> ", _ => "" }
+            o.append_move(to16(head))
+            put_words(mut o, d, d.paras[p], if f.head != 0 { head_look(f.head, Style {}).flags } else { 0 }, false)
+            // Lines set close together are one paragraph with breaks in it.
+            if f.head == 0 && f.after == 0 && next.head == 0 && next.list == 0 && next.table == 0 && p + 1 < n && d.paras[p + 1].text.len() > 0 { o.append_move(to16("  \n")) } else {
+                o.push(10)
+                if f.list == 0 || next.list == 0 || (next.list != f.list && next.indent <= f.indent) { o.push(10) }
+            }
+        }
+        p += 1
+    }
+    while o.len() > 1 && o[o.len() - 1] == 10 && o[o.len() - 2] == 10 { o.truncate(o.len() - 1) }
+    let out: Vec<u8> = []
+    out.push_str(from16(o))
+    out
+}
+
+/// Whether paragraph `p` follows a list item with nothing between that ends the list.
+priv fn under_list(d: Doc, p: u64) -> bool {
+    let k = p
+    while k > 0 {
+        k -= 1
+        let f = d.paras[k].f
+        if f.list != 0 { return true }
+        if f.indent == 0 || f.table != 0 || f.head != 0 { return false }
+    }
+    false
+}

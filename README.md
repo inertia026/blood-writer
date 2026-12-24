@@ -17,7 +17,7 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and write.
 
 | | |
 |---|---|
-| Size of the whole program | **1.07 MB** (1,066,496 bytes), logo and spelling dictionary included |
+| Size of the whole program | **1.15 MB** (1,154,048 bytes), logo and spelling dictionary included |
 | Opens in | **about 0.15 seconds** |
 | Opens a 33-page Word document in | **about 0.26 seconds** |
 | Memory in use after starting | **about 31 MB** |
@@ -28,8 +28,8 @@ ready for typing.
 
 ## Why Blood is amazing
 
-- **Tiny programs.** A word processor with its own DOCX, RTF and PDF code, picture reading, font
-  drawing, spelling dictionary and interface fits in about 1 MB.
+- **Tiny programs.** A word processor with its own DOCX, DOC, RTF, CSV, Markdown and PDF code,
+  picture reading, font drawing, spelling dictionary and interface fits in about 1 MB.
 - **Real speed.** Blood compiles to native code and has no garbage collector to make it pause.
 - **It can do everything itself.** ZIP packing, PNG and JPEG reading, TrueType font drawing, page
   layout, the spell checker, even the logo: all of it here is Blood code.
@@ -37,11 +37,11 @@ ready for typing.
   notes to write.
 - **Honest functions.** A function says what it uses, such as files or the screen, in its first line.
   Tests can swap those for stand-ins, so page layout is tested without a window or a font.
-- **Tests are built in.** `blood test` runs this project's 94 tests and skips those whose result
+- **Tests are built in.** `blood test` runs this project's 97 tests and skips those whose result
   cannot have changed.
 - **One small tool.** Checking, testing and building all come from the single `blood` command, and it
   builds this Windows program from Linux.
-- **Pleasant to read.** About 14,000 lines of plain code make up the whole app.
+- **Pleasant to read.** About 16,000 lines of plain code make up the whole app.
 
 Blood is still very young (this uses version 0.0.20, a pre-alpha), which makes what it can already do
 all the more impressive.
@@ -51,7 +51,7 @@ all the more impressive.
 | ![A sideways page with a table](images/pages.png) | ![The Midnight theme](images/dark.png) |
 
 ## What it does
-- **Files:** opens and saves DOCX, RTF and TXT, exports PDF, prints, saves by itself every minute
+- **Files:** opens and saves DOCX, RTF, TXT, CSV and Markdown (MD), opens the older Word DOC, exports PDF, prints, saves by itself every minute
   (off until you turn it on), recent files, drop a file on the window, insert text from a file
 - **Text:** fonts, sizes, bold, italic, underline, double underline, strikethrough, superscript,
   subscript, text colour, highlight, change case, clear formatting, copy formatting (the paint roller)
@@ -90,7 +90,11 @@ F11 focus mode, Ctrl+wheel zoom. Double-click a page's top or bottom to edit its
 Esc goes back. Ctrl+click opens a link. Tab moves between table cells and adds a row at the end.
 
 ## Limits
-- Opens `.docx`, not the older `.doc`, and no files locked with a password.
+- Opens the older `.doc` but saves it as a new DOCX or another kind, so the original stays as it is.
+  Files from before Word 97 only give their words. No files locked with a password.
+- CSV files keep only the words. A CSV with more than 63 columns opens as plain text.
+- Markdown keeps headings, lists, bold, links, code and tables. Pictures in it are not shown.
+- CSV and Markdown files are not saved by themselves every minute, only when you save.
 - No comments, tracked changes, text boxes, charts or equations. It asks before saving over a file
   that contains them.
 - Page settings cannot change in the middle of a page. Parts of a file keep their own headers and
@@ -117,7 +121,7 @@ clipboard, the printer, handing web links to the browser, and the font files the
 
 ## Source
 `doc` document and editing, `smart` typing help and contents, `layout` line and page breaking,
-`rtf` `docx` `pdf` `build` file formats, `pack` packing, ZIP and XML, `photo` pictures, `font` fonts,
+`rtf` `docx` `old` (DOC) `marks` (CSV and Markdown) `pdf` `build` file formats, `pack` packing, ZIP and XML, `photo` pictures, `font` fonts,
 `pixel` drawing, `icons` `theme` `logo` looks, `spell` `squeeze` `dict` spelling, `win` Windows calls,
 `ui` panels and menus, `ruler` rulers and dragging edges, `draw` pages and printing, `browse` file window, `app` commands, `main` window
 and input. The word list comes from the English spelling file that ships with the Vim editor.

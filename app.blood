@@ -159,7 +159,17 @@ pub const SPACES: [u32; 6] = [100, 108, 115, 150, 200, 300]
 pub const SIZES: [u32; 17] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72, 96]
 
 @derive(Copy, Eq)
-pub enum Format { Rtf, Docx, Txt }
+pub enum Format { Rtf, Docx, Txt, Csv, Md }
+
+/// The save button for a format, counted from 0.
+pub fn Format.kind(f: Format) -> u32 { match f { .Docx => 0, .Rtf => 1, .Txt => 2, .Csv => 3, .Md => 4 } }
+/// The ending of each save button's files.
+pub const KINDS: [str; 5] = ["docx", "rtf", "txt", "csv", "md"]
+/// The save button for a file's ending, or 9.
+pub fn kind_of(x: str) -> u32 {
+    for i in 0..KINDS.len() { if x == KINDS[i] { return i.to_u32() } }
+    9
+}
 
 @derive(Copy, Eq)
 pub enum Drag { None, Text, Word, Picture, Scroll, Slider, Field, Edge }
@@ -564,10 +574,26 @@ pub fn App.read_doc(mut a: App, path: str) -> Option<(Doc, Format)> needs { Win,
         }
     }
     let x = ending(path)
-    let f: Format = if x == "rtf" { .Rtf } else if x == "docx" { .Docx } else { .Txt }
+    let f: Format = match x { "rtf" => .Rtf, "docx" => .Docx, "csv" | "tsv" => .Csv, "md" | "markdown" => .Md, _ => .Txt }
     // Trust the contents over the name when they disagree.
     if bytes.len() > 5 && bytes[0] == '{' && bytes[1] == '\\' && bytes[2] == 'r' && bytes[3] == 't' { f = .Rtf }
-    let d = try { match f { .Rtf => read_rtf(bytes)?, .Docx => read_docx(bytes)?, .Txt => read_txt(bytes) } } catch {
+    let old = is_old(bytes)
+    if old || (x == "doc" && bytes.len() > 4 && bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 3) { f = .Docx }
+    let d = try {
+        match f {
+            .Rtf => read_rtf(bytes)?
+            .Docx => if old { read_old(bytes)? } else { read_docx(bytes)? }
+            .Csv => {
+                // A table too wide for a page is shown as the text it is.
+                if read_csv(bytes) is .Some(t) { t } else {
+                    f = .Txt
+                    read_txt(bytes)
+                }
+            }
+            .Md => read_md(bytes)
+            .Txt => read_txt(bytes)
+        }
+    } catch {
         BadFile { why } => {
             a.warn("Could not open the file", "$path\n$why")
             return .None
@@ -599,8 +625,9 @@ pub fn App.insert_from(mut a: App, path: str) needs { All } {
 /// Saves, asking for a name when there is none or `ask` is set.
 pub fn App.save(mut a: App, ask: bool) needs { All } {
     a.pdf_out = false
-    a.save_kind = match a.format { .Docx => 0, .Rtf => 1, .Txt => 2 }
-    if ask || a.path == "" {
+    a.save_kind = a.format.kind()
+    // The older Word format can be read but not written.
+    if ask || a.path == "" || ending(a.path) == "doc" {
         a.ask_name("Save as")
         return
     }
@@ -609,7 +636,16 @@ pub fn App.save(mut a: App, ask: bool) needs { All } {
         a.tell("Keep the original?", "The file has parts this app cannot keep. Saving over it would remove them.", [(C_COPY_AS, "Save a copy"), (C_WRITE, "Save over it"), (C_CANCEL, "Cancel")])
         return
     }
+    if a.save_kind >= 3 && a.has_objects() {
+        a.tell("Save without pictures?", "This kind of file cannot keep pictures, footnotes or page numbers. Save a copy as DOCX to keep them.", [(C_COPY_AS, "Save a copy"), (C_WRITE, "Save without"), (C_CANCEL, "Cancel")])
+        return
+    }
     a.write_file()
+}
+
+priv fn App.has_objects(a: App) -> bool {
+    for p in a.d.paras { for c in p.text { if c == OBJ { return true } } }
+    false
 }
 
 pub fn App.ask_name(mut a: App, title: str) needs { All } {
@@ -623,7 +659,7 @@ pub fn App.ask_name(mut a: App, title: str) needs { All } {
 /// Writes the document to `save_path`, as a PDF or in the chosen kind.
 pub fn App.write_file(mut a: App) needs { All } {
     let path = a.save_path.clone()
-    let f: Format = match a.save_kind { 0 => .Docx, 1 => .Rtf, _ => .Txt }
+    let f: Format = match a.save_kind { 0 => .Docx, 1 => .Rtf, 3 => .Csv, 4 => .Md, _ => .Txt }
     let pdf = a.pdf_out
     a.close_dialog()
     let bytes: Vec<u8> = []
@@ -632,7 +668,7 @@ pub fn App.write_file(mut a: App) needs { All } {
         let pages = a.l.pages
         bytes = a.make_pdf(1, pages)
     } else {
-        bytes = try { match f { .Docx => write_docx(a.d)?, .Rtf => write_rtf(a.d, a.d.paras), .Txt => write_txt(a.d) } } catch {
+        bytes = try { match f { .Docx => write_docx(a.d)?, .Rtf => write_rtf(a.d, a.d.paras), .Txt => write_txt(a.d), .Csv => write_csv(a.d), .Md => write_md(a.d) } } catch {
             _ => {
                 a.warn("Could not save", "This document is too large to save as DOCX. Try RTF instead.")
                 return
@@ -657,7 +693,7 @@ pub fn App.write_file(mut a: App) needs { All } {
     a.d.dirty = false
     a.d.lossy = false
     a.settle()
-    a.note = "Saved"
+    a.note = if f == Format.Csv { "Saved. CSV files keep only the words" } else { "Saved" }
     a.remember(path)
     let next = a.next
     if next != 0 { a.go(next) }
@@ -1221,7 +1257,7 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
             let n = F_NAME.to_u64()
             let name = from16(a.fields[n].t)
             let x = ending(name)
-            if x == "docx" || x == "rtf" || x == "txt" { a.fields[n] = Input.of(name[..name.len() - x.len() - 1].clone()) }
+            if kind_of(x) < 9 { a.fields[n] = Input.of(name[..name.len() - x.len() - 1].clone()) }
             a.repaint()
         }
         C_PRINTER0 => {

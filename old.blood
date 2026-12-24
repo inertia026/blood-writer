@@ -1,0 +1,1116 @@
+/// Reading the older Word format, DOC, by turning it into RTF. A DOC file holds several streams:
+/// the text with its formatting, tables that say where things are, and pictures.
+namespace writer
+
+/// Numbers read past the end of the file are 0, so a damaged file reads as less text.
+@inline(never)
+priv fn le8(b: [u8], i: u64) -> u64 { if i < b.len() { b[i].to_u64() } else { 0 } }
+@inline(never)
+priv fn le16(b: [u8], i: u64) -> u64 { le8(b, i) | le8(b, i + 1) << 8 }
+@inline(never)
+priv fn le32(b: [u8], i: u64) -> u64 { le16(b, i) | le16(b, i + 2) << 16 }
+@inline(never)
+priv fn si16(b: [u8], i: u64) -> i64 { le16(b, i).to_u16().to_i16().to_i64() }
+
+// ---- The streams in the file -----------------------------------------------------------------
+
+/// Follows a list of sectors. `skip` is how many come before the first counted one.
+@inline(never)
+priv fn chain(b: [u8], next: [u32], start: u64, shift: u64, skip: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s = start
+    for k in 0..next.len() {
+        if s >= next.len() { break }
+        let at = (s + skip) << shift
+        if at >= b.len() { break }
+        out.append_move(b[at..std.num.min(at + (1u64 << shift), b.len())].to_vec())
+        s = next[s].to_u64()
+    }
+    out
+}
+
+priv struct Streams {
+    main: Vec<u8> = []
+    zero: Vec<u8> = []
+    one: Vec<u8> = []
+    data: Vec<u8> = []
+}
+
+priv fn streams_of(b: [u8]) -> Option<Streams> {
+    let shift = le16(b, 30)
+    if le32(b, 0) != 0xE011CFD0 || !(shift == 9 || shift == 12) || le16(b, 32) != 6 { return .None }
+    // Which sectors hold the list of sectors.
+    let homes: Vec<u64> = []
+    for k in 0..109u64 { homes.push(le32(b, 76 + k * 4)) }
+    let more = le32(b, 68)
+    let each = (1u64 << shift) / 4
+    for k in 0..b.len() >> shift {
+        let at = (more + 1) << shift
+        if at + (1u64 << shift) > b.len() { break }
+        for j in 0..each - 1 { homes.push(le32(b, at + j * 4)) }
+        more = le32(b, at + (each - 1) * 4)
+    }
+    let next: Vec<u32> = []
+    for h in homes {
+        let at = (h + 1) << shift
+        if at >= b.len() || next.len() > (b.len() >> shift) + each { continue }
+        for j in 0..each { next.push(le32(b, at + j * 4).to_u32()) }
+    }
+    let dir = chain(b, next, le32(b, 48), shift, 1)
+    if dir.len() < 128 { return .None }
+    let small_next: Vec<u32> = []
+    let raw = chain(b, next, le32(b, 60), shift, 1)
+    for k in 0..raw.len() / 4 { small_next.push(le32(raw, k * 4).to_u32()) }
+    let small = chain(b, next, le32(dir, 116), shift, 1)
+    let got = Streams {}
+    // Only the top level counts: embedded files have streams with the same names.
+    let seen: Vec<bool> = Vec.filled(dir.len() / 128, false)
+    let todo: Vec<u64> = [le32(dir, 76)]
+    loop {
+        let e = todo.pop() catch { _ => break }
+        if e >= seen.len() || seen[e] { continue }
+        seen[e] = true
+        let at = e * 128
+        todo.push(le32(dir, at + 68))
+        todo.push(le32(dir, at + 72))
+        let name: Vec<u16> = []
+        for k in 0..31u64 { name.push(le16(dir, at + k * 2).to_u16()) }
+        let size = le32(dir, at + 120)
+        let from = le32(dir, at + 116)
+        let name = from16(name)
+        if !(name == "WordDocument" || name == "0Table" || name == "1Table" || name == "Data") { continue }
+        let s = if size < le32(b, 56) { chain(small, small_next, from, 6, 0) } else { chain(b, next, from, shift, 1) }
+        if s.len() > size { s.truncate(size) }
+        match name {
+            "WordDocument" => { got.main = move s }
+            "0Table" => { got.zero = move s }
+            "1Table" => { got.one = move s }
+            _ => { got.data = move s }
+        }
+    }
+    if got.main.len() < 100 { .None } else { .Some(move got) }
+}
+
+// ---- What formatting is kept -----------------------------------------------------------------
+
+/// Character formatting.
+@derive(Copy, Eq)
+priv struct Ink {
+    flags: u32 = 0
+    font: u64 = 0
+    size: u64 = 20
+    color: u32 = 0
+    hi: u32 = NO_COLOR
+    hidden: bool = false
+    gone: bool = false
+    spec: bool = false
+    data: bool = false
+    pic: u64 = 0
+    sym: u64 = 0
+}
+
+/// Paragraph formatting, as in the file.
+priv struct Form {
+    align: u64 = 0
+    left: i64 = 0
+    first: i64 = 0
+    right: i64 = 0
+    before: u64 = 0
+    after: u64 = 0
+    line: i64 = 240
+    brk: bool = false
+    level: u64 = 0
+    list: u64 = 0
+    cell: bool = false
+    row: bool = false
+    deep: u64 = 0
+    inner: bool = false
+    inner_row: bool = false
+    sides: u32 = 0
+    shade: u32 = NO_COLOR
+    tabs: Vec<i32> = []
+}
+
+/// Where a stretch of formatting is: from and to in the text's bytes, and its settings.
+@derive(Copy)
+priv struct Span {
+    from: u64 = 0
+    to: u64 = 0
+    at: u64 = 0
+    len: u64 = 0
+    style: u64 = 0
+}
+
+/// A piece of the text: its last character plus one, and settings laid over all of it.
+@derive(Copy)
+priv struct Piece {
+    end: u64
+    at: u64
+    len: u64
+}
+
+priv struct Look2 {
+    kind: u64 = 0
+    base: u64 = 0xFFF
+    no: u64 = 0
+    form: Form = Form {}
+    ink: Ink = Ink {}
+    para: (u64, u64)
+    char: (u64, u64)
+    done: bool = false
+}
+
+priv struct Level {
+    kind: u64 = 0
+    start: i64 = 1
+    follow: u64 = 0
+    text: Vec<u16> = []
+    para: (u64, u64)
+}
+
+priv struct Listing {
+    id: u64
+    levels: Vec<Level>
+    /// The last number given at each level, or -1.
+    last: Vec<i64>
+}
+
+/// A use of a list, which may start its numbers anew.
+priv struct Usage {
+    list: u64
+    starts: Vec<(u64, i64)>
+    used: bool = false
+}
+
+priv struct Old {
+    main: Vec<u8>
+    side: Vec<u8>
+    data: Vec<u8>
+    text: Vec<u16>
+    place: Vec<u32>
+    pieces: Vec<Piece>
+    layered: bool = false
+    inks: Vec<Span>
+    forms: Vec<Span>
+    looks: Vec<Look2>
+    lists: Vec<Listing>
+    uses: Vec<Usage>
+    /// Where footnote and endnote marks are, and the text of each.
+    notes: Vec<(u64, u64, u64)>
+    o: Vec<u8>
+    cs: Vec<u32>
+    /// The numbers the app will show at each level.
+    shown: Vec<u32>
+    /// The formatting worked out last: its stretch, piece and style.
+    at: (u64, u64, u64)
+    ink: Ink = Ink {}
+}
+
+/// The next setting in `b` from `i`: its code, where its value starts, how long that is, and where
+/// the one after it starts.
+@inline(never)
+priv fn setting(b: [u8], i: u64) -> (u64, u64, u64, u64) {
+    let op = le16(b, i)
+    let at = i + 2
+    let n: u64 = match op >> 13 { 0 | 1 => 1, 2 | 4 | 5 => 2, 3 => 4, 7 => 3, _ => 0 }
+    if n != 0 { return (op, at, n, at + n) }
+    if op == 0xD608 {
+        let len = std.num.max(le16(b, at), 1) - 1
+        return (op, at + 2, len, at + 2 + len)
+    }
+    let len = le8(b, at)
+    if op == 0xC615 && len == 255 {
+        let cut = le8(b, at + 1)
+        let add = le8(b, at + 2 + cut * 4)
+        len = 2 + cut * 4 + add * 3
+    }
+    (op, at + 1, len, at + 1 + len)
+}
+
+priv const PALETTE: [u32; 17] = [0, 0, 0x0000FF, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0xFFFF00, 0xFFFFFF, 0x000080, 0x008080, 0x008000, 0x800080, 0x800000, 0x808000, 0x808080, 0xC0C0C0]
+/// How much of the front colour each shading pattern shows, in percent.
+priv const PATTERNS: [u32; 14] = [0, 100, 5, 10, 20, 25, 30, 40, 50, 60, 70, 75, 80, 90]
+
+priv fn real_colour(v: u64) -> u32 { if v >> 24 == 0xFF { NO_COLOR } else { ((v & 255) << 16 | (v & 0xFF00) | (v >> 16 & 255)).to_u32() } }
+
+/// The colour a pattern of two colours looks like.
+priv fn shading(fore: u32, back: u32, pattern: u64) -> u32 {
+    let part: u32 = if pattern < 14 { PATTERNS[pattern] } else { 50 }
+    if part == 0 { return back }
+    let f = if fore == NO_COLOR { 0 } else { fore }
+    let b = if back == NO_COLOR { 0xFFFFFF } else { back }
+    let out: u32 = 0
+    for k in 0..3u32 { out = out | ((f >> (k * 8) & 255) * part + (b >> (k * 8) & 255) * (100 - part)) / 100 << (k * 8) }
+    out
+}
+
+@inline(never)
+priv fn shade_at(b: [u8], at: u64, long: bool) -> u32 {
+    if long { return shading(real_colour(le32(b, at)), real_colour(le32(b, at + 4)), le16(b, at + 8)) }
+    let v = le16(b, at)
+    if v == 0xFFFF { return NO_COLOR }
+    let (f, k) = (v & 31, v >> 5 & 31)
+    shading(if f == 0 || f > 16 { NO_COLOR } else { PALETTE[f] }, if k == 0 || k > 16 { NO_COLOR } else { PALETTE[k] }, v >> 10)
+}
+
+/// Applies the character settings in `b`. `base` is what "same as the style" means.
+@inline(never)
+priv fn Old.dye(w: Old, mut c: Ink, b: [u8], at: u64, len: u64, base: Ink, own: Ink) {
+    let i = at
+    let end = std.num.min(at + len, b.len())
+    let under = base
+    while i + 2 < end {
+        let (op, a, n, next) = setting(b, i)
+        i = next
+        if next > end { break }
+        let v = le8(b, a)
+        let flag: u32 = match op { 0x0835 => BOLD, 0x0836 => ITALIC, 0x0837 | 0x2A53 => STRIKE, _ => 0 }
+        if flag != 0 {
+            let on = if v == 0x80 { under.flags & flag != 0 } else if v == 0x81 { under.flags & flag == 0 } else { v != 0 }
+            c.flags = if on { c.flags | flag } else { c.flags & ~flag }
+            continue
+        }
+        match op {
+            0x0800 => { c.gone = v != 0 }
+            0x0806 => { c.data = v != 0 }
+            0x083C => { c.hidden = if v == 0x80 { under.hidden } else if v == 0x81 { !under.hidden } else { v != 0 } }
+            0x0855 => { c.spec = v != 0 }
+            0x2A3E => { c.flags = (c.flags & ~(UNDERLINE | DOUBLE)) | (if v == 0 || v == 5 { 0 } else if v == 3 { DOUBLE } else { UNDERLINE }) }
+            0x2A48 => { c.flags = (c.flags & ~(SUPER | SUB)) | (if v == 1 { SUPER } else if v == 2 { SUB } else { 0 }) }
+            0x2A42 => { c.color = if v <= 16 { PALETTE[v] } else { 0 } }
+            0x6870 => {
+                let x = real_colour(le32(b, a))
+                c.color = if x == NO_COLOR { 0 } else { x }
+            }
+            0x4A43 => { c.size = std.num.clamp(le16(b, a), 2, 400) }
+            0x4A4F => { c.font = le16(b, a) }
+            0x2A0C => { c.hi = if v == 0 || v > 16 { NO_COLOR } else { PALETTE[v] } }
+            0x4866 => { c.hi = shade_at(b, a, false) }
+            0xCA71 => { c.hi = shade_at(b, a, true) }
+            0x6A03 => { c.pic = le32(b, a) }
+            0x6A09 => { c.sym = le32(b, a) }
+            0x2A33 => { c = Ink { spec: c.spec, pic: c.pic, data: c.data, sym: c.sym, ..own } }
+            0x4A30 => {
+                // A named look for characters.
+                let k = le16(b, a)
+                if k < w.looks.len() && w.looks[k].kind == 2 {
+                    let p = k
+                    let list: Vec<(u64, u64)> = []
+                    for x in 0..12 {
+                        if p >= w.looks.len() { break }
+                        list.push(w.looks[p].char)
+                        p = w.looks[p].base
+                    }
+                    for x in 0..list.len() {
+                        let q = list[list.len() - 1 - x]
+                        let was = c
+                        w.dye(mut c, w.side, q.0, q.1, was, own)
+                    }
+                    under = c
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Changes a list of tab stops: which go, and which come with their kinds.
+priv fn set_stops(mut tabs: Vec<i32>, b: [u8], at: u64, near: bool) {
+    let cut = le8(b, at)
+    let keep: Vec<i32> = []
+    for t in tabs {
+        let stays = true
+        for k in 0..cut { if t >> 2 == si16(b, at + 1 + k * 2).to_i32() { stays = false } }
+        if stays { keep.push(t) }
+    }
+    tabs = move keep
+    let from = at + 1 + cut * (if near { 4 } else { 2 })
+    let n = std.num.min(le8(b, from), 64)
+    for k in 0..n {
+        let kind = le8(b, from + 1 + n * 2 + k) & 7
+        put_stop(mut tabs, si16(b, from + 1 + k * 2).to_i32() * 4 + (if kind == 1 { 1 } else if kind == 2 || kind == 3 { 2 } else { 0 }))
+    }
+}
+
+/// Applies the paragraph settings in `b`.
+@inline(never)
+priv fn Old.shape(w: Old, mut p: Form, b: [u8], at: u64, len: u64, depth: u32) {
+    let i = at
+    let end = std.num.min(at + len, b.len())
+    while i + 2 < end {
+        let (op, a, n, next) = setting(b, i)
+        i = next
+        if next > end { break }
+        let v = le8(b, a)
+        match op {
+            0x2403 | 0x2461 => { p.align = std.num.min(v, 3) }
+            0x2407 => { p.brk = v != 0 }
+            0x260A => { p.level = std.num.min(v, 8) }
+            0x460B => { p.list = le16(b, a) }
+            0x840E | 0x845D => { p.right = si16(b, a) }
+            0x840F | 0x845E => { p.left = si16(b, a) }
+            0x8411 | 0x8460 => { p.first = si16(b, a) }
+            0x6412 => { p.line = if le16(b, a + 2) == 1 { si16(b, a) } else { 240 } }
+            0xA413 => { p.before = le16(b, a) }
+            0xA414 => { p.after = le16(b, a) }
+            0x245B => { if v != 0 { p.before = 280 } }
+            0x245C => { if v != 0 { p.after = 280 } }
+            0x2416 => { p.cell = v != 0 }
+            0x2417 => { p.row = v != 0 }
+            0x244B => { p.inner = v != 0 }
+            0x244C => { p.inner_row = v != 0 }
+            0x6649 => { p.deep = le32(b, a) }
+            0x6424 | 0x6425 | 0x6426 | 0x6427 | 0xC64E | 0xC64F | 0xC650 | 0xC651 => {
+                let long = op >= 0xC000
+                let bit: u32 = 1u32 << (if long { op - 0xC64E } else { op - 0x6424 }).to_u32()
+                let kind = le8(b, a + (if long { 5 } else { 1 }))
+                p.sides = if kind == 0 || kind == 255 { p.sides & ~bit } else { p.sides | bit }
+            }
+            0x442D => { p.shade = shade_at(b, a, false) }
+            0xC64D => { p.shade = shade_at(b, a, true) }
+            0xC60D => set_stops(mut p.tabs, b, a, false)
+            0xC615 => set_stops(mut p.tabs, b, a, true)
+            0x6645 | 0x6646 => {
+                // The settings were too long for their place and are with the pictures.
+                let x = le32(b, a)
+                if depth == 0 { w.shape(mut p, w.data, x + 2, le16(w.data, x), 1) }
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- Reading the tables ----------------------------------------------------------------------
+
+/// The stretches of formatting listed at `fc`: of paragraphs, or of characters.
+priv fn spans(main: [u8], side: [u8], fc: u64, len: u64, paras: bool) -> Vec<Span> {
+    let out: Vec<Span> = []
+    if len < 12 || fc + len > side.len() { return out }
+    let n = (len - 4) / 8
+    for k in 0..n {
+        let at = (le32(side, fc + (n + 1) * 4 + k * 4) & 0x3FFFFF) * 512
+        if at + 512 > main.len() { continue }
+        let runs = le8(main, at + 511)
+        for j in 0..runs {
+            let s = Span { from: le32(main, at + j * 4), to: le32(main, at + j * 4 + 4) }
+            let place = le8(main, at + (runs + 1) * 4 + j * (if paras { 13 } else { 1 })) * 2
+            if place != 0 {
+                let p = at + place
+                let size = le8(main, p)
+                if !paras {
+                    s.at = p + 1
+                    s.len = size
+                } else {
+                    if size == 0 {
+                        p += 1
+                        size = le8(main, p) * 2
+                    } else { size = size * 2 - 1 }
+                    s.style = le16(main, p + 1)
+                    s.at = p + 3
+                    s.len = std.num.max(size, 2) - 2
+                }
+            }
+            out.push(s)
+        }
+    }
+    out
+}
+
+/// The stretch that holds byte `x`.
+@inline(never)
+priv fn span_at(v: Vec<Span>, x: u64) -> u64 {
+    let (lo, hi) = (0u64, v.len())
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if v[m].to <= x { lo = m + 1 } else { hi = m }
+    }
+    lo
+}
+
+priv fn Old.read_looks(mut w: Old, fc: u64, len: u64) {
+    let n = le16(w.side, fc + 2)
+    let base = le16(w.side, fc + 4)
+    let font = le16(w.side, fc + 14)
+    let i = fc + 2 + le16(w.side, fc)
+    let end = std.num.min(fc + len, w.side.len())
+    for k in 0..n {
+        let x = Look2 { para: (0, 0), char: (0, 0) }
+        x.ink.font = font
+        let size = le16(w.side, i)
+        let at = i + 2
+        i = at + size
+        if size != 0 && at < end {
+            x.kind = le16(w.side, at + 2) & 15
+            x.base = le16(w.side, at + 2) >> 4
+            // The built-in looks the app knows, by their place in LOOKS.
+            x.no = match le16(w.side, at) & 0xFFF { 1 => 1, 2 => 2, 3 => 3, 62 => 4, 74 => 5, 19 => 8, 20 => 9, 21 => 10, _ => 0 }
+            let p = at + base
+            p += 4 + le16(w.side, p) * 2
+            for u in 0..le16(w.side, at + 4) & 15 {
+                let long = le16(w.side, p)
+                if x.kind == 1 && u == 0 { x.para = (p + 4, std.num.max(long, 2) - 2) }
+                if (x.kind == 1 && u == 1) || (x.kind == 2 && u == 0) { x.char = (p + 2, long) }
+                p += 2 + long + long % 2
+            }
+        }
+        w.looks.push(move x)
+        if i >= end { break }
+    }
+    for k in 0..w.looks.len() { w.settle_look(k, 0) }
+}
+
+/// Works out a look from the one it is based on.
+priv fn Old.settle_look(mut w: Old, k: u64, depth: u32) {
+    if w.looks[k].done || w.looks[k].kind != 1 { return }
+    w.looks[k].done = true
+    let b = w.looks[k].base
+    let form = Form {}
+    let ink = w.looks[k].ink
+    if b < w.looks.len() && b != k && depth < 12 {
+        w.settle_look(b, depth + 1)
+        form = w.looks[b].form.clone()
+        ink = w.looks[b].ink
+        if w.looks[k].no == 0 { w.looks[k].no = w.looks[b].no }
+    }
+    let (p, c) = (w.looks[k].para, w.looks[k].char)
+    w.shape(mut form, w.side, p.0, p.1, 0)
+    let was = ink
+    w.dye(mut ink, w.side, c.0, c.1, was, was)
+    w.looks[k].form = move form
+    w.looks[k].ink = ink
+}
+
+/// A list level at `i`, and where the next one starts.
+@inline(never)
+priv fn level_at(b: [u8], i: u64) -> (Level, u64) {
+    let v = Level { kind: le8(b, i + 4), start: std.num.min(le32(b, i), 32767).to_i64(), follow: le8(b, i + 15), para: (0, 0) }
+    let (chars, paras) = (le8(b, i + 24), le8(b, i + 25))
+    v.para = (i + 28, paras)
+    let at = i + 28 + paras + chars
+    let n = le16(b, at)
+    for k in 0..std.num.min(n, 255) { v.text.push(le16(b, at + 2 + k * 2).to_u16()) }
+    (move v, at + 2 + n * 2)
+}
+
+priv fn Old.read_lists(mut w: Old, fc: u64, len: u64, use_fc: u64, use_len: u64) {
+    if len >= 2 {
+        let n = le16(w.side, fc)
+        let i = fc + 2 + n * 28
+        for k in 0..n {
+            let at = fc + 2 + k * 28
+            if i >= w.side.len() { break }
+            let x = Listing { id: le32(w.side, at), levels: [], last: Vec.filled(9, -1) }
+            for j in 0..(if le8(w.side, at + 26) & 1 != 0 { 1 } else { 9u64 }) {
+                let (v, next) = level_at(w.side, i)
+                x.levels.push(move v)
+                i = next
+            }
+            w.lists.push(move x)
+        }
+    }
+    if use_len < 4 { return }
+    let n = std.num.min(le32(w.side, use_fc), w.side.len() / 16)
+    let i = use_fc + 4 + n * 16
+    for k in 0..n {
+        let at = use_fc + 4 + k * 16
+        let x = Usage { list: 0xFFFF, starts: [] }
+        for j in 0..w.lists.len() { if w.lists[j].id == le32(w.side, at) { x.list = j } }
+        i += 4
+        for j in 0..le8(w.side, at + 12) {
+            let bits = le32(w.side, i + 4)
+            if bits & 16 != 0 { x.starts.push((bits & 15, std.num.min(le32(w.side, i), 32767).to_i64())) }
+            i += 8
+            if bits & 32 != 0 {
+                let (v, next) = level_at(w.side, i)
+                if bits & 16 != 0 { x.starts.push((bits & 15, v.start)) }
+                i = next
+            }
+        }
+        w.uses.push(move x)
+    }
+}
+
+// ---- Writing the RTF -------------------------------------------------------------------------
+
+@inline(never)
+priv fn Old.put(mut w: Old, s: str) { w.o.push_str(s) }
+@inline(never)
+priv fn Old.num(mut w: Old, s: str, n: i64) { word(mut w.o, s, n) }
+/// Something the app cannot show.
+@inline(never)
+priv fn Old.lost(mut w: Old) { w.o.push_str("{\\shp}") }
+
+priv fn Old.style_no(w: Old, k: u64) -> u64 { if k < w.looks.len() && w.looks[k].kind == 1 { k } else { 0 } }
+
+/// The formatting of character `i` in a paragraph of look `k`.
+priv fn Old.ink_at(mut w: Old, i: u64, k: u64) -> Ink {
+    let x = w.place[i].to_u64()
+    let at = w.at.0
+    if !(at < w.inks.len() && w.inks[at].from <= x && x < w.inks[at].to) { at = span_at(w.inks, x) }
+    let piece: u64 = 0
+    if w.layered { while piece + 1 < w.pieces.len() && w.pieces[piece].end <= i { piece += 1 } }
+    if w.at == (at, piece, k) && at < w.inks.len() { return w.ink }
+    let own = if k < w.looks.len() { w.looks[k].ink } else { Ink {} }
+    let c = own
+    if at < w.inks.len() && w.inks[at].from <= x { w.dye(mut c, w.main, w.inks[at].at, w.inks[at].len, own, own) }
+    if w.layered && piece < w.pieces.len() { w.dye(mut c, w.side, w.pieces[piece].at, w.pieces[piece].len, own, own) }
+    w.at = (at, piece, k)
+    w.ink = c
+    c
+}
+
+@inline(never)
+priv fn Old.put_ink(mut w: Old, c: Ink) {
+    w.num("f", c.font.to_i64())
+    w.num("fs", c.size.to_i64())
+    for x in [(BOLD, "\\b"), (ITALIC, "\\i"), (UNDERLINE, "\\ul"), (DOUBLE, "\\uldb"), (SUPER, "\\super"), (SUB, "\\sub"), (STRIKE, "\\strike")] { if c.flags & x.0 != 0 { w.put(x.1) } }
+    if c.color != 0 {
+        let n = colour_no(mut w.cs, c.color)
+        w.num("cf", n)
+    }
+    if c.hi != NO_COLOR {
+        let n = colour_no(mut w.cs, c.hi)
+        w.num("highlight", n)
+    }
+    w.put(" ")
+}
+
+@inline(never)
+priv fn Old.put_form(mut w: Old, p: Form, k: u64) {
+    w.put("\\pard\\plain")
+    if k < w.looks.len() && w.looks[k].no != 0 { w.num("s", w.looks[k].no.to_i64()) }
+    if p.cell { w.put("\\intbl") }
+    w.put(["\\ql", "\\qc", "\\qr", "\\qj"][p.align])
+    if p.brk { w.put("\\pagebb") }
+    for x in [("li", p.left), ("fi", p.first), ("ri", p.right), ("sb", p.before.to_i64()), ("sa", p.after.to_i64()), ("sl", p.line)] { if x.1 != 0 { w.num(x.0, x.1) } }
+    for x in [(1u32, "\\brdrt"), (2, "\\brdrl"), (4, "\\brdrb"), (8, "\\brdrr")] { if p.sides & x.0 != 0 { w.put(x.1) } }
+    if p.shade != NO_COLOR {
+        let n = colour_no(mut w.cs, p.shade)
+        w.num("cbpat", n)
+    }
+    for t in p.tabs {
+        if t & 3 == 1 { w.put("\\tqc") }
+        if t & 3 == 2 { w.put("\\tqr") }
+        w.num("tx", (t >> 2).to_i64())
+    }
+}
+
+/// Puts the picture at `at` in the data stream.
+priv fn Old.picture(mut w: Old, at: u64) {
+    let size = le32(w.data, at)
+    let end = std.num.min(at + size, w.data.len())
+    let i = at + le16(w.data, at + 4)
+    if le16(w.data, at + 6) == 0x66 { i += 1 + le8(w.data, i) }
+    while i + 8 < end {
+        let kind = le16(w.data, i + 2)
+        let len = le32(w.data, i + 4)
+        if le8(w.data, i) & 15 == 15 { i += 8 } else if kind == 0xF007 { i += 44 + le8(w.data, i + 41) } else if kind == 0xF01D || kind == 0xF01E || kind == 0xF02A {
+            // The picture's own file starts after one or two checksums.
+            let stop = std.num.min(i + 8 + len, end)
+            for a in i + 24..std.num.min(i + 44, stop) {
+                let file = w.data.view_of()[a..stop].to_vec()
+                let is = image_kind(file)
+                if is == 0 { continue }
+                w.put(if is == 1 { "{\\pict\\pngblip" } else { "{\\pict\\jpegblip" })
+                w.num("picwgoal", (le16(w.data, at + 28) * le16(w.data, at + 32) / 1000).to_i64())
+                w.num("pichgoal", (le16(w.data, at + 30) * le16(w.data, at + 34) / 1000).to_i64())
+                w.put("\n")
+                for x in file { w.o.push_hex(x.to_u64(), 2, .Lower) }
+                w.put("}")
+                return
+            }
+            break
+        } else { i += 8 + len }
+    }
+    w.lost()
+}
+
+/// Where the field that starts at `i` turns to its result, and where it ends; `to` if not before.
+priv fn Old.field_at(w: Old, i: u64, to: u64) -> (u64, u64) {
+    let deep: u64 = 0
+    let mid = to
+    for k in i..to {
+        let c = w.text[k]
+        if c == 0x13 { deep += 1 }
+        if c == 0x14 && deep == 1 && mid == to { mid = k }
+        if c == 0x15 {
+            deep -= 1
+            if deep == 0 { return (mid, k) }
+        }
+    }
+    (mid, to)
+}
+
+/// Writes the characters from `i` up to `to`, all in one paragraph.
+priv fn Old.runs(mut w: Old, i: u64, to: u64, p: Form, k: u64, note: bool) {
+    let i = i
+    while i < to {
+        let c = w.text[i]
+        if c == 0x13 {
+            let (mid, end) = w.field_at(i, to)
+            if end == to {
+                // A contents list goes on over many paragraphs: only its text matters.
+                if mid == to { w.lost() }
+                i = mid + (if mid < to { 1 } else { 0 })
+                continue
+            }
+            w.put("{\\field{\\*\\fldinst ")
+            let deep: u64 = 0
+            for x in i + 1..std.num.min(mid, end) {
+                let u = w.text[x]
+                if u == 0x13 { deep += 1 }
+                if deep == 0 && u >= 32 { put_text(mut w.o, u) }
+                if u == 0x15 && deep > 0 { deep -= 1 }
+            }
+            w.put("}{\\fldrslt ")
+            if mid < end { w.runs(mid + 1, end, p, k, note) }
+            w.put("}}")
+            i = end + 1
+            continue
+        }
+        let ink = w.ink_at(i, k)
+        if c == 0x14 || c == 0x15 || ink.hidden || ink.gone {
+            if ink.gone { w.lost() }
+            i += 1
+            continue
+        }
+        w.put("{")
+        w.put_ink(ink)
+        while i < to {
+            let c = w.text[i]
+            if c == 0x13 || c == 0x14 || c == 0x15 || w.ink_at(i, k) != ink { break }
+            i += 1
+            match c {
+                0x01 => { if !ink.data { if ink.spec { w.picture(ink.pic) } else { w.lost() } } }
+                0x02 => {
+                    let at = i - 1
+                    if note { w.put("\\chftn ") } else {
+                        let found: u64 = 0
+                        while found < w.notes.len() && w.notes[found].0 != at { found += 1 }
+                        if found < w.notes.len() {
+                            let x = w.notes[found]
+                            w.put("\\chftn{\\footnote")
+                            w.story(x.1, x.2, true)
+                            w.put("}")
+                        }
+                    }
+                }
+                0x05 | 0x08 | 0x0E => w.lost()
+                0x0B => {
+                    // The next line keeps the paragraph's look, but not its number or first line.
+                    w.put("}\\sa0\\line")
+                    w.put_form(Form { first: 0, before: 0, brk: false, ..p.clone() }, k)
+                    w.put("{")
+                    w.put_ink(ink)
+                }
+                0x0C => w.put("\\page ")
+                0x1E => w.put("-")
+                0x28 => {
+                    // A sign from a symbol font, where bullets are the only common ones.
+                    if ink.sym != 0 && ink.spec {
+                        let u = (ink.sym >> 16).to_u32()
+                        put_text(mut w.o, to16(BULLETS[bullet_mark(u).to_u64()])[0])
+                        if bullet_mark(u) == 0 && u & 0xFF != 0xB7 { w.lost() }
+                    } else { w.put("(") }
+                }
+                _ => { if c >= 32 || c == 9 { put_text(mut w.o, c) } }
+            }
+        }
+        w.put("}")
+    }
+}
+
+/// The app's number for a style of Word's, or 9 for one it cannot draw.
+priv fn number_mark(kind: u64) -> u32 { match kind { 0 | 5 | 22 => 0, 1 => 4, 2 => 3, 3 => 2, 4 => 1, _ => 9 } }
+
+/// Puts the bullet or number of a list item.
+priv fn Old.marker(mut w: Old, p: Form, k: u64) {
+    let use_no = p.list - 1
+    let known = use_no < w.uses.len() && w.uses[use_no].list < w.lists.len()
+    if !known { return }
+    let list = w.uses[use_no].list
+    let lv = std.num.min(p.level, w.lists[list].levels.len() - 1)
+    let v = w.lists[list].levels[lv].clone()
+    // The level the app will put it on.
+    let deep = std.num.clamp((p.left - 180) / 360, 0, 12).to_u64()
+    if v.kind == 23 {
+        let c = if v.text.len() > 0 { v.text[0] } else { 0x2022 }
+        w.put("{\\pntext ")
+        put_text(mut w.o, c)
+        w.put("\\tab}{\\*\\pn\\pnlvlblt}")
+        return
+    }
+    if !w.uses[use_no].used {
+        w.uses[use_no].used = true
+        for x in w.uses[use_no].starts.clone() { if x.0 < 9 { w.lists[list].last[x.0] = x.1 - 1 } }
+    }
+    let was = w.lists[list].last[lv]
+    let now = if was < 0 { v.start } else { was + 1 }
+    w.lists[list].last[lv] = now
+    for j in lv + 1..9 { w.lists[list].last[j] = -1 }
+    let text: Vec<u16> = []
+    for c in v.text {
+        if c >= 9 {
+            text.push(c)
+            continue
+        }
+        let j = c.to_u64()
+        if j >= w.lists[list].levels.len() { continue }
+        let x = std.num.max(if w.lists[list].last[j] < 0 { w.lists[list].levels[j].start } else { w.lists[list].last[j] }, 0).to_u32()
+        let m = number_mark(w.lists[list].levels[j].kind)
+        if w.lists[list].levels[j].kind == 22 && x < 10 { text.push('0') }
+        if x > 0 || m == 0 {
+            // Without the mark the app puts after its own numbers.
+            let no = to16(list_number(x, if m == 9 { 0 } else { m }))
+            no.truncate(no.len() - 1)
+            text.append_move(move no)
+        }
+    }
+    if text.len() == 0 { return }
+    let mark = number_mark(v.kind)
+    // The app numbers simple lists itself. Others, such as 2.1 or (a), keep theirs as text.
+    let end: u16 = if mark == 1 { ')' } else { '.' }
+    let simple = mark != 9 && v.kind != 22 && v.text.len() == 2 && v.text[0].to_u64() == lv && v.text[1] == end && p.first < 0 && !p.cell
+    if simple && w.shown[deep].to_i64() + 1 == now {
+        w.shown[deep] += 1
+        for j in deep + 1..16 { w.shown[j] = 0 }
+        w.put("{\\pntext ")
+        for c in text { put_text(mut w.o, c) }
+        w.put("\\tab}{\\*\\pn\\pnlvlbody\\")
+        w.put(PN[mark.to_u64()])
+        w.put("}")
+        return
+    }
+    for j in 0..16u64 { w.shown[j] = 0 }
+    let ink = if k < w.looks.len() { w.looks[k].ink } else { Ink {} }
+    w.put("{")
+    w.put_ink(Ink { flags: ink.flags & ~(UNDERLINE | DOUBLE), ..ink })
+    for c in text { put_text(mut w.o, c) }
+    if v.follow == 0 { w.put("\\tab ") } else if v.follow == 1 { w.put(" ") }
+    w.put("}")
+}
+
+/// Writes a table row's edges and cell looks from its settings, and ends it.
+priv fn Old.end_row(mut w: Old, at: u64, len: u64) {
+    let edges: Vec<i64> = []
+    let cells: Vec<u64> = []
+    let fills: Vec<u32> = Vec.filled(64, NO_COLOR)
+    let tall: i64 = 0
+    let b = w.main.view_of()
+    let i = at
+    let end = std.num.min(at + len, b.len())
+    // Long rows are kept with the pictures.
+    if le16(b, i) == 0x6646 || le16(b, i) == 0x6645 {
+        let x = le32(b, i + 2)
+        b = w.data.view_of()
+        i = x + 2
+        end = std.num.min(i + le16(b, x), b.len())
+    }
+    while i + 2 < end {
+        let (op, a, n, next) = setting(b, i)
+        i = next
+        if next > end { break }
+        match op {
+            0xD608 => {
+                let c = std.num.min(le8(b, a), 63)
+                edges = []
+                cells = []
+                for k in 0..c + 1 { edges.push(si16(b, a + 1 + k * 2)) }
+                for k in 0..c {
+                    let t = a + 3 + c * 2 + k * 20
+                    cells.push(if t + 2 <= a + n { le16(b, t) } else { 0 })
+                }
+            }
+            0x9407 => { tall = si16(b, a) }
+            0xD609 => { for k in 0..std.num.min(n / 2, 64) { fills[k] = shade_at(b, a + k * 2, false) } }
+            0xD612 | 0xD616 | 0xD60C => {
+                let from: u64 = if op == 0xD612 { 0 } else if op == 0xD616 { 22 } else { 44 }
+                for k in 0..n / 10 { if from + k < 64 { fills[from + k] = shade_at(b, a + k * 10, true) } }
+            }
+            0xD62B => {
+                let c = le8(b, a)
+                if c < cells.len() { cells[c] = (cells[c] & ~0x60u64) | le8(b, a + 1) << 5 }
+            }
+            _ => {}
+        }
+    }
+    w.put("\\trowd")
+    if edges.len() > 0 && edges[0] != 0 { w.num("trleft", edges[0]) }
+    if tall != 0 { w.num("trrh", tall) }
+    for k in 0..cells.len() {
+        let t = cells[k]
+        if t & 1 != 0 { w.put("\\clmgf") } else if t & 2 != 0 { w.put("\\clmrg") }
+        if t & 0x40 != 0 { w.put("\\clvmgf") } else if t & 0x20 != 0 { w.put("\\clvmrg") }
+        if fills[k] != NO_COLOR {
+            let n = colour_no(mut w.cs, fills[k])
+            w.num("clcbpat", n)
+        }
+        w.num("cellx", edges[k + 1])
+    }
+    w.put("\\row\n")
+}
+
+/// Writes the paragraphs from `i` up to `to`.
+@inline(never)
+priv fn Old.story(mut w: Old, i: u64, to: u64, note: bool) {
+    let i = i
+    let to = std.num.min(to, w.text.len())
+    while i < to {
+        let e = i
+        while e < to && w.text[e] != 0x0D && w.text[e] != 0x07 { e += 1 }
+        // Its formatting is kept for the mark that ends it.
+        let s = Span {}
+        let x = w.place[if e < to { e } else { to - 1 }].to_u64()
+        let at = span_at(w.forms, x)
+        if at < w.forms.len() && w.forms[at].from <= x { s = w.forms[at] }
+        let k = w.style_no(s.style)
+        let p = if k < w.looks.len() { w.looks[k].form.clone() } else { Form {} }
+        let probe = p.clone()
+        w.shape(mut probe, w.main, s.at, s.len, 0)
+        if probe.row {
+            if probe.deep < 2 { w.end_row(s.at, s.len) }
+            i = e + 1
+            continue
+        }
+        if probe.list != 0 && probe.list != p.list {
+            // The list's own indents come before the paragraph's.
+            let u = probe.list - 1
+            if u < w.uses.len() && w.uses[u].list < w.lists.len() {
+                let ls = w.lists[w.uses[u].list].levels.len()
+                let v = w.lists[w.uses[u].list].levels[std.num.min(probe.level, ls - 1)].para
+                w.shape(mut p, w.side, v.0, v.1, 0)
+            }
+        }
+        w.shape(mut p, w.main, s.at, s.len, 0)
+        if w.layered {
+            let j: u64 = 0
+            while j + 1 < w.pieces.len() && w.pieces[j].end <= std.num.min(e, to - 1) { j += 1 }
+            w.shape(mut p, w.side, w.pieces[j].at, w.pieces[j].len, 0)
+        }
+        if p.inner_row {
+            i = e + 1
+            continue
+        }
+        if p.list != 0 && p.list < 2047 && p.first >= 0 {
+            // The mark is set in rather than hung out, and the app hangs all of them.
+            p.left += p.first + 360
+            p.first = -360
+        }
+        w.put_form(p, k)
+        if p.list != 0 && p.list < 2047 { w.marker(p, k) } else { for j in 0..16u64 { w.shown[j] = 0 } }
+        w.runs(i, e, p, k, note)
+        if e == i {
+            // An empty line is as tall as its mark.
+            let ink = w.ink_at(if e < to { e } else { to - 1 }, k)
+            w.put_ink(Ink { hi: NO_COLOR, ..ink })
+        }
+        w.put(if e < to && w.text[e] == 7 && p.deep < 2 { "\\cell\n" } else if p.inner { "\\nestcell\n" } else { "\\par\n" })
+        i = e + 1
+    }
+}
+
+/// Starts a part with the page settings at `at`, and its headers and footers.
+priv fn Old.section(mut w: Old, at: u64, first: bool, heads: Vec<(u64, u64)>) {
+    let v: Vec<(str, i64)> = [("pgwsxn", 12240), ("pghsxn", 15840), ("marglsxn", 1800), ("margrsxn", 1800), ("margtsxn", 1440), ("margbsxn", 1440), ("headery", 720), ("footery", 720), ("cols", 1)]
+    let (on, plain) = (false, false)
+    if at != 0xFFFFFFFF && at + 2 <= w.main.len() {
+        let i = at + 2
+        let end = std.num.min(i + le16(w.main, at), w.main.len())
+        while i + 2 < end {
+            let (op, a, n, next) = setting(w.main, i)
+            i = next
+            if next > end { break }
+            let k: u64 = match op { 0xB01F => 0, 0xB020 => 1, 0xB021 => 2, 0xB022 => 3, 0x9023 => 4, 0x9024 => 5, 0xB017 => 6, 0xB018 => 7, 0x500B => 8, _ => 99 }
+            if k < 99 { v[k].1 = if k == 8 { le16(w.main, a).to_i64() + 1 } else { si16(w.main, a) } }
+            if op == 0x3009 { on = le8(w.main, a) == 0 }
+            if op == 0x300A { plain = le8(w.main, a) != 0 }
+        }
+    }
+    if plain && first { w.put("\\titlepg") }
+    w.put("\\sectd")
+    if on { w.put("\\sbknone") }
+    for x in v { w.num(x.0, x.1) }
+    w.put("\n")
+    for x in [(1u64, "{\\header"), (3, "{\\footer"), (4, ""), (5, "")] {
+        if x.0 >= heads.len() || heads[x.0].1 <= heads[x.0].0 { continue }
+        let (a, b) = heads[x.0]
+        if x.1 == "" {
+            // The first page's own header is not kept, which matters if it says something.
+            for k in a..std.num.min(b, w.text.len()) {
+                if plain && w.text[k] > 32 {
+                    w.lost()
+                    break
+                }
+            }
+            continue
+        }
+        w.put(x.1)
+        // One more paragraph mark guards the end of each.
+        w.story(a, std.num.max(b - 1, a + 1), false)
+        w.put("}\n")
+    }
+}
+
+// ---- The whole file --------------------------------------------------------------------------
+
+/// Whether a file is in the container old Word files use.
+pub fn is_old(b: [u8]) -> bool { b.len() > 512 && le32(b, 0) == 0xE011CFD0 }
+
+pub fn read_old(b: [u8]) -> Doc fails { BadFile } {
+    let .Some(s) = streams_of(b) else { fail BadFile { why: "This is not a Word file, or it is damaged or password-protected." } }
+    let s = move s
+    let flags = le16(s.main, 10)
+    if flags & 0x100 != 0 { fail BadFile { why: "This file is password-protected." } }
+    let kind = le16(s.main, 0)
+    if !(kind == 0xA5EC || kind == 0xA5DC) { fail BadFile { why: "This is not a Word file, or it is damaged." } }
+    if kind == 0xA5DC || le16(s.main, 2) < 193 { return only_words(s.main) }
+    let side = if flags & 0x200 != 0 { move s.one } else { move s.zero }
+    let w = Old { main: move s.main, side: move side, data: move s.data, text: [], place: [], pieces: [], inks: [], forms: [], looks: [], lists: [], uses: [], notes: [], o: [], cs: [], shown: Vec.filled(16, 0), at: (0xFFFFFFFF, 0, 0) }
+    w.read_pieces()
+    if w.text.len() == 0 { fail BadFile { why: "This Word file is damaged: its text could not be found." } }
+    let (a, n) = w.table_at(12)
+    w.inks = spans(w.main, w.side, a, n, false)
+    let (a, n) = w.table_at(13)
+    w.forms = spans(w.main, w.side, a, n, true)
+    let (a, n) = w.table_at(73)
+    let (c, m) = w.table_at(74)
+    w.read_lists(a, n, c, m)
+    let (a, n) = w.table_at(1)
+    w.read_looks(a, n)
+    // The text is followed by the footnotes, headers, comments and endnotes.
+    let body = std.num.min(le32(w.main, 0x4C), w.text.len())
+    let foot = body + le32(w.main, 0x50)
+    let heads = foot + le32(w.main, 0x54)
+    let ends = heads + le32(w.main, 0x58) + le32(w.main, 0x5C)
+    for x in [(2u64, body), (46, ends)] {
+        let (a, n) = w.table_at(x.0)
+        let (c, m) = w.table_at(x.0 + 1)
+        if n < 10 || m < 8 { continue }
+        for k in 0..(n - 4) / 6 { if k * 4 + 8 <= m { w.notes.push((le32(w.side, a + k * 4), x.1 + le32(w.side, c + k * 4), x.1 + le32(w.side, c + k * 4 + 4))) } }
+    }
+    let (a, n) = w.table_at(6)
+    let (c, m) = w.table_at(11)
+    let parts = if n >= 16 { (n - 4) / 16 } else { 0 }
+    let from: u64 = 0
+    for k in 0..std.num.max(parts, 1) {
+        let to = if k + 1 < parts { std.num.min(le32(w.side, a + k * 4 + 4), body) } else { body }
+        let own: Vec<(u64, u64)> = []
+        for j in 6 + k * 6..12 + k * 6 { own.push(if j * 4 + 8 <= m { (foot + le32(w.side, c + j * 4), foot + le32(w.side, c + j * 4 + 4)) } else { (0, 0) }) }
+        if k > 0 { w.put("\\sect") }
+        let at = if k < parts { le32(w.side, a + (parts + 1) * 4 + k * 12 + 2) } else { 0xFFFFFFFF }
+        w.section(at, k == 0, own)
+        if to > from {
+            // The mark that ends a part is not text, unless the part is in one paragraph with it.
+            let mark = k + 1 < parts && w.text[to - 1] == 0x0C
+            w.story(from, if mark { to - 1 } else { to }, false)
+        }
+        from = std.num.max(from, to)
+    }
+    read_rtf(w.finish())?
+}
+
+/// Where entry `k` of the file's list of tables is, and its length.
+@inline(never)
+priv fn Old.table_at(w: Old, k: u64) -> (u64, u64) {
+    let (at, n) = (le32(w.main, 0x9A + k * 8), le32(w.main, 0x9E + k * 8))
+    if at + n > w.side.len() { (0, 0) } else { (at, n) }
+}
+
+/// Joins the text, which is stored in pieces of one or two bytes a character.
+priv fn Old.read_pieces(mut w: Old) {
+    let (at, n) = w.table_at(33)
+    let end = at + n
+    let layers: Vec<(u64, u64)> = []
+    let i = at
+    while i < end && le8(w.side, i) == 1 {
+        layers.push((i + 3, le16(w.side, i + 1)))
+        i += 3 + le16(w.side, i + 1)
+    }
+    if i >= end || le8(w.side, i) != 2 { return }
+    let size = le32(w.side, i + 1)
+    if size < 16 || i + 5 + size > w.side.len() { return }
+    let count = (size - 4) / 12
+    i += 5
+    for k in 0..count {
+        let (a, b) = (le32(w.side, i + k * 4), le32(w.side, i + k * 4 + 4))
+        let p = i + (count + 1) * 4 + k * 8
+        let fc = le32(w.side, p + 2)
+        let more = le16(w.side, p + 6)
+        if a != w.text.len() || b < a { break }
+        let narrow = fc & 0x40000000 != 0
+        let from = if narrow { (fc & 0x3FFFFFFF) / 2 } else { fc & 0x3FFFFFFF }
+        for j in 0..b - a {
+            let x = from + j * (if narrow { 1 } else { 2 })
+            if x >= w.main.len() { break }
+            w.text.push(if narrow { from1252(w.main[x]).to_u16() } else { le16(w.main, x).to_u16() })
+            w.place.push(x.to_u32())
+        }
+        let own: (u64, u64) = if more & 1 != 0 && more >> 1 < layers.len() { layers[more >> 1] } else { (0, 0) }
+        if own.1 > 0 { w.layered = true }
+        w.pieces.push(Piece { end: b, at: own.0, len: own.1 })
+        if w.text.len() < b { break }
+    }
+}
+
+/// The finished RTF: fonts, colours and looks, then the text.
+priv fn Old.finish(mut w: Old) -> Vec<u8> {
+    let body = std.mem.replace(mut w.o, [])
+    w.put("{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0{\\fonttbl")
+    let (at, len) = w.table_at(15)
+    let i = at + 4
+    for k in 0..(if len > 4 { le16(w.side, at) } else { 0 }) {
+        if i >= at + len { break }
+        w.put("{")
+        w.num("f", k.to_i64())
+        w.put(" ")
+        let x = i + 40
+        while x + 1 < at + len {
+            let c = le16(w.side, x).to_u16()
+            if c == 0 { break }
+            if c != ';' { put_text(mut w.o, c) }
+            x += 2
+        }
+        w.put(";}")
+        i += 1 + le8(w.side, i)
+    }
+    w.put("}{\\colortbl;")
+    for c in w.cs.clone() {
+        w.num("red", (c >> 16).to_i64())
+        w.num("green", (c >> 8 & 255).to_i64())
+        w.num("blue", (c & 255).to_i64())
+        w.put(";")
+    }
+    w.put("}{\\stylesheet")
+    for k in 0..LOOKS.len() {
+        w.put("{")
+        w.num("s", k.to_i64() + 1)
+        w.put(" ")
+        w.put(LOOKS[k].1)
+        w.put(";}")
+    }
+    w.put("}\n")
+    w.o.append_move(move body)
+    w.put("}")
+    std.mem.replace(mut w.o, [])
+}
+
+/// Files from before Word 97 only give their words.
+priv fn only_words(main: [u8]) -> Doc {
+    let units: Vec<u16> = []
+    let from = le32(main, 24)
+    let code = false
+    for i in from..std.num.min(from + le32(main, 0x34), main.len()) {
+        let c = main[i]
+        if c == 0x13 { code = true }
+        if c == 0x14 || c == 0x15 { code = false }
+        if code { continue }
+        units.push(match c { 7 => 9, 11 | 12 => 13, _ => if c >= 32 || c == 9 || c == 13 { from1252(c).to_u16() } else { 0x200B } })
+    }
+    let kept: Vec<u16> = []
+    for c in units { if c != 0x200B { kept.push(c) } }
+    let d = Doc.blank()
+    d.insert_plain(kept)
+    d.finish_load()
+    d.lossy = true
+    d
+}

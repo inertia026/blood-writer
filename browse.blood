@@ -80,7 +80,7 @@ pub fn App.list_folder(mut a: App) needs { Win, std.sys.Fs } {
         if e.1 & 2 != 0 || e.0.starts_with(".") || e.0.starts_with("$$") || e.0.starts_with("~") { continue }
         if e.1 & 16 != 0 { dirs.push((e.0.clone(), true)) } else {
             let x = ending(e.0)
-            let ok = if a.for_picture { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" } else if a.pdf_out && a.saving { x == "pdf" } else { x == "docx" || x == "rtf" || x == "txt" || x == "md" || x == "log" }
+            let ok = if a.for_picture { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" } else if a.pdf_out && a.saving { x == "pdf" } else { kind_of(x) < 9 || x == "doc" || x == "markdown" || x == "tsv" || x == "log" }
             if ok { files.push((e.0.clone(), false)) }
         }
     }
@@ -159,10 +159,10 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
         }
     }
     let x = ending(name)
-    let want: str = if a.pdf_out { "pdf" } else { ["docx", "rtf", "txt"][a.save_kind.to_u64()] }
-    if x != want && !(want == "txt" && (x == "md" || x == "log")) {
+    let want: str = if a.pdf_out { "pdf" } else { KINDS[a.save_kind.to_u64()] }
+    if x != want && !(want == "txt" && x == "log") && !(want == "md" && x == "markdown") && !(want == "csv" && x == "tsv") {
         // A name typed with another known ending wins over the buttons.
-        if !a.pdf_out && (x == "docx" || x == "rtf" || x == "txt") { a.save_kind = if x == "docx" { 0 } else if x == "rtf" { 1 } else { 2 } } else { name.push(".$want") }
+        if !a.pdf_out && kind_of(x) < 9 { a.save_kind = kind_of(x) } else { name.push(".$want") }
     }
     a.save_path = "$dir$slash$name"
     if there(a.save_path) && a.save_path != a.path {
@@ -172,10 +172,10 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
     a.save_checked()
 }
 
-/// Warns before a plain text file drops formatting, then writes.
+/// Warns before a file of a simpler kind drops formatting, then writes.
 pub fn App.save_checked(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
-    if !a.pdf_out && a.save_kind == 2 && a.format != Format.Txt && a.has_formatting() {
-        a.tell("Save only the words?", "A plain text file cannot keep formatting, tables or pictures. Choose DOCX to keep them.", [(C_WRITE, "Save words only"), (C_BACK, "Go back")])
+    if !a.pdf_out && a.save_kind >= 2 && a.save_kind != a.format.kind() && a.has_formatting() {
+        a.tell(if a.save_kind == 4 { "Save simple formatting only?" } else { "Save only the words?" }, match a.save_kind { 3 => "A CSV file only keeps the words in tables and lines. Choose DOCX to keep everything.", 4 => "A Markdown file keeps headings, lists, bold, links and tables, but not pictures, colours or page settings. Choose DOCX to keep everything.", _ => "A plain text file cannot keep formatting, tables or pictures. Choose DOCX to keep them." }, [(C_WRITE, if a.save_kind == 4 { "Save as MD" } else { "Save words only" }), (C_BACK, "Go back")])
         return
     }
     a.write_file()
