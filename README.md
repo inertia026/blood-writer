@@ -138,3 +138,7 @@ function names, because every function's name is stored in the program.
 Made with [Blood](https://github.com/anomalyco/blood) by Anomaly. The English word list comes from the
 [Vim](https://www.vim.org) editor. Their licences are in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## Licence
+Blood Writer is free to use, change and share under the [MIT licence](LICENSE). The parts listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) keep their own licences.
