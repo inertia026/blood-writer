@@ -1,0 +1,204 @@
+/// Packs the word list into very little space: each bit is guessed from the letters before it, and
+/// an arithmetic coder stores only how wrong the guesses were. The same model packs and unpacks.
+namespace writer
+
+priv const SLOTS: u64 = 1048576
+priv const GUESSES: u64 = 5
+
+/// Learns how likely each next bit is, from five lengths of recent letters at once.
+pub struct Model {
+    /// Chance of a 1 in 65536ths for every context seen.
+    chance: Vec<u16>
+    seen: Vec<u8>
+    weights: Vec<i32>
+    at: [u64; 5] = [0; 5]
+    pull: [i32; 5] = [0; 5]
+    set: u64 = 0
+    guess: i32 = 2048
+    /// Tables for turning a chance into its log odds and back.
+    stretch: Vec<i32>
+    bend: Vec<i32>
+}
+
+/// The chance, out of 4096, that matches log odds `x`.
+priv fn squash(x: i32) -> i32 {
+    if x > 2047 { return 4095 }
+    if x < -2047 { return 1 }
+    let t: [i32; 33] = [1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094]
+    let w = (x + 2048) % 128
+    let i = ((x + 2048) / 128).to_u64()
+    (t[i] * (128 - w) + t[i + 1] * w + 64) / 128
+}
+
+pub fn Model.new() -> Model {
+    let stretch: Vec<i32> = Vec.with_capacity(4096)
+    let x: i32 = -2047
+    for p in 0..4096i32 {
+        while x < 2047 && squash(x) < p { x += 1 }
+        stretch.push(x)
+    }
+    let bend: Vec<i32> = Vec.with_capacity(4096)
+    for x in -2048..2049i32 { bend.push(std.num.clamp(squash(x), 1, 4095)) }
+    Model { bend: move bend, chance: Vec.filled(SLOTS, 32768), seen: Vec.filled(SLOTS, 0), weights: Vec.filled(256 * GUESSES * 3, 20000), stretch: move stretch }
+}
+
+/// Guesses the next bit. `hashes` are the letter contexts, `node` the bits of this symbol so far.
+priv fn Model.predict(mut m: Model, hashes: [u64; 5], node: u64, kind: u64) -> i32 {
+    m.set = (node + kind * 256) * GUESSES
+    let sum: i64 = 0
+    for k in 0..GUESSES {
+        let h = ((hashes[k] + node * 0x9E3779B1) & 0xFFFFFFFF) * 0x2545F491
+        let at = (h >> 12) & (SLOTS - 1)
+        m.at[k] = at
+        // Contexts seen only once or twice are trusted less.
+        let s = m.stretch[(m.chance[at] >> 4).to_u64()] * (if m.seen[at] == 0 { 0 } else if m.seen[at] < 3 { 3 } else { 4 }) / 4
+        m.pull[k] = s
+        sum += s.to_i64() * m.weights[m.set + k].to_i64()
+    }
+    m.guess = m.bend[(std.num.clamp(sum / 65536, -2048, 2048) + 2048).to_u64()]
+    m.guess
+}
+
+priv fn Model.learn(mut m: Model, bit: u32) {
+    let miss = ((bit.to_i32() << 12) - m.guess) * 10
+    for k in 0..GUESSES {
+        let w = m.set + k
+        m.weights[w] = m.weights[w] + (m.pull[k] * miss + 8192) / 16384
+        let at = m.at[k]
+        let n = m.seen[at].to_i32()
+        let p = m.chance[at].to_i32()
+        let goal: i32 = if bit != 0 { 65535 } else { 0 }
+        m.chance[at] = (p + (goal - p) * 2 / (n * 2 + 3)).to_u16()
+        if n < 120 { m.seen[at] = m.seen[at] + 1 }
+    }
+}
+
+priv fn contexts(word: [u8], len: u64, kind: u64) -> [u64; 5] {
+    let out: [u64; 5] = [kind + 1, 0, 0, 0, 0]
+    let h = kind + 77
+    for k in 1..5u64 {
+        h = (h * 0x2F0B4C47 + (if len >= k { word[len - k].to_u64() } else { 1 }) + k) & 0xFFFFFFFF
+        out[k] = h
+    }
+    // The longest context is the whole start of the word.
+    if len > 4 { for i in 0..len - 4 { out[4] = (out[4] * 0x2F0B4C47 + word[i].to_u64()) & 0xFFFFFFFF } }
+    out
+}
+
+/// Word entries in order: how many letters to keep from the last word, the new letters ending in
+/// `{`, and which endings the word takes.
+pub struct Unpacker {
+    data: Vec<u8>
+    at: u64 = 4
+    lo: u32 = 0
+    hi: u32 = 0xFFFFFFFF
+    code: u32 = 0
+    model: Model
+    word: Vec<u8>
+}
+
+priv fn split(lo: u32, hi: u32, p: i32) -> u32 { lo + ((hi - lo).to_u64() * p.to_u64() >> 12).to_u32() }
+
+pub fn Unpacker.new(move data: Vec<u8>) -> Unpacker {
+    let code = data[0].to_u32() << 24 | data[1].to_u32() << 16 | data[2].to_u32() << 8 | data[3].to_u32()
+    Unpacker { data: move data, code, model: Model.new(), word: Vec.filled(40, 0) }
+}
+
+priv fn Unpacker.symbol(mut u: Unpacker, len: u64, kind: u64) -> u8 {
+    let c = contexts(u.word, len, kind)
+    let node: u64 = 1
+    let top: u64 = if kind == 0 { 32 } else if kind == 1 { 32 } else { 64 }
+    while node < top {
+        let p = u.model.predict(c, node, kind)
+        let mid = split(u.lo, u.hi, p)
+        let bit: u32 = if u.code <= mid { 1 } else { 0 }
+        if bit != 0 { u.hi = mid } else { u.lo = mid + 1 }
+        u.model.learn(bit)
+        while (u.lo ^ u.hi) & 0xFF000000 == 0 {
+            u.lo = (u.lo & 0xFFFFFF) << 8
+            u.hi = (u.hi & 0xFFFFFF) << 8 | 255
+            u.code = (u.code & 0xFFFFFF) << 8 | (if u.at < u.data.len() { u.data[u.at].to_u32() } else { 0 })
+            u.at += 1
+        }
+        node = node * 2 + bit.to_u64()
+    }
+    (node - top).to_u8()
+}
+
+/// The next word and its endings; an empty word at the end.
+pub fn Unpacker.next(mut u: Unpacker, mut len: u64) -> u8 {
+    let keep = u.symbol(len, 0).to_u64()
+    len = keep
+    loop {
+        let c = u.symbol(len, 1)
+        if c == 0 { break }
+        u.word[len] = if c == 27 { 39 } else { c + 96 }
+        len += 1
+    }
+    if len == 0 { return 0 }
+    u.symbol(len, 2)
+}
+
+/// Packs sorted words with their endings.
+pub fn pack_words(words: [Vec<u8>], endings: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let m = Model.new()
+    let (lo, hi) = (0u32, 0xFFFFFFFFu32)
+    let word: Vec<u8> = Vec.filled(40, 0)
+    let len: u64 = 0
+    for i in 0..words.len() + 1 {
+        let next: Vec<u8> = if i < words.len() { words[i].clone() } else { [] }
+        let keep: u64 = 0
+        while keep < len && keep < next.len() && keep < 31 && word[keep] == next[keep] { keep += 1 }
+        let list: Vec<(u64, u8)> = [(0, keep.to_u8())]
+        for k in keep..next.len() { list.push((1, if next[k] == 39 { 27 } else { next[k] - 96 })) }
+        list.push((1, 0))
+        if next.len() > 0 { list.push((2, endings[i])) }
+        for q in list {
+            let c = contexts(word, len, q.0)
+            let top: u64 = if q.0 == 2 { 64 } else { 32 }
+            let node: u64 = 1
+            let value = q.1.to_u64()
+            let mask = top / 2
+            while mask > 0 {
+                let bit: u32 = if value & mask != 0 { 1 } else { 0 }
+                let p = m.predict(c, node, q.0)
+                let mid = split(lo, hi, p)
+                if bit != 0 { hi = mid } else { lo = mid + 1 }
+                m.learn(bit)
+                while (lo ^ hi) & 0xFF000000 == 0 {
+                    out.push((lo >> 24).to_u8())
+                    lo = (lo & 0xFFFFFF) << 8
+                    hi = (hi & 0xFFFFFF) << 8 | 255
+                }
+                node = node * 2 + bit.to_u64()
+                mask = mask / 2
+            }
+            if q.0 == 0 { len = keep }
+            if q.0 == 1 && q.1 != 0 {
+                word[len] = next[len]
+                len += 1
+            }
+        }
+    }
+    for k in 0..4u32 { out.push(((lo >> (24 - k * 8)) & 255).to_u8()) }
+    out
+}
+
+/// Bytes as whole numbers, eight to each, so they fit in a source file.
+pub fn to_words(b: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..(b.len() + 7) / 8 {
+        let v: u64 = 0
+        for k in 0..8 { v = v << 8 | (if i * 8 + k < b.len() { b[i * 8 + k].to_u64() } else { 0 }) }
+        out.push(v)
+    }
+    out
+}
+
+/// The bytes `to_words` was given, with up to seven zeros after them.
+pub fn from_words(w: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w.len() * 8)
+    for v in w { for k in 0..8u32 { out.push((v >> (56 - k * 8) & 255).to_u8()) } }
+    out
+}

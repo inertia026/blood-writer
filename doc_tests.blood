@@ -1,0 +1,574 @@
+namespace writer
+
+priv fn text_of(d: Doc) -> str {
+    from16(plain_text(d.paras))
+}
+
+priv fn typed(s: str) -> Doc {
+    let d = Doc.blank()
+    d.insert_plain(to16(s))
+    d
+}
+
+priv fn sel(p0: u64, i0: u64, p1: u64, i1: u64) -> Sel { Sel { a: Pos { p: p0, i: i0 }, b: Pos { p: p1, i: i1 } } }
+
+test "typing is one undo step and redo restores it" {
+    let d = Doc.blank()
+    d.type_text(to16("h"))
+    d.type_text(to16("i"))
+    assert text_of(d) == "hi"
+    assert d.undo_step()
+    assert text_of(d) == ""
+    assert !d.undo_step()
+    assert d.redo_step()
+    assert text_of(d) == "hi" && d.sel.b.i == 2
+}
+
+test "enter splits, backspace joins, delete joins" {
+    let d = typed("one two")
+    d.sel = caret_at(Pos { p: 0, i: 3 })
+    d.newline()
+    assert text_of(d) == "one\r\n two"
+    d.backspace(false)
+    assert text_of(d) == "one two"
+    d.newline()
+    d.sel = caret_at(Pos { p: 0, i: 3 })
+    d.delete_key(false)
+    assert text_of(d) == "one two"
+}
+
+test "typing over a selection undoes in one step" {
+    let d = typed("abc\ndef\nghi")
+    d.sel = sel(0, 1, 2, 1)
+    d.type_text(to16("X"))
+    assert text_of(d) == "aXhi"
+    assert d.undo_step()
+    assert text_of(d) == "abc\r\ndef\r\nghi"
+}
+
+test "bold applies to a range and toggles off" {
+    let d = typed("hello")
+    d.sel = sel(0, 1, 0, 3)
+    d.toggle(BOLD)
+    assert d.style(d.paras[0].st[0]).flags == 0 && d.style(d.paras[0].st[1]).flags == BOLD && d.style(d.paras[0].st[3]).flags == 0
+    assert d.has_flag(BOLD)
+    d.toggle(BOLD)
+    assert !d.has_flag(BOLD)
+}
+
+test "bold with no selection affects only new text" {
+    let d = typed("ab")
+    d.toggle(BOLD)
+    d.type_text(to16("c"))
+    d.type_text(to16("d"))
+    assert d.style(d.paras[0].st[1]).flags == 0 && d.style(d.paras[0].st[2]).flags == BOLD && d.style(d.paras[0].st[3]).flags == BOLD
+}
+
+test "enter on an empty list item ends the list" {
+    let d = typed("item")
+    d.reformat(.List(1))
+    d.newline()
+    assert d.paras[1].f.list == 1
+    d.newline()
+    assert d.paras.len() == 2 && d.paras[1].f.list == 0
+}
+
+test "tables insert, grow, shrink and undo" {
+    let d = typed("ab")
+    d.sel = caret_at(Pos { p: 0, i: 1 })
+    d.insert_table(2, 3)
+    assert d.paras.len() == 8 && d.paras[1].f.table == 1 && d.paras[7].f.table == 0
+    assert d.sel.b.p == 1
+    d.type_text(to16("x"))
+    d.table_op(.RowBelow)
+    assert d.paras.len() == 11 && d.paras[4].f.row == 1 && d.paras[9].f.row == 2 && d.sel.b.p == 4
+    d.table_op(.ColRight)
+    assert d.paras.len() == 14 && d.paras[2].f.col == 1 && d.paras[2].f.cols == 4
+    d.table_op(.DelCol)
+    assert d.paras[d.sel.b.p].f.row == 1 && d.paras[d.sel.b.p].f.col == 1
+    d.table_op(.DelRow)
+    assert d.paras.len() == 8 && d.paras[1].text.len() == 1
+    d.table_op(.DelTable)
+    assert text_of(d) == "a\r\nb"
+    while d.undo_step() {}
+    assert text_of(d) == "" && d.paras.len() == 1
+}
+
+test "deleting across cells keeps the grid" {
+    let d = typed("ab")
+    d.insert_table(1, 2)
+    d.type_text(to16("one"))
+    d.next_cell(false)
+    d.type_text(to16("two"))
+    d.sel = sel(1, 1, 2, 2)
+    d.delete_sel()
+    assert d.paras.len() == 4 && d.paras[1].text.len() == 1 && d.paras[2].text.len() == 1
+    d.sel = sel(0, 1, 3, 0)
+    d.delete_sel()
+    assert text_of(d) == "a"
+}
+
+test "backspace never merges into a table" {
+    let d = typed("ab")
+    d.insert_table(1, 1)
+    d.sel = caret_at(Pos { p: 2, i: 0 })
+    d.backspace(false)
+    assert d.paras.len() == 3 && d.sel.b.p == 1
+}
+
+test "find wraps both ways and ignores case" {
+    let d = typed("Alpha beta\nalpha")
+    let w = to16("ALPHA")
+    let .Some(x) = d.find(w, Pos { p: 0, i: 1 }, false, false) else { assert false; return }
+    assert x.a.p == 1
+    let .Some(y) = d.find(w, Pos { p: 1, i: 1 }, false, false) else { assert false; return }
+    assert y.a.p == 0
+    let .Some(z) = d.find(w, Pos { p: 0, i: 0 }, true, false) else { assert false; return }
+    assert z.a.p == 1
+    assert d.find(w, Pos {}, false, true) is .None
+}
+
+test "replace all is one undo step" {
+    let d = typed("a cat\nno\ncat cat")
+    assert d.replace_all(to16("cat"), to16("mouse"), false) == 3
+    assert text_of(d) == "a mouse\r\nno\r\nmouse mouse"
+    assert d.undo_step()
+    assert text_of(d) == "a cat\r\nno\r\ncat cat"
+}
+
+test "emoji move and delete as one character" {
+    let d = typed("a😀b")
+    assert d.paras[0].text.len() == 4
+    d.sel = caret_at(Pos { p: 0, i: 3 })
+    d.backspace(false)
+    assert text_of(d) == "ab"
+}
+
+test "rich paste keeps styles and joins the ends" {
+    let d = typed("one\ntwo")
+    d.sel = sel(0, 0, 0, 3)
+    d.toggle(ITALIC)
+    d.sel = sel(0, 1, 1, 2)
+    let c = d.copy_sel()
+    d.sel = caret_at(Pos { p: 1, i: 3 })
+    d.insert_paras(move c)
+    assert text_of(d) == "one\r\ntwone\r\ntw"
+    assert d.style(d.paras[1].st[3]).flags == ITALIC
+}
+
+test "words are counted" {
+    let d = typed("Hello, world! It's a well-known fact.\n\nTwo words")
+    assert d.word_count() == 8
+}
+
+test "headings restyle and the next paragraph is normal" {
+    let d = typed("Title")
+    d.reformat(.Head(1))
+    d.newline()
+    d.type_text(to16("x"))
+    assert d.style(d.paras[0].st[0]).size == 32 && d.style(d.paras[1].st[0]).size == 22 && d.paras[1].f.head == 0
+}
+
+test "a double click after a word's last letter still picks the word" {
+    let d = Doc.blank()
+    d.type_text(to16("one two"))
+    let s = d.word_at(Pos { p: 0, i: 3 })
+    assert(s.a.i == 0 && s.b.i == 3)
+}
+
+// ---- Random editing --------------------------------------------------------------------------
+
+/// Repeatable random numbers below `n`.
+priv fn roll(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+    (seed >> 8) % n
+}
+
+priv fn check_same(a: Vec<Para>, b: Vec<Para>) {
+    assert a.len() == b.len()
+    for p in 0..a.len() {
+        assert a[p].text == b[p].text
+        assert a[p].st == b[p].st
+        assert a[p].f == b[p].f
+        assert a[p].end == b[p].end
+    }
+}
+
+/// The rules every document keeps: zones in order, whole tables, and a caret inside one zone.
+priv fn check_doc(d: Doc) {
+    let n = d.body()
+    assert d.paras[0].f.zone == BODY && d.paras[n - 1].f.table == 0
+    let tables: Vec<u32> = []
+    for p in 0..d.paras.len() {
+        let f = d.paras[p].f
+        assert d.paras[p].text.len() == d.paras[p].st.len()
+        for id in d.paras[p].st { assert id.to_u64() < d.styles.len() }
+        if p > 0 { assert d.paras[p - 1].f.zone <= f.zone }
+        if f.table == 0 { assert f.rs == 1 && f.cs == 1 && f.fill == NO_COLOR }
+        if f.table != 0 && (p == 0 || d.paras[p - 1].f.table != f.table) {
+            assert !tables.contains(f.table)
+            tables.push(f.table)
+            check_grid(d, p)
+        }
+    }
+    let (a, b) = d.zone_span(d.sel.b.p)
+    assert d.sel.a.p >= a && d.sel.a.p < b || d.paras[d.sel.a.p].f.zone == NOTE
+    assert d.sel.a.i <= d.paras[d.sel.a.p].text.len() && d.sel.b.i <= d.paras[d.sel.b.p].text.len()
+}
+
+/// Every square of the table at `p` is covered once, and its cells are in order.
+priv fn check_grid(d: Doc, p: u64) {
+    let (a, b) = d.table_span(p)
+    let cols = d.paras[a].f.cols
+    let rows: u32 = 0
+    for q in a..b { rows = std.num.max(rows, d.paras[q].f.row + d.paras[q].f.rs) }
+    let seen: Vec<bool> = Vec.filled((rows * cols).to_u64(), false)
+    for q in a..b {
+        let f = d.paras[q].f
+        assert f.cols == cols && f.cs > 0 && f.rs > 0 && f.col + f.cs <= cols && f.zone == BODY
+        if q > a {
+            let g = d.paras[q - 1].f
+            if g.same_cell(f) {
+                assert g.rs == f.rs && g.cs == f.cs && g.fill == f.fill
+                continue
+            }
+            assert g.row < f.row || (g.row == f.row && g.col < f.col)
+        }
+        for r in f.row..f.row + f.rs {
+            for c in f.col..f.col + f.cs {
+                assert !seen[(r * cols + c).to_u64()]
+                seen[(r * cols + c).to_u64()] = true
+            }
+        }
+    }
+    for x in seen { assert x }
+}
+
+/// Puts the caret or a selection somewhere in one zone.
+priv fn wander(mut d: Doc, mut seed: u64) {
+    let p = roll(mut seed, d.paras.len())
+    let (a, b) = d.zone_span(p)
+    let q = if roll(mut seed, 3) == 0 { std.num.min(a + roll(mut seed, b - a), p + 6) } else { p }
+    let i = roll(mut seed, d.paras[p].text.len() + 1)
+    let j = roll(mut seed, d.paras[q].text.len() + 1)
+    // Never between the two halves of an emoji.
+    while i < d.paras[p].text.len() && is_low(d.paras[p].text[i]) { i += 1 }
+    while j < d.paras[q].text.len() && is_low(d.paras[q].text[j]) { j += 1 }
+    d.sel = if roll(mut seed, 2) == 0 { caret_at(Pos { p, i }) } else { Sel { a: Pos { p, i }, b: Pos { p: q, i: j } } }
+    d.typing = .None
+}
+
+/// One command, chosen at random.
+priv fn random_edit(mut d: Doc, mut seed: u64) {
+    if roll(mut seed, 3) != 0 { wander(mut d, mut seed) }
+    let deep = d.paras.len() > 60
+    match roll(mut seed, 32) {
+        0 | 1 => d.type_text(to16("some 😀 words. "))
+        2 => {
+            if d.blobs.len() == 0 { let _ = d.add_blob(1, []) }
+            d.insert_pic(Pic { blob: 0, w: 900, h: 600 })
+        }
+        3 | 4 => d.newline()
+        5 => d.backspace(roll(mut seed, 2) == 0)
+        6 => d.delete_key(roll(mut seed, 2) == 0)
+        7 => { if deep { d.delete_sel() } else { d.insert_table((1 + roll(mut seed, 3)).to_u32(), (1 + roll(mut seed, 4)).to_u32()) } }
+        8 | 9 => d.table_op(.Merge)
+        10 => d.table_op(.Split)
+        11 => d.table_op(.RowAbove)
+        12 => d.table_op(.RowBelow)
+        13 => d.table_op(.ColLeft)
+        14 => { if d.paras[d.sel.b.p].f.cols < 6 { d.table_op(.ColRight) } }
+        15 => d.table_op(.DelRow)
+        16 => d.table_op(.DelCol)
+        17 => d.table_op(.Fill(roll(mut seed, 4).to_u32()))
+        18 | 19 => d.insert_note()
+        20 => d.insert_field(1 + roll(mut seed, 2).to_u32())
+        21 => d.page_break()
+        22 | 23 => {
+            let c = d.copy_sel()
+            wander(mut d, mut seed)
+            d.insert_paras(move c)
+        }
+        24 => { let _ = d.open_zone(if roll(mut seed, 2) == 0 { HEADER } else { FOOTER }, 0) }
+        25 => d.reformat(if roll(mut seed, 2) == 0 { .List(1) } else { .Head(roll(mut seed, 8).to_u32()) })
+        26 => d.restyle(if roll(mut seed, 2) == 0 { .On(BOLD) } else { .Grow })
+        27 => d.change_case(.Title)
+        28 => { let _ = d.sort_paras() }
+        29 => d.insert_plain(to16("one\ntwo\n\nthree"))
+        30 => { if d.paras[d.sel.b.p].f.table != 0 { d.next_cell(roll(mut seed, 2) == 0) } else { d.set_contents([(1, to16("Entry"), 1), (2, to16("Second"), 2)]) } }
+        _ => { if deep { d.table_op(.DelTable) } else { let _ = d.replace_all(to16("o"), to16("oo"), false) } }
+    }
+}
+
+priv fn storm(from: u64, steps: u64) {
+    let seed = from
+    let d = Doc.blank()
+    d.insert_plain(to16("first words\nsecond\nthird one here\nlast"))
+    let start = d.paras.clone()
+    let base = d.undo.len()
+    for _ in 0..steps {
+        d.seal()
+        let was = d.paras.clone()
+        let had = d.undo.len()
+        random_edit(mut d, mut seed)
+        check_doc(d)
+        if d.undo.len() == had {
+            check_same(was, d.paras)
+            continue
+        }
+        // One command is one step back, and one forward again.
+        let now = d.paras.clone()
+        let sel = d.sel
+        assert d.undo_step()
+        assert d.undo.len() == had
+        check_same(was, d.paras)
+        assert d.redo_step()
+        check_same(now, d.paras)
+        assert d.sel == sel
+    }
+    let done = d.paras.clone()
+    while d.undo.len() > base { assert d.undo_step() }
+    check_same(start, d.paras)
+    while d.redo_step() {}
+    check_same(done, d.paras)
+}
+
+test "random edits keep the rules and undo exactly" { for s in 1..60u64 { storm(s * 7919, 70) } }
+
+test "arrow keys reach everything in a zone and never leave it" {
+    let seed: u64 = 99
+    let d = Doc.blank()
+    for _ in 0..150u64 { random_edit(mut d, mut seed) }
+    for start in 0..d.paras.len() {
+        let (a, b) = d.zone_span(start)
+        if start != a { continue }
+        for word in [false, true] {
+            let at = Pos { p: a, i: 0 }
+            loop {
+                let next = if word { d.word_right(at) } else { d.right_of(at) }
+                if next == at { break }
+                assert at.before(next)
+                if !word { assert d.left_of(next) == at }
+                at = next
+            }
+            assert at.p == b - 1 && at.i == d.paras[b - 1].text.len()
+            loop {
+                let next = if word { d.word_left(at) } else { d.left_of(at) }
+                if next == at { break }
+                assert next.before(at)
+                at = next
+            }
+            assert at == Pos { p: a, i: 0 }
+        }
+    }
+}
+
+test "old undo steps are dropped whole" {
+    let d = Doc.blank()
+    for _ in 0..600u64 {
+        d.sel = caret_at(d.end())
+        d.insert_note()
+    }
+    while d.undo_step() {}
+    let marks: u64 = 0
+    for c in d.paras[0].text { if c == OBJ { marks += 1 } }
+    assert marks == d.paras.len() - 1
+}
+
+// ---- Tables and page parts -------------------------------------------------------------------
+
+test "merge, split and fill" {
+    let d = typed("ab")
+    d.insert_table(3, 3)
+    d.sel = sel(5, 0, 9, 0)
+    assert d.cell_block() == .Some((1, 3, 1, 3))
+    d.table_op(.Fill(0xFF))
+    d.table_op(.Merge)
+    assert d.paras.len() == 8 && d.paras[5].f.rs == 2 && d.paras[5].f.cs == 2 && d.paras[5].f.fill == 0xFF
+    check_doc(d)
+    // A selection that touches a merged cell takes all of it.
+    d.sel = sel(4, 0, 5, 0)
+    assert d.cell_block() == .Some((1, 3, 0, 3))
+    d.sel = caret_at(Pos { p: 5, i: 0 })
+    d.table_op(.RowBelow)
+    d.table_op(.Split)
+    check_doc(d)
+    d.sel = sel(1, 0, 3, 0)
+    d.table_op(.DelCol)
+    assert d.paras.len() == 2
+}
+
+test "a row under one merged cell closes up" {
+    let d = typed("ab")
+    d.insert_table(2, 2)
+    d.sel = sel(1, 0, 4, 0)
+    d.table_op(.Merge)
+    assert d.paras.len() == 3 && d.paras[1].f.rs == 1 && d.paras[1].f.cs == 2
+}
+
+test "deleting from text into a table leaves no empty lines" {
+    let d = typed("one\ntwo\nthree\nfour")
+    d.sel = caret_at(d.end())
+    d.insert_table(1, 2)
+    d.type_text(to16("cell"))
+    let n = d.sel.b.p
+    d.sel = sel(0, 1, n, 2)
+    d.delete_sel()
+    assert text_of(d) == "o\r\nll\t\r\n"
+    assert d.undo_step()
+    // A table between the ends goes too.
+    d.sel = sel(1, 1, d.paras.len() - 1, 0)
+    d.type_text(to16("X"))
+    assert text_of(d) == "one\r\ntX"
+    assert d.undo_step()
+    assert text_of(d) == "one\r\ntwo\r\nthree\r\nfour\r\ncell\t\r\n"
+}
+
+test "typing over table cells is one undo step" {
+    let d = typed("ab")
+    d.insert_table(1, 2)
+    d.insert_plain(to16("one"))
+    d.sel = sel(1, 1, 2, 0)
+    d.type_text(to16("X"))
+    d.type_text(to16("Y"))
+    assert from16(d.paras[1].text) == "oXY"
+    assert d.undo_step()
+    assert from16(d.paras[1].text) == "one"
+}
+
+test "a pasted table is not the original" {
+    let d = typed("a\nb")
+    d.sel = caret_at(Pos { p: 0, i: 1 })
+    d.insert_table(2, 2)
+    d.sel = sel(0, 0, 6, 0)
+    let c = d.copy_sel()
+    d.sel = caret_at(d.end())
+    d.insert_paras(move c)
+    check_doc(d)
+    let last = d.body() - 3
+    assert d.paras[last].f.table != 0 && d.paras[last].f.table != d.paras[1].f.table
+}
+
+test "notes and headers keep to their own zone" {
+    let d = typed("body")
+    d.insert_note()
+    let p = d.sel.b.p
+    assert d.paras[p].f.zone == NOTE && d.body() == 1
+    d.type_text(to16("note"))
+    let h = d.open_zone(HEADER, 0)
+    assert h == 1 && d.sel.b.p == p + 1
+    d.sel = caret_at(Pos { p: h, i: 0 })
+    d.backspace(false)
+    d.delete_key(false)
+    d.insert_table(2, 2)
+    d.insert_note()
+    d.page_break()
+    assert d.paras.len() == 3 && d.sel.b.p == h
+    d.newline()
+    assert d.paras[h + 1].f.zone == HEADER && d.zone_span(h) == (1, 3)
+    assert d.open_zone(HEADER, 0) == h
+    d.sel = caret_at(Pos { p: 3, i: 0 })
+    d.backspace(false)
+    assert d.paras.len() == 4 && from16(d.paras[3].text) == "note"
+}
+
+test "a page break is one step and is not copied by paste" {
+    let d = typed("onetwo")
+    d.sel = caret_at(Pos { p: 0, i: 3 })
+    d.page_break()
+    assert d.paras.len() == 2 && d.paras[1].f.brk == 1 && d.paras[0].f.brk == 0
+    d.sel = caret_at(Pos { p: 1, i: 1 })
+    d.insert_plain(to16("x\ny\nz"))
+    assert d.paras[1].f.brk == 1 && d.paras[2].f.brk == 0 && d.paras[3].f.brk == 0
+    assert d.undo_step()
+    d.sel = caret_at(Pos { p: 1, i: 0 })
+    d.backspace(false)
+    assert d.paras[1].f.brk == 0
+    d.backspace(false)
+    assert text_of(d) == "onetwo"
+}
+
+test "links end with their text" {
+    let d = typed("see site now")
+    d.sel = sel(0, 4, 0, 8)
+    let id = d.link_id("https://example.com")
+    assert d.link_id("https://example.com") == id
+    d.restyle(.Link(id))
+    d.sel = caret_at(Pos { p: 0, i: 8 })
+    assert d.current().link == 0
+    d.sel = caret_at(Pos { p: 0, i: 6 })
+    assert d.current().link == id
+}
+
+test "new paragraph settings and styles" {
+    let d = typed("x")
+    d.reformat(.Head(7))
+    assert d.paras[0].f.shade != NO_COLOR && d.fonts[d.style(d.paras[0].st[0]).font.to_u64()] == "Consolas"
+    d.reformat(.Head(0))
+    assert d.paras[0].f.shade == NO_COLOR && d.style(d.paras[0].st[0]).font == 0
+    d.reformat(.First)
+    d.reformat(.Border(2))
+    d.reformat(.Mark(2, 3))
+    d.reformat(.Before(120))
+    let f = d.paras[0].f
+    assert f.first == 720 && f.border == 2 && f.list == 2 && f.mark == 3 && f.before == 120
+    d.sel = caret_at(d.end())
+    d.insert_plain(to16("\ny"))
+    d.reformat(.Head(1))
+    d.reformat(.Like(f))
+    assert d.paras[1].f.first == 720 && d.paras[1].f.head == 1
+}
+
+test "page settings, column widths and row heights can be undone" {
+    let d = Doc.blank()
+    d.insert_table(2, 3)
+    let p = d.sel.b.p
+    let start = d.page
+    d.set_page(0, Page { left: 720, head: 300, ..start })
+    d.set_columns(p, [100, 2000, 3000, 1000])
+    d.set_row(p, 1, 900)
+    assert d.edges(d.paras[p].f, 9360) == [100, 2100, 5100, 6100]
+    // Cells of row 1 only.
+    for q in d.paras { assert q.f.tall == (if q.f.table != 0 && q.f.row == 1 { 900 } else { 0 }) }
+    d.sel = caret_at(Pos { p, i: 0 })
+    d.table_op(.ColRight)
+    for q in d.paras { assert q.f.tall == 0 || q.f.row == 1 }
+    let e = d.edges(d.paras[d.sel.b.p].f, 9360)
+    assert e.len() == 5 && e[2] - e[1] == e[1] - e[0]
+    assert d.undo_step() && d.undo_step() && d.undo_step()
+    assert d.edges(d.paras[p].f, 9000) == [0, 3000, 6000, 9000] && d.page.left == 720
+    assert d.undo_step() && d.page == start
+    assert d.redo_step() && d.page.head == 300
+}
+
+test "deleting a column keeps the widths of the others" {
+    let d = Doc.blank()
+    d.insert_table(2, 3)
+    let p = d.sel.b.p
+    d.set_columns(p, [0, 2000, 3000, 1000])
+    d.sel = caret_at(Pos { p: p + 1, i: 0 })
+    d.table_op(.DelCol)
+    assert d.edges(d.paras[p].f, 9360) == [0, 2000, 3000]
+    d.even_table()
+    assert d.paras[p].f.grid == 0
+}
+
+test "margins never leave a page without room for text" {
+    let g = Page { left: 9000, right: 9000, top: 12000, bottom: 12000, head: 9000 }.safe()
+    assert g.room() >= 1440 && g.top + g.bottom + 1440 <= g.h && g.head <= g.h / 3
+}
+
+test "backspace takes a ruler indent away in steps" {
+    let d = Doc.blank()
+    d.type_text(to16("one"))
+    d.newline()
+    d.type_text(to16("two"))
+    d.reformat(.Left(500))
+    d.reformat(.Lead(-200))
+    d.sel = caret_at(Pos { p: 1, i: 0 })
+    assert d.paras[1].f.left() == 500
+    d.backspace(false)
+    assert d.paras[1].f.first == 0 && d.paras[1].f.left() == 500
+    d.backspace(false)
+    assert d.paras.len() == 2 && d.paras[1].f.left() <= 0
+}

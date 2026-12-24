@@ -1,0 +1,41 @@
+/// Themes and colour choices.
+namespace writer
+
+@derive(Copy)
+pub struct Theme {
+    /// The side tabs' two colours, top and bottom, also used for highlights.
+    rail0: u32
+    rail1: u32
+    panel: u32
+    card: u32
+    ink: u32
+    dim: u32
+    edge: u32
+    accent: u32
+    accent2: u32
+    desk: u32
+}
+
+pub const THEME_NAMES: [str; 8] = ["Daylight", "Ocean", "Forest", "Sunset", "Lavender", "Coffee", "Midnight", "Graphite"]
+
+pub const THEMES: [Theme; 8] = [
+    Theme { rail0: 0x4B63F5, rail1: 0x9A4BEB, panel: 0xF7F8FD, card: 0xFFFFFF, ink: 0x2B3245, dim: 0x747D96, edge: 0xDFE3EF, accent: 0x4F6BFF, accent2: 0xA14DF0, desk: 0xE5E8F4 },
+    Theme { rail0: 0x0B6FA8, rail1: 0x13B8A6, panel: 0xF2FAFC, card: 0xFFFFFF, ink: 0x1E3A47, dim: 0x688591, edge: 0xD3E6EC, accent: 0x0E86B4, accent2: 0x13B8A6, desk: 0xD6E9EF },
+    Theme { rail0: 0x1F6B45, rail1: 0x86AE3A, panel: 0xF5FAF3, card: 0xFFFFFF, ink: 0x26392C, dim: 0x6E8274, edge: 0xD9E6D6, accent: 0x2A8C55, accent2: 0x86AE3A, desk: 0xDCE9D9 },
+    Theme { rail0: 0xF26B3A, rail1: 0xDD3A85, panel: 0xFFF8F5, card: 0xFFFFFF, ink: 0x47302B, dim: 0x937670, edge: 0xF2DDD5, accent: 0xE8543E, accent2: 0xDD3A85, desk: 0xF6E2DA },
+    Theme { rail0: 0x8364DE, rail1: 0xDA86CF, panel: 0xFBF8FF, card: 0xFFFFFF, ink: 0x3B3252, dim: 0x837899, edge: 0xE8DFF5, accent: 0x8462E0, accent2: 0xD77CCB, desk: 0xE9E1F6 },
+    Theme { rail0: 0x57402F, rail1: 0xB08355, panel: 0xFBF6EC, card: 0xFFFDF8, ink: 0x41332A, dim: 0x8C7A6A, edge: 0xE8DCC8, accent: 0x9A6B3F, accent2: 0xC89858, desk: 0xEADFCB },
+    Theme { rail0: 0x232B57, rail1: 0x54327F, panel: 0x1C2134, card: 0x282E45, ink: 0xE7EAF6, dim: 0x9AA3BF, edge: 0x3A4260, accent: 0x7F8FFF, accent2: 0xB77CFF, desk: 0x11141F },
+    Theme { rail0: 0x2C2F36, rail1: 0x4A4038, panel: 0x25272C, card: 0x33363D, ink: 0xEEEFF1, dim: 0xA3A7AF, edge: 0x474B54, accent: 0xFF9F2E, accent2: 0xFF6A3D, desk: 0x17181B },
+]
+
+/// The ten colours icons are drawn with.
+pub fn Theme.inks(t: Theme) -> [u32; 10] {
+    let dark = is_dark(t.panel)
+    [if dark { 0xD5DAEA } else { 0x444B5E }, if dark { 0x6E8BFF } else { 0x3B6FF5 }, 0xF08A24, 0x1FA971, 0xE5484D, 0x8B5CF6, 0xF5B83D, 0xFFFFFF, 0x14A3B8, 0x8892A6]
+}
+
+pub const INKS: [u32; 24] = [0x000000, 0x404040, 0x7F7F7F, 0xBFBFBF, 0xFFFFFF, 0x7B3F00, 0xC00000, 0xE5484D, 0xF08A24, 0xF5B83D, 0x5B8C1A, 0x1FA971, 0x0E7C66, 0x14A3B8, 0x3B6FF5, 0x1F3FA6, 0x0B1F5C, 0x8B5CF6, 0x5B21B6, 0xDB2777, 0x9D174D, 0x334155, 0x64748B, 0xA16207]
+pub const MARKERS: [u32; 8] = [NO_COLOR, 0xFFF176, 0xA5F3A1, 0x9BE7FF, 0xFFC1E3, 0xFFCC80, 0xD7C4FF, 0xE0E0E0]
+/// Soft colours for paper, background, shading and cells. The first means "as the theme has it".
+pub const SOFTS: [u32; 24] = [NO_COLOR, 0xFFFFFF, 0xFDF6E3, 0xFFF9DB, 0xFFEFD5, 0xFDE8E4, 0xFCE7F3, 0xF3E8FF, 0xE0E7FF, 0xDBEAFE, 0xCFFAFE, 0xD1FAE5, 0xECFCCB, 0xE7E5E4, 0xCBD5E1, 0x94A3B8, 0xF59E7B, 0xF7C948, 0x7BC47F, 0x5AA9E6, 0x9B8AE6, 0x3F4A5F, 0x1F2937, 0x0F1115]

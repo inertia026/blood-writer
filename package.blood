@@ -1,0 +1,8 @@
+Package {
+    name: "writer"
+    entry: "writer.main"
+    ffi: Ffi {
+        symbols: ["AbortDoc", "BeginPaint", "CloseClipboard", "CreateDCW", "CreateIcon", "CreateWindowExW", "DefWindowProcW", "DeleteDC", "DestroyWindow", "DispatchMessageW", "DocumentPropertiesW", "DragAcceptFiles", "DragFinish", "DragQueryFileW", "EmptyClipboard", "EndDoc", "EndPage", "EndPaint", "EnumPrintersW", "FindClose", "FindFirstFileW", "FindNextFileW", "GetClientRect", "GetClipboardData", "GetCursorPos", "GetDefaultPrinterW", "GetDeviceCaps", "GetDoubleClickTime", "GetDpiForWindow", "GetFileAttributesW", "GetKeyState", "GetLocalTime", "GetMessageW", "GetModuleFileNameW", "GetModuleHandleW", "GetProcessHeap", "GetSystemMetrics", "GetTickCount64", "GetWindowLongPtrW", "GlobalAlloc", "GlobalLock", "GlobalSize", "GlobalUnlock", "HeapAlloc", "HeapFree", "InvalidateRect", "IsClipboardFormatAvailable", "IsZoomed", "KillTimer", "LoadCursorW", "OpenClipboard", "PostMessageW", "PostQuitMessage", "RegisterClassExW", "RegisterClipboardFormatW", "ReleaseCapture", "ResetDCW", "RtlMoveMemory", "ScreenToClient", "SetCapture", "SetClipboardData", "SetCursor", "SetDIBitsToDevice", "SetFocus", "SetTimer", "SetWindowLongPtrW", "SetWindowPos", "SetWindowTextW", "ShellExecuteW", "ShowWindow", "StartDocW", "StartPage", "StretchDIBits", "SystemParametersInfoW", "TranslateMessage", "UpdateWindow", "bw_wndproc"]
+        windows: Link { libs: ["user32", "gdi32", "shell32", "winspool"] }
+    }
+}

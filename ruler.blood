@@ -1,0 +1,488 @@
+/// The rulers, and every edge that can be dragged: margins, indents, tab stops, header and footer,
+/// table columns and rows. An edge moves as a guide line and takes effect when it is let go.
+namespace writer
+
+@derive(Copy, Eq)
+pub enum Edge { None, Column, Row, Left, Right, Top, Bottom, Header, Footer, Indent, Lead, Far, Tab }
+
+/// An edge under the mouse. Places are in twips on the stacked pages: where it is, where it began,
+/// how far it may go and what its distance is measured from. `p` is a paragraph of its table and `k`
+/// the column, row or tab stop.
+@derive(Copy)
+pub struct Grip {
+    edge: Edge = .None
+    p: u64 = 0
+    k: u32 = 0
+    at: i32 = 0
+    from: i32 = 0
+    lo: i32 = 0
+    hi: i32 = 0
+    base: i32 = 0
+    /// Where the mouse took hold.
+    start: i32 = 0
+}
+
+priv const NEW_STOP: u32 = 1000
+/// The narrowest column.
+priv const THIN: i32 = 300
+
+/// Whether the edge moves left and right.
+pub fn Edge.across(e: Edge) -> bool { !(e == Edge.Row || e == Edge.Top || e == Edge.Bottom || e == Edge.Header || e == Edge.Footer) }
+
+pub fn Edge.says(e: Edge) -> str {
+    match e {
+        .None => ""
+        .Column => "Drag to change the column width"
+        .Row => "Drag to change the row height"
+        .Left => "Left margin"
+        .Right => "Right margin"
+        .Top => "Top margin"
+        .Bottom => "Bottom margin"
+        .Header => "Slide the header up or down on every page"
+        .Footer => "Slide the footer up or down on every page"
+        .Indent => "Left indent"
+        .Lead => "First line indent"
+        .Far => "Right indent"
+        .Tab => "Tab stop: click for left, centre or right, drag off to remove"
+    }
+}
+
+/// How thick the rulers are, 0 when they are hidden.
+pub fn App.rule(a: App) -> i32 { if a.ruler_on && !a.focus_mode { a.px(24) } else { 0 } }
+
+priv fn App.sx_of(a: App, t: i32) -> i32 { a.origin().0 + near(t.to_f64() * a.scale()) }
+priv fn App.sy_of(a: App, t: i32) -> i32 { a.origin().1 + near(t.to_f64() * a.scale()) }
+
+/// The left edge and width of the column the caret's text is in.
+@inline(never)
+priv fn App.text_box(a: App) -> (i32, i32) {
+    let at = a.d.sel.b
+    if at.p >= a.l.pl.len() || a.l.pl[at.p].lines.len() == 0 { return (a.here().left.to_i32(), a.here().room()) }
+    let k = std.num.min(a.l.line_of(at), a.l.pl[at.p].lines.len() - 1)
+    (a.l.pl[at.p].x + a.l.pl[at.p].lines[k].cx, a.l.pl[at.p].w)
+}
+
+@inline(never)
+priv fn App.has_part(a: App, zone: u32, g: Page) -> bool {
+    let s = a.d.part_span(zone, g.part(zone))
+    s.1 > s.0
+}
+
+/// A page margin or the place of the header or footer, on page `n` counted from 0.
+@inline(never)
+priv fn App.page_grip(a: App, e: Edge, n: i32) -> Grip {
+    let s = a.l.sheet(n)
+    let g = a.d.sheet(s.sect)
+    let band = a.l.band(n)
+    let (x, top) = (s.x, s.y)
+    let (w, h) = (g.w.to_i32(), g.h.to_i32())
+    let q: (i32, i32, i32, i32) = match e {
+        .Left => (x + g.left.to_i32(), x + 300, x + w - g.right.to_i32() - 1440, x)
+        .Right => (x + w - g.right.to_i32(), x + g.left.to_i32() + 1440, x + w - 300, x + w)
+        .Top => (top + band.0, top + 300, top + h - g.bottom.to_i32() - 1440, top)
+        .Bottom => (top + band.1, top + g.top.to_i32() + 1440, top + h - 300, top + h)
+        .Header => (top + g.head.to_i32(), top + 150, top + h / 3, top)
+        _ => (top + h - g.foot.to_i32(), top + h - h / 3, top + h - 150, top + h)
+    }
+    Grip { edge: e, p: n.to_u64(), at: q.0, from: q.0, lo: q.1, hi: q.2, base: q.3 }
+}
+
+/// An indent or tab stop of the caret's paragraph.
+@inline(never)
+priv fn App.text_grip(a: App, e: Edge, k: u32) -> Grip {
+    let (x, w) = a.text_box()
+    let f = a.d.paras[a.d.sel.b.p].f
+    let side = a.l.sheet(a.leaf()).x
+    let out = if f.table != 0 { x } else { std.num.max(x - 1440, side + 100) }
+    let right = x + w - f.right
+    let at = match e {
+        .Indent => x + f.left()
+        .Lead => x + f.left() + f.lead()
+        .Far => right
+        _ => if k == NEW_STOP { x } else { x + (a.d.tabs[f.tabs.to_u64() - 1][k.to_u64()] >> 2) }
+    }
+    let (lo, hi, base) = match e {
+        .Far => (x + f.left() + 400, if f.table != 0 { x + w } else { std.num.min(x + w + 1440, side + a.here().w.to_i32() - 100) }, x + w)
+        .Tab => (x + 20, x + w, x)
+        _ => (out, right - 400, x)
+    }
+    Grip { edge: e, k, at, from: at, lo, hi: std.num.max(hi, lo), base }
+}
+
+/// Edge `k` of the table that cell `c` is in, counted from 0 at its left side.
+@inline(never)
+priv fn App.column_grip(a: App, c: CellBox, k: u32) -> Grip {
+    let f = a.d.paras[c.p0].f
+    let g = a.d.sheet(f.sect)
+    let side = a.l.sheet(a.l.page_at(c.y)).x
+    let col = g.column_room()
+    let e = a.d.edges(f, col)
+    let i = k.to_u64()
+    if i >= e.len() || f.col.to_u64() >= e.len() { return Grip {} }
+    let o = c.x - e[f.col.to_u64()]
+    let end = if g.cols > 1 { o + col } else { side + g.w.to_i32() - 100 }
+    let at = o + e[i]
+    let lo = if i == 0 { std.num.max(o - 1440, side + 100) } else { o + e[i - 1] + THIN }
+    let hi = if i + 1 < e.len() { o + e[i + 1] - THIN } else { std.num.max(end, at) }
+    Grip { edge: .Column, p: c.p0, k, at, from: at, lo: std.num.min(lo, at), hi: std.num.max(hi, at), base: if i == 0 { o } else { o + e[i - 1] } }
+}
+
+/// The width of one text column.
+priv fn Page.column_room(g: Page) -> i32 {
+    let n = std.num.clamp(g.cols.to_i32(), 1, 3)
+    (g.room() - 480 * (n - 1)) / n
+}
+
+/// The table border at a point on the page, if the mouse is close enough to one.
+priv fn App.border_at(a: App, x: i32, y: i32) -> Grip {
+    let sc = a.scale()
+    let o = a.origin()
+    let near_by = std.num.max((a.px(5).to_f64() / sc).to_i32(), 15)
+    let tx = ((x - o.0).to_f64() / sc).to_i32()
+    let ty = ((y - o.1).to_f64() / sc).to_i32()
+    for c in a.l.cells {
+        if ty < c.y - near_by || ty > c.y + c.h + near_by || tx < c.x - near_by || tx > c.x + c.w + near_by { continue }
+        let f = a.d.paras[c.p0].f
+        if ty >= c.y && ty <= c.y + c.h {
+            if tx - c.x - c.w >= -near_by { return a.column_grip(c, f.col + f.cs) }
+            if tx - c.x <= near_by { return a.column_grip(c, f.col) }
+        }
+        let low = ty - c.y - c.h
+        if low < -near_by { continue }
+        // The top of a row that merged cells reach into is found from a cell of its own.
+        let row = f.row + f.rs - 1
+        for b in a.l.cells {
+            let g = a.d.paras[b.p0].f
+            if g.table != f.table || g.row != row || g.rs != 1 { continue }
+            let at = b.y + b.h
+            let band = a.l.band(a.l.page_at(b.y))
+            return Grip { edge: .Row, p: b.p0, k: row, at, from: at, lo: b.y + 200, hi: b.y + std.num.max(band.1 - band.0 - 200, b.h), base: b.y }
+        }
+    }
+    Grip {}
+}
+
+/// The edge under a point of the window.
+@inline(never)
+pub fn App.edge_at(a: App, x: i32, y: i32) -> Grip {
+    if a.dialog.ask != Ask.None || a.menu_open || y >= a.bottom() || x >= a.w - a.px(14) || x < a.left() || (a.bar && y < a.px(TITLE)) { return Grip {} }
+    let r = a.rule()
+    let l = a.left() + r
+    let tol = a.px(6)
+    let page = a.l.page_at(((y - a.origin().1).to_f64() / a.scale()).to_i32())
+    let f = a.d.paras[a.d.sel.b.p].f
+    if y < r {
+        if x < l { return Grip {} }
+        let list: Vec<Grip> = []
+        // First line on top, the other indents below, margins in between, as they are drawn.
+        let free = f.list == 0 && f.zone != NOTE
+        if free && y < r * 2 / 5 { list.push(a.text_grip(.Lead, 0)) }
+        if y >= r * 3 / 5 {
+            list.push(a.text_grip(.Indent, 0))
+            list.push(a.text_grip(.Far, 0))
+        }
+        if f.tabs != 0 { for k in 0..a.d.tabs[f.tabs.to_u64() - 1].len() { list.push(a.text_grip(.Tab, k.to_u32())) } }
+        if f.table != 0 {
+            for c in a.l.cells {
+                let g = a.d.paras[c.p0].f
+                if g.table == f.table && (g.col + g.cs == f.col + f.cs || g.col == f.col) { list.push(a.column_grip(c, if g.col == f.col { g.col } else { g.col + g.cs })) }
+            }
+        }
+        list.push(a.page_grip(.Left, a.leaf()))
+        list.push(a.page_grip(.Right, a.leaf()))
+        if free { list.push(a.text_grip(.Lead, 0)) }
+        list.push(a.text_grip(.Indent, 0))
+        list.push(a.text_grip(.Far, 0))
+        for g in list {
+            let d = a.sx_of(g.at) - x
+            if d <= tol && d >= -tol { return g }
+        }
+        return Grip {}
+    }
+    if x < l {
+        for e in [Edge.Header, Edge.Footer, Edge.Top, Edge.Bottom] {
+            let kind = a.d.sheet(a.l.sheet(page).sect)
+            if (e == Edge.Header && !a.has_part(HEADER, kind)) || (e == Edge.Footer && !a.has_part(FOOTER, kind)) { continue }
+            let g = a.page_grip(e, page)
+            let d = a.sy_of(g.at) - y
+            if d <= tol && d >= -tol { return g }
+        }
+        return Grip {}
+    }
+    if a.on_handle(x, y) { return Grip {} }
+    if f.zone == HEADER || f.zone == FOOTER {
+        let top = f.zone == HEADER
+        if a.tag.has(x, y) { return a.page_grip(if top { .Header } else { .Footer }, a.l.part_page) }
+        let g = a.page_grip(if top { .Top } else { .Bottom }, a.l.part_page)
+        let d = a.sy_of(g.at + (if top { -40 } else { 40 })) - y
+        if d <= a.px(3) && d >= -a.px(3) { return g }
+    }
+    a.border_at(x, y)
+}
+
+/// Takes hold of the edge under the mouse, or puts a new tab stop on the ruler. Returns whether the
+/// click was used.
+pub fn App.grab_edge(mut a: App, x: i32, y: i32) -> bool needs { Win, std.sys.Fs } {
+    let g = a.edge_at(x, y)
+    let r = a.rule()
+    if g.edge == Edge.None {
+        if r == 0 || x < a.left() || y >= a.bottom() || !(x < a.left() + r || y < r) { return false }
+        if x < a.left() + r && y < r {
+            a.inches = !a.inches
+            a.save_settings()
+            a.repaint()
+            return true
+        }
+        let (l, w) = a.text_box()
+        let t = ((x - a.origin().0).to_f64() / a.scale()).to_i32()
+        if y >= r || x < a.left() + r || t <= l || t >= l + w { return true }
+        g = a.text_grip(.Tab, NEW_STOP)
+        g.from = t
+        g.at = a.snap(g, t)
+    }
+    let o = a.origin()
+    g.start = ((if g.edge.across() { x - o.0 } else { y - o.1 }).to_f64() / a.scale()).to_i32()
+    a.grip = g
+    a.grip_gone = false
+    a.drag = .Edge
+    let _ = Win.capture(a.hwnd)
+    a.repaint()
+    true
+}
+
+/// `t` moved to an even distance from the edge's base, within reach.
+priv fn App.snap(a: App, g: Grip, t: i32) -> i32 {
+    let unit: f64 = if a.inches { 90.0 } else { 141.75 }
+    let v = if g.edge == Edge.Column || g.edge == Edge.Row { t } else { g.base + near(near((t - g.base).to_f64() / unit).to_f64() * unit) }
+    std.num.clamp(v, g.lo, g.hi)
+}
+
+pub fn App.drag_edge(mut a: App, x: i32, y: i32) needs { Win } {
+    let g = a.grip
+    let o = a.origin()
+    let t = ((if g.edge.across() { x - o.0 } else { y - o.1 }).to_f64() / a.scale()).to_i32()
+    let to = g.from + t - g.start
+    // Alt moves freely.
+    a.grip.at = if t == g.start && g.k != NEW_STOP { g.from } else if Win.key(0x12) < 0 { std.num.clamp(to, g.lo, g.hi) } else { a.snap(g, to) }
+    a.grip_gone = g.edge == Edge.Tab && (y > a.rule() + a.px(24) || y < -a.px(24))
+    a.repaint()
+}
+
+/// Puts the edge where it was let go.
+pub fn App.drop_edge(mut a: App) needs { Win, Measure } {
+    let g = a.grip
+    a.grip = Grip {}
+    if g.at == g.from && g.edge != Edge.Tab {
+        a.repaint()
+        return
+    }
+    let sect = a.l.sheet(g.p.to_i32()).sect
+    let p = a.d.sheet(sect)
+    let away = std.num.max(if g.at > g.base { g.at - g.base } else { g.base - g.at }, 0).to_u32()
+    match g.edge {
+        .None => {}
+        .Left => { p.left = away }
+        .Right => { p.right = away }
+        .Top => { p.top = away }
+        .Bottom => { p.bottom = away }
+        .Header => { p.head = away }
+        .Footer => { p.foot = away }
+        .Indent => a.d.reformat(.Left(g.at - g.base))
+        .Lead => {
+            let f = a.d.paras[a.d.sel.b.p].f
+            a.d.reformat(.Lead(g.at - g.base - f.left()))
+        }
+        .Far => a.d.reformat(.Right(g.base - g.at))
+        .Tab => {
+            let f = a.d.paras[a.d.sel.b.p].f
+            let list: Vec<i32> = []
+            if f.tabs != 0 { for k in 0..a.d.tabs[f.tabs.to_u64() - 1].len() { if k.to_u32() != g.k { list.push(a.d.tabs[f.tabs.to_u64() - 1][k]) } } }
+            // A click without a move turns a stop from left to centre to right.
+            let old = if g.k == NEW_STOP { 0 } else { a.d.tabs[f.tabs.to_u64() - 1][g.k.to_u64()] & 3 }
+            let side = if g.at == g.from && g.k != NEW_STOP { (old + 1) % 3 } else { old }
+            if !a.grip_gone { put_stop(mut list, (g.at - g.base) * 4 + side) }
+            if !(a.grip_gone && g.k == NEW_STOP) {
+                let id = if list.len() == 0 { 0 } else { list_no(mut a.d.tabs, list) }
+                a.d.reformat(.Tabs(id))
+            }
+        }
+        .Column => {
+            let e = a.d.edges(a.d.paras[g.p].f, a.d.sheet(a.d.paras[g.p].f.sect).column_room())
+            let by = g.at - g.from
+            let k = g.k.to_u64()
+            e[k] += by
+            let list: Vec<i32> = [e[0]]
+            for i in 1..e.len() { list.push(e[i] - e[i - 1]) }
+            a.d.set_columns(g.p, list)
+        }
+        .Row => a.d.set_row(g.p, g.k, away)
+    }
+    a.grip_gone = false
+    if p != a.d.sheet(sect) { a.d.set_page(sect, p) }
+    // The view stays where it is.
+    a.edited_in_place()
+}
+
+/// A distance as the ruler shows it.
+priv fn App.measure(a: App, t: i32) -> str {
+    let v = if t < 0 { -t } else { t }
+    let n = near(v.to_f64() * 100.0 / (if a.inches { 1440.0 } else { 567.0 }))
+    let (whole_part, rest) = (n / 100, n % 100)
+    let gap = if rest < 10 { "0" } else { "" }
+    let unit = if a.inches { "in" } else { "cm" }
+    "$whole_part.$gap$rest $unit"
+}
+
+/// Shows which border of a table the mouse can take hold of.
+priv fn App.draw_hot(mut a: App) needs { Win, Measure } {
+    let g = a.hot
+    if a.drag != Drag.None || !(g.edge == Edge.Column || g.edge == Edge.Row) || g.p >= a.d.paras.len() { return }
+    let ink = a.theme().accent
+    let table = a.d.paras[g.p].f.table
+    let old = a.cv.limit(Rect { l: a.left() + a.rule(), t: a.rule(), r: a.w - a.px(14), b: a.bottom() })
+    let w = a.px(1)
+    let at = if g.edge == Edge.Column { a.sx_of(g.at) } else { a.sy_of(g.at) }
+    for i in 0..a.l.cells.len() {
+        let c = a.l.cells[i]
+        if a.d.paras[c.p0].f.table != table { continue }
+        if g.edge == Edge.Column && (c.x == g.at || c.x + c.w == g.at) { a.cv.fill(Rect { l: at - w, t: a.sy_of(c.y), r: at + w + 1, b: a.sy_of(c.y + c.h) }, ink) }
+        if g.edge == Edge.Row && c.y + c.h == g.at { a.cv.fill(Rect { l: a.sx_of(c.x), t: at - w, r: a.sx_of(c.x + c.w), b: at + w + 1 }, ink) }
+    }
+    a.cv.clip = old
+}
+
+/// The line and distance shown while an edge is dragged.
+pub fn App.draw_guide(mut a: App) needs { Win, Measure } {
+    a.draw_hot()
+    if a.drag != Drag.Edge || a.grip_gone { return }
+    let g = a.grip
+    let t = a.theme()
+    let r = a.rule()
+    let old = a.cv.limit(Rect { l: a.left(), t: 0, r: a.w - a.px(14), b: a.bottom() })
+    let thick = std.num.max(a.px(1), 1)
+    let dash = a.px(5)
+    let at = if g.edge.across() { a.sx_of(g.at) } else { a.sy_of(g.at) }
+    let (s, e) = if g.edge.across() { (r, a.bottom()) } else { (a.left() + r, a.w) }
+    let k = s
+    while k < e {
+        a.cv.fill(if g.edge.across() { Rect { l: at, t: k, r: at + thick, b: k + dash } } else { Rect { l: k, t: at, r: k + dash, b: at + thick } }, t.accent)
+        k += dash * 2
+    }
+    let w = a.px(76)
+    let l = std.num.clamp(if g.edge.across() { at + a.px(8) } else { a.mouse.x + a.px(14) }, a.left() + r, a.w - w - a.px(16))
+    let top = std.num.clamp(if g.edge.across() { a.mouse.y + a.px(16) } else { at + a.px(8) }, r, a.bottom() - a.px(26))
+    let q = Rect { l, t: top, r: l + w, b: top + a.px(24) }
+    a.cv.round(q, a.px(6), t.accent, t.accent2)
+    a.label(q, 12, true, 1, a.measure(g.at - g.base), 0xFFFFFF)
+    a.cv.clip = old
+}
+
+/// A small arrow head with its point at `x`, `y`.
+@inline(never)
+priv fn App.arrow(mut a: App, x: i32, y: i32, up: bool, colour: u32) {
+    let n = a.px(6)
+    for k in 0..n {
+        let half = k * 5 / 6
+        let row = if up { y + k } else { y - k }
+        a.cv.fill(Rect { l: x - half, t: row, r: x + half + 1, b: row + 1 }, colour)
+    }
+}
+
+/// Marks along a ruler from `zero`, between the paper's edges, all in twips.
+@inline(never)
+priv fn App.ticks(mut a: App, zero: i32, from: i32, to: i32, down: bool, lo: i32, hi: i32) needs { Measure } {
+    let t = a.theme()
+    let sc = a.scale()
+    let unit: f64 = if a.inches { 1440.0 } else { 567.0 }
+    let parts: i32 = if a.inches { 8 } else { 2 }
+    let wide = unit * sc
+    // Numbers thin out as the page gets small.
+    let every: i32 = if wide >= a.px(22).to_f64() { 1 } else if wide * 2.0 >= a.px(22).to_f64() { 2 } else { 5 }
+    let small = wide / parts.to_f64() >= a.px(4).to_f64()
+    let r = a.rule()
+    let i = -(((zero - from).to_f64() / unit * parts.to_f64()).to_i32())
+    loop {
+        let v = zero + near(i.to_f64() * unit / parts.to_f64())
+        if v >= to { break }
+        let at = if down { a.sy_of(v) } else { a.sx_of(v) }
+        let n = i
+        i += 1
+        if at < lo - a.px(20) || at > hi + a.px(20) || n == 0 { continue }
+        let side = a.left()
+        if n % parts == 0 && (n / parts) % every == 0 {
+            let no = if n < 0 { -n / parts } else { n / parts }
+            let q = if down { Rect { l: side, t: at - a.px(8), r: side + r, b: at + a.px(8) } } else { Rect { l: at - a.px(14), t: 0, r: at + a.px(14), b: r } }
+            a.label(q, 10, false, 1, "$no", t.dim)
+        } else if small || n % parts == 0 {
+            let len = a.px(if n % parts == 0 || n * 2 % parts == 0 { 3 } else { 2 })
+            let m = r / 2
+            a.cv.fill(if down { Rect { l: side + m - len, t: at, r: side + m + len, b: at + 1 } } else { Rect { l: at, t: m - len, r: at + 1, b: m + len } }, t.dim)
+        }
+    }
+}
+
+pub fn App.draw_rulers(mut a: App) needs { Win, Measure } {
+    let r = a.rule()
+    if r == 0 { return }
+    let t = a.theme()
+    let g = a.here()
+    let x = a.l.sheet(a.leaf()).x
+    let l = a.left()
+    let whole_clip = a.cv.clip
+    let off = mix(t.panel, t.ink, 34)
+    a.cv.fill(Rect { l, t: 0, r: a.w, b: r }, t.panel)
+    a.cv.fill(Rect { l, t: r, r: l + r, b: a.bottom() }, t.panel)
+    let (y0, y1) = (a.px(4), r - a.px(4))
+    // Across the top.
+    let _ = a.cv.limit(Rect { l: l + r, t: 0, r: a.w, b: r })
+    let (w, right) = (x + g.w.to_i32(), x + g.w.to_i32() - g.right.to_i32())
+    a.cv.fill(Rect { l: a.sx_of(x), t: y0, r: a.sx_of(w), b: y1 }, off)
+    a.cv.fill(Rect { l: a.sx_of(x + g.left.to_i32()), t: y0, r: a.sx_of(right), b: y1 }, t.card)
+    a.ticks(x + g.left.to_i32(), x, w, false, l + r, a.w)
+    let f = a.d.paras[a.d.sel.b.p].f
+    if f.table != 0 {
+        // The sides of the caret's cell.
+        let (bx, bw) = a.text_box()
+        for x in [bx - CELL_PAD, bx + bw + CELL_PAD] {
+            let at = a.sx_of(x)
+            a.cv.round(Rect { l: at - a.px(2), t: y0, r: at + a.px(2), b: y1 }, a.px(1), t.accent2, t.accent2)
+        }
+    }
+    if f.tabs != 0 {
+        for k in 0..a.d.tabs[f.tabs.to_u64() - 1].len() {
+            let at = a.sx_of(a.text_grip(.Tab, k.to_u32()).at)
+            let two = std.num.max(a.px(2), 2)
+            a.cv.fill(Rect { l: at, t: y1 - a.px(8), r: at + two, b: y1 }, t.ink)
+            let side = a.d.tabs[f.tabs.to_u64() - 1][k] & 3
+            a.cv.fill(Rect { l: if side == 0 { at } else { at - a.px(5) }, t: y1 - two, r: if side == 2 { at + two } else { at + a.px(6) }, b: y1 }, t.ink)
+        }
+    }
+    if f.list == 0 && f.zone != NOTE { a.arrow(a.sx_of(a.text_grip(.Lead, 0).at), a.px(8), false, t.accent) }
+    a.arrow(a.sx_of(a.text_grip(.Indent, 0).at), r - a.px(8), true, t.accent)
+    a.arrow(a.sx_of(a.text_grip(.Far, 0).at), r - a.px(8), true, t.accent2)
+    a.cv.clip = whole_clip
+    // Down the side, on every page in view.
+    let _ = a.cv.limit(Rect { l, t: r, r: l + r, b: a.bottom() })
+    for n in 0..a.l.pages {
+        let sheet = a.l.sheet(n)
+        let g = a.d.sheet(sheet.sect)
+        let band = a.l.band(n)
+        let top = sheet.y
+        let (s, e) = (a.sy_of(top), a.sy_of(top + g.h.to_i32()))
+        if e < r { continue }
+        if s > a.bottom() { break }
+        a.cv.fill(Rect { l: l + y0, t: s, r: l + y1, b: e }, off)
+        a.cv.fill(Rect { l: l + y0, t: a.sy_of(top + band.0), r: l + y1, b: a.sy_of(top + band.1) }, t.card)
+        a.ticks(top + band.0, top, top + g.h.to_i32(), true, r, a.bottom())
+        let (head, foot) = (a.has_part(HEADER, g), a.has_part(FOOTER, g))
+        for q in [(head, top + g.head.to_i32()), (foot, top + g.h.to_i32() - g.foot.to_i32())] {
+            if !q.0 { continue }
+            let at = a.sy_of(q.1)
+            a.cv.round(Rect { l: l + a.px(2), t: at - a.px(3), r: l + r - a.px(2), b: at + a.px(3) }, a.px(3), t.accent, t.accent2)
+        }
+    }
+    a.cv.clip = whole_clip
+    a.label(Rect { l, t: 0, r: l + r, b: r }, 10, true, 1, if a.inches { "in" } else { "cm" }, t.accent)
+    a.cv.fill(Rect { l, t: r - 1, r: a.w, b: r }, t.edge)
+    a.cv.fill(Rect { l: l + r - 1, t: r, r: l + r, b: a.bottom() }, t.edge)
+}

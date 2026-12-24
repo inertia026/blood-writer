@@ -1,0 +1,166 @@
+/// Shared pieces for the file readers, and plain text files.
+namespace writer
+
+/// A file that could not be read as the format it claims to be.
+pub struct BadFile { why: str }
+
+/// A document being read: finished paragraphs in `d`, the current one in `cur`.
+pub struct Build {
+    d: Doc
+    cur: Para
+}
+
+pub fn Build.new() -> Build { Build { d: Doc.for_load(), cur: Para.empty(PFmt {}, 0) } }
+
+pub fn Build.put(mut b: Build, c: u32, s: Style) {
+    if c < 32 && c != 9 { return }
+    let id = b.d.style_id(s)
+    let units: Vec<u16> = []
+    push_scalar16(mut units, if c == 0xFFFC { 0xFFFD } else { c })
+    for u in units {
+        b.cur.text.push(u)
+        b.cur.st.push(id)
+    }
+}
+
+pub fn Build.put_pic(mut b: Build, pic: Pic, s: Style) {
+    let id = b.d.pic_style(pic, s)
+    b.cur.text.push(OBJ)
+    b.cur.st.push(id)
+}
+
+/// Ends the current paragraph with format `f`, `end` styling it if it is empty.
+pub fn Build.end_para(mut b: Build, f: PFmt, end: Style) {
+    let id = b.d.style_id(Style { pic: 0, ..end })
+    let p = std.mem.replace(mut b.cur, Para.empty(PFmt {}, 0))
+    p.f = f
+    p.end = id
+    b.d.paras.push(move p)
+}
+
+pub fn Build.finish(move b: Build) -> Doc {
+    let d = move b.d
+    d.finish_load()
+    d
+}
+
+/// 1 for PNG, 2 for JPEG, 0 for anything else.
+pub fn image_kind(data: [u8]) -> u32 {
+    if data.len() > 24 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' { return 1 }
+    if data.len() > 4 && data[0] == 0xFF && data[1] == 0xD8 { return 2 }
+    0
+}
+
+priv fn be16(d: [u8], i: u64) -> u32 { d[i].to_u32() * 256 + d[i + 1].to_u32() }
+
+/// Pixel size read from a PNG or JPEG header.
+pub fn image_size(data: [u8]) -> Option<(u32, u32)> {
+    let kind = image_kind(data)
+    if kind == 1 {
+        let w = (be16(data, 16) << 16) | be16(data, 18)
+        let h = (be16(data, 20) << 16) | be16(data, 22)
+        return if w > 0 && h > 0 && w < 100000 && h < 100000 { .Some((w, h)) } else { .None }
+    }
+    if kind == 0 { return .None }
+    let i: u64 = 2
+    while i + 9 < data.len() {
+        if data[i] != 0xFF {
+            i += 1
+            continue
+        }
+        let m = data[i + 1]
+        if m == 0xFF {
+            i += 1
+            continue
+        }
+        if m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC {
+            let h = be16(data, i + 5)
+            let w = be16(data, i + 7)
+            return if w > 0 && h > 0 { .Some((w, h)) } else { .None }
+        }
+        if m == 0x01 || (m >= 0xD0 && m <= 0xD8) { i += 2 } else { i += 2 + std.num.max(be16(data, i + 2), 2).to_u64() }
+    }
+    .None
+}
+
+/// Windows-1252 bytes 0x80 to 0x9F.
+priv const CP1252: [u32; 32] = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178]
+
+pub fn from1252(b: u8) -> u32 { if b >= 0x80 && b <= 0x9F { CP1252[(b - 0x80).to_u64()] } else { b.to_u32() } }
+
+/// Decodes a text file: UTF-8, UTF-16 with a byte order mark, or Windows-1252.
+pub fn decode_text(b: [u8]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let n = b.len()
+    if n >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)) {
+        let hi: u64 = if b[0] == 0xFF { 1 } else { 0 }
+        let i: u64 = 2
+        while i + 1 < n {
+            out.push(b[i + hi].to_u16() * 256 + b[i + 1 - hi].to_u16())
+            i += 2
+        }
+        return out
+    }
+    let from: u64 = if n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { 3 } else { 0 }
+    let body: [u8] = b[from..]
+    if body.is_valid_utf8() { return to16(std.text.from_utf8_lossy(body)) }
+    for x in body { out.push(from1252(x).to_u16()) }
+    out
+}
+
+pub fn read_txt(bytes: [u8]) -> Doc {
+    let d = Doc.blank()
+    let units = decode_text(bytes)
+    for i in 0..units.len() { if units[i] == 0 { units[i] = 32 } }
+    d.paras[0].f = PFmt { after: 0, space: 100, ..PFmt {} }
+    d.insert_plain(units)
+    d.finish_load()
+    d
+}
+
+pub fn write_txt(d: Doc) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(from16(plain_text(d.paras)))
+    out
+}
+
+/// The places of the names in alphabetical order.
+pub fn name_order(names: [str]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..names.len() {
+        let (lo, hi) = (0u64, order.len())
+        while lo < hi {
+            let m = (lo + hi) / 2
+            if names[order[m]].cmp(names[i]) is .Greater { hi = m } else { lo = m + 1 }
+        }
+        put_at(mut order, lo, i)
+    }
+    order
+}
+
+pub fn put_at(mut v: Vec<u64>, at: u64, x: u64) { try { v.insert(at, x)? } catch { std.NotFound {} => {} } }
+
+/// `s` with every byte `c` written as `with`.
+pub fn swap_byte(s: str, c: u8, with: str) -> str {
+    let o = ""
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) != c { continue }
+        o.push(s[from..i])
+        o.push(with)
+        from = i + 1
+    }
+    o.push(s[from..])
+    o
+}
+
+/// The whole number a text starts with, 0 if none.
+pub fn whole(s: str) -> u32 {
+    let n: u32 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 || n > 400000000 { break }
+        n = n * 10 + (c - 48).to_u32()
+    }
+    n
+}

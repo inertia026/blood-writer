@@ -1,0 +1,709 @@
+/// Packed data (deflate), ZIP archives and XML, written small because the files the app opens use
+/// only a little of each format. Everything read here may be damaged, so nothing is trusted.
+namespace writer
+
+pub struct BadPack {}
+
+// ---- Checksums -------------------------------------------------------------------------------
+
+pub fn crc_table() -> Vec<u32> {
+    let t: Vec<u32> = Vec.with_capacity(256)
+    for n in 0..256u32 {
+        let c = n
+        for _ in 0..8u32 { c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 } }
+        t.push(c)
+    }
+    t
+}
+
+pub fn crc_of(d: [u8], table: [u32]) -> u32 {
+    let c: u32 = 0xFFFFFFFF
+    for b in d { c = table[((c ^ b.to_u32()) & 255).to_u64()] ^ (c >> 8) }
+    c ^ 0xFFFFFFFF
+}
+
+// ---- Unpacking -------------------------------------------------------------------------------
+
+/// Bits read from the low end of each byte.
+priv struct Feed {
+    at: u64
+    acc: u64 = 0
+    have: u32 = 0
+}
+
+priv fn Feed.need(mut f: Feed, d: [u8], n: u32) {
+    while f.have < n {
+        if f.at < d.len() { f.acc = f.acc | d[f.at].to_u64() << f.have }
+        f.at += 1
+        f.have += 8
+    }
+}
+
+priv fn Feed.bits(mut f: Feed, d: [u8], n: u32) -> u64 {
+    f.need(d, n)
+    let v = f.acc & ((1u64 << n) - 1)
+    f.acc = f.acc >> n
+    f.have -= n
+    v
+}
+
+/// Codes up to 10 bits are looked up at once; longer ones are followed bit by bit.
+priv struct Tree {
+    quick: Vec<u16>
+    count: Vec<u32>
+    syms: Vec<u16>
+}
+
+priv fn Tree.of(lens: [u8]) -> Tree {
+    let t = Tree { quick: Vec.filled(1024, 0), count: Vec.filled(16, 0), syms: Vec.filled(lens.len(), 0) }
+    for l in lens { t.count[l.to_u64()] += 1 }
+    t.count[0] = 0
+    let first: Vec<u32> = Vec.filled(17, 0)
+    let code: Vec<u32> = Vec.filled(17, 0)
+    for i in 1..16 {
+        first[i + 1] = first[i] + t.count[i]
+        code[i + 1] = (code[i] + t.count[i]) * 2
+    }
+    for s in 0..lens.len() {
+        let l = lens[s].to_u64()
+        if l == 0 { continue }
+        t.syms[first[l].to_u64()] = s.to_u16()
+        first[l] += 1
+        if l <= 10 {
+            let k = turned(code[l], l.to_u32()).to_u64()
+            while k < 1024 {
+                t.quick[k] = (l * 512 + s).to_u16()
+                k += 1u64 << l
+            }
+        }
+        code[l] += 1
+    }
+    t
+}
+
+/// The low `n` bits in the opposite order.
+priv fn turned(v: u32, n: u32) -> u32 {
+    let r: u32 = 0
+    for i in 0..n { r = r << 1 | (v >> i & 1) }
+    r
+}
+
+priv fn Feed.symbol(mut f: Feed, d: [u8], t: Tree) -> u64 {
+    f.need(d, 15)
+    let q = t.quick[f.acc & 1023].to_u64()
+    if q != 0 {
+        let l = (q / 512).to_u32()
+        f.acc = f.acc >> l
+        f.have -= l
+        return q % 512
+    }
+    let (code, first, index) = (0u32, 0u32, 0u32)
+    for l in 1..16u32 {
+        code = code | (f.acc >> (l - 1) & 1).to_u32()
+        let n = t.count[l.to_u64()]
+        if code >= first && code - first < n {
+            f.acc = f.acc >> l
+            f.have -= l
+            return t.syms[(index + code - first).to_u64()].to_u64()
+        }
+        index += n
+        first = (first + n) * 2
+        code = code * 2
+    }
+    999
+}
+
+priv const LEN_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+priv const LEN_MORE: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+priv const FAR_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+priv const ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// A distance code's extra bits.
+priv fn far_more(c: u64) -> u32 { if c < 4 { 0 } else { (c / 2 - 1).to_u32() } }
+
+/// Unpacks deflate data starting at `at`, stopping with an error beyond `most` bytes.
+pub fn unpack(d: [u8], at: u64, most: u64) -> Vec<u8> fails { BadPack } {
+    let out: Vec<u8> = []
+    let f = Feed { at }
+    loop {
+        // The reader runs a few bytes ahead at the very end, never more.
+        if f.at > d.len() + 8 { fail BadPack {} }
+        let last = f.bits(d, 1)
+        let kind = f.bits(d, 2)
+        if kind == 3 { fail BadPack {} }
+        if kind == 0 {
+            let spare = f.have % 8
+            let _ = f.bits(d, spare)
+            let n = f.bits(d, 16)
+            let _ = f.bits(d, 16)
+            let s = f.at - (f.have / 8).to_u64()
+            if s > d.len() || n > d.len() - s || out.len() + n > most { fail BadPack {} }
+            out.push_bytes(d[s..s + n])
+            f = Feed { at: s + n }
+        } else {
+            let lens: Vec<u8> = []
+            let split: u64 = 288
+            if kind == 1 {
+                for i in 0..318 { lens.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else if i < 288 { 8 } else { 5 }) }
+            } else {
+                split = f.bits(d, 5) + 257
+                let total = split + f.bits(d, 5) + 1
+                let small: Vec<u8> = Vec.filled(19, 0)
+                for i in 0..f.bits(d, 4) + 4 { small[ORDER[i].to_u64()] = f.bits(d, 3).to_u8() }
+                let t = Tree.of(small)
+                while lens.len() < total {
+                    let s = f.symbol(d, t)
+                    if s < 16 {
+                        lens.push(s.to_u8())
+                        continue
+                    }
+                    if s > 18 || (s == 16 && lens.len() == 0) { fail BadPack {} }
+                    let v = if s == 16 { lens[lens.len() - 1] } else { 0 }
+                    let n = if s == 16 { 3 + f.bits(d, 2) } else if s == 17 { 3 + f.bits(d, 3) } else { 11 + f.bits(d, 7) }
+                    for _ in 0..n { lens.push(v) }
+                }
+                if lens.len() > total { fail BadPack {} }
+            }
+            let words = Tree.of(lens.view_of()[0..split])
+            let fars = Tree.of(lens.view_of()[split..])
+            loop {
+                let s = f.symbol(d, words)
+                if s < 256 {
+                    if out.len() >= most || f.at > d.len() + 8 { fail BadPack {} }
+                    out.push(s.to_u8())
+                    continue
+                }
+                if s == 256 { break }
+                if s > 285 || f.at > d.len() + 8 { fail BadPack {} }
+                let n = LEN_BASE[s - 257].to_u64() + f.bits(d, LEN_MORE[s - 257].to_u32())
+                let c = f.symbol(d, fars)
+                if c > 29 { fail BadPack {} }
+                let far = FAR_BASE[c].to_u64() + f.bits(d, far_more(c))
+                if far > out.len() || out.len() + n > most { fail BadPack {} }
+                let from = out.len() - far
+                for i in 0..n { out.push(out[from + i]) }
+            }
+        }
+        if last == 1 { break }
+    }
+    if f.at - (f.have / 8).to_u64() > d.len() { fail BadPack {} }
+    out
+}
+
+/// Unpacks data in a zlib wrapper, as PNG has it.
+pub fn unpack_zlib(d: [u8], most: u64) -> Vec<u8> fails { BadPack } {
+    if d.len() < 6 || d[0] & 15 != 8 || d[1] & 32 != 0 { fail BadPack {} }
+    unpack(d, 2, most)?
+}
+
+// ---- Packing ---------------------------------------------------------------------------------
+
+priv struct Sink {
+    out: Vec<u8>
+    acc: u64 = 0
+    have: u32 = 0
+}
+
+priv fn Sink.put(mut s: Sink, v: u32, n: u32) {
+    s.acc = s.acc | v.to_u64() << s.have
+    s.have += n
+    while s.have >= 8 {
+        s.out.push((s.acc & 255).to_u8())
+        s.acc = s.acc >> 8
+        s.have -= 8
+    }
+}
+
+/// Code lengths of at most `most` bits for symbols seen `n` times, and the codes ready to write.
+priv fn make_codes(n: [u32], most: u32) -> (Vec<u8>, Vec<u32>) {
+    let lens: Vec<u8> = Vec.filled(n.len(), 0)
+    let scale: u32 = 0
+    loop {
+        // Joins the two rarest groups until one is left. Counts are kept sorted by insertion into a
+        // second queue, which stays in order by itself.
+        let order: Vec<u64> = []
+        for i in 0..n.len() {
+            if n[i] == 0 { continue }
+            let k = order.len()
+            while k > 0 && n[order[k - 1]] >> scale > n[i] >> scale { k -= 1 }
+            put_at(mut order, k, i)
+        }
+        let leaf: Vec<(u32, u64)> = []
+        for i in order { leaf.push(((n[i] >> scale) + 1, i)) }
+        if leaf.len() == 1 { leaf.push((leaf[0].0, if leaf[0].1 == 0 { 1 } else { 0 })) }
+        if leaf.len() == 0 { break }
+        let m = leaf.len()
+        let weight: Vec<u32> = []
+        let up: Vec<u64> = Vec.filled(m * 2, 0)
+        let (a, b) = (0u64, 0u64)
+        for k in 0..m - 1 {
+            let sum: u32 = 0
+            for _ in 0..2u32 {
+                if b >= weight.len() || (a < m && leaf[a].0 <= weight[b]) {
+                    sum += leaf[a].0
+                    up[a] = m + k
+                    a += 1
+                } else {
+                    sum += weight[b]
+                    up[m + b] = m + k
+                    b += 1
+                }
+            }
+            weight.push(sum)
+        }
+        let depth: Vec<u32> = Vec.filled(m * 2, 0)
+        let deep: u32 = 0
+        for j in 0..m * 2 - 2 {
+            let i = m * 2 - 3 - j
+            depth[i] = depth[up[i]] + 1
+            deep = std.num.max(deep, depth[i])
+        }
+        if deep > most {
+            // Flatter counts give shorter codes.
+            scale += 1
+            continue
+        }
+        for i in 0..m { lens[leaf[i].1] = depth[i].to_u8() }
+        break
+    }
+    let codes: Vec<u32> = Vec.filled(n.len(), 0)
+    let code: u32 = 0
+    for l in 1..most + 1 {
+        for i in 0..n.len() {
+            if lens[i].to_u32() == l {
+                codes[i] = turned(code, l)
+                code += 1
+            }
+        }
+        code = code * 2
+    }
+    (move lens, move codes)
+}
+
+/// Writes one block of literals and repeats. A repeat is length << 16 | distance.
+priv fn Sink.block(mut o: Sink, list: [u32], last: bool) {
+    let n1: Vec<u32> = Vec.filled(286, 0)
+    let n2: Vec<u32> = Vec.filled(30, 0)
+    n1[256] = 1
+    let len_code: Vec<u8> = Vec.filled(259, 0)
+    for c in 0..29 { for v in LEN_BASE[c].to_u64()..259 { len_code[v] = c.to_u8() } }
+    for v in list {
+        if v < 65536 { n1[v.to_u64()] += 1 } else {
+            n1[257 + len_code[(v >> 16).to_u64()].to_u64()] += 1
+            n2[far_code(v & 0xFFFF)] += 1
+        }
+    }
+    if n2[0] == 0 { n2[0] = 1 }
+    let (l1, c1) = make_codes(n1, 15)
+    let (l2, c2) = make_codes(n2, 15)
+    let all = l1.clone()
+    all.push_bytes(l2)
+    // Runs of equal lengths are shortened.
+    let runs: Vec<(u64, u32, u32)> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let k: u64 = 1
+        while i + k < all.len() && all[i + k] == all[i] && k < 138 { k += 1 }
+        if all[i] == 0 && k >= 3 { runs.push(if k > 10 { (18, (k - 11).to_u32(), 7) } else { (17, (k - 3).to_u32(), 3) }) } else if k >= 4 {
+            runs.push((all[i].to_u64(), 0, 0))
+            k = std.num.min(k, 7)
+            runs.push((16, (k - 4).to_u32(), 2))
+        } else {
+            runs.push((all[i].to_u64(), 0, 0))
+            k = 1
+        }
+        i += k
+    }
+    let n3: Vec<u32> = Vec.filled(19, 0)
+    for r in runs { n3[r.0] += 1 }
+    let (l3, c3) = make_codes(n3, 7)
+    o.put(if last { 5 } else { 4 }, 3)
+    o.put(286 - 257, 5)
+    o.put(29, 5)
+    o.put(15, 4)
+    for s in ORDER { o.put(l3[s.to_u64()].to_u32(), 3) }
+    for r in runs {
+        o.put(c3[r.0], l3[r.0].to_u32())
+        o.put(r.1, r.2)
+    }
+    for v in list {
+        if v < 65536 { o.put(c1[v.to_u64()], l1[v.to_u64()].to_u32()) } else {
+            let n = (v >> 16).to_u64()
+            let c = len_code[n].to_u64()
+            o.put(c1[257 + c], l1[257 + c].to_u32())
+            o.put((n - LEN_BASE[c].to_u64()).to_u32(), LEN_MORE[c].to_u32())
+            let far = v & 0xFFFF
+            let f = far_code(far)
+            o.put(c2[f], l2[f].to_u32())
+            o.put(far - FAR_BASE[f].to_u32(), far_more(f))
+        }
+    }
+    o.put(c1[256], l1[256].to_u32())
+}
+
+priv fn far_code(far: u32) -> u64 {
+    let (lo, hi) = (0u64, 29u64)
+    while lo < hi {
+        let m = (lo + hi + 1) / 2
+        if FAR_BASE[m].to_u32() <= far { lo = m } else { hi = m - 1 }
+    }
+    lo
+}
+
+/// Packs data as deflate, looking back for repeats through a short chain of earlier places.
+@inline(never)
+pub fn deflate(d: [u8]) -> Vec<u8> {
+    let o = Sink { out: [] }
+    let head: Vec<u32> = Vec.filled(32768, 0)
+    let prev: Vec<u32> = Vec.filled(32768, 0)
+    let list: Vec<u32> = []
+    let n = d.len()
+    let i: u64 = 0
+    while i < n {
+        let (best, far) = (0u64, 0u64)
+        if i + 4 <= n {
+            let h = hash3(d, i)
+            let at = head[h].to_u64()
+            let tries: u32 = 0
+            while at > 0 && i + 1 - at <= 32000 && tries < 24 {
+                let p = at - 1
+                if best == 0 || (i + best < n && d[p + best] == d[i + best]) {
+                    let k: u64 = 0
+                    while k < 258 && i + k < n && d[p + k] == d[i + k] { k += 1 }
+                    if k > best {
+                        best = k
+                        far = i - p
+                    }
+                    if k == 258 { break }
+                }
+                at = prev[p % 32768].to_u64()
+                tries += 1
+            }
+        }
+        let step: u64 = 1
+        if best >= 4 {
+            list.push((best << 16 | far).to_u32())
+            step = best
+        } else { list.push(d[i].to_u32()) }
+        for k in i..i + step {
+            if k + 4 > n { break }
+            let h = hash3(d, k)
+            prev[k % 32768] = head[h]
+            head[h] = (k + 1).to_u32()
+        }
+        i += step
+        if list.len() >= 40000 && i < n {
+            o.block(list, false)
+            list.clear()
+        }
+    }
+    o.block(list, true)
+    if o.have > 0 { o.put(0, 8 - o.have) }
+    let out = move o.out
+    out
+}
+
+priv fn hash3(d: [u8], i: u64) -> u64 { ((d[i].to_u64() << 16 | d[i + 1].to_u64() << 8 | d[i + 2].to_u64()) * 40503 >> 7) & 32767 }
+
+/// Packs data in a zlib wrapper, as PNG and PDF want it.
+pub fn pack_zlib(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x78, 0x9C]
+    out.push_bytes(deflate(d))
+    let (a, b) = (1u32, 0u32)
+    for v in d {
+        a = (a + v.to_u32()) % 65521
+        b = (b + a) % 65521
+    }
+    for v in [b >> 8, b & 255, a >> 8, a & 255] { out.push(v.to_u8()) }
+    out
+}
+
+// ---- ZIP -------------------------------------------------------------------------------------
+
+/// The most bytes one file in an archive may unpack to.
+priv const ROOM: u64 = 400000000
+
+/// An archive being read: each file's name, method, start and packed length.
+pub struct Zip {
+    d: Vec<u8>
+    list: Vec<(str, u32, u64, u64)>
+}
+
+priv fn le2(d: [u8], i: u64) -> u64 { if i + 1 < d.len() { d[i].to_u64() | d[i + 1].to_u64() << 8 } else { 0 } }
+priv fn le4(d: [u8], i: u64) -> u64 { le2(d, i) | le2(d, i + 2) << 16 }
+
+pub fn Zip.open(d: [u8]) -> Zip fails { BadPack } {
+    let n = d.len()
+    if n < 22 { fail BadPack {} }
+    // The list of files is found from the end.
+    let at = n - 22
+    while le4(d, at) != 0x06054B50 {
+        if at == 0 || n - at > 66000 { fail BadPack {} }
+        at -= 1
+    }
+    let list: Vec<(str, u32, u64, u64)> = []
+    let i = le4(d, at + 16)
+    for _ in 0..le2(d, at + 10) {
+        if le4(d, i) != 0x02014B50 { fail BadPack {} }
+        let (len, extra, note, start) = (le2(d, i + 28), le2(d, i + 30), le2(d, i + 32), le4(d, i + 42))
+        if i + 46 + len > n { fail BadPack {} }
+        // An encrypted file cannot be read.
+        if le2(d, i + 8) & 1 != 0 { fail BadPack {} }
+        list.push((std.text.from_utf8_lossy(d[i + 46..i + 46 + len]), le2(d, i + 10).to_u32(), start + 30 + le2(d, start + 26) + le2(d, start + 28), le4(d, i + 20)))
+        i += 46 + len + extra + note
+    }
+    Zip { d: d.to_vec(), list: move list }
+}
+
+pub fn Zip.has(z: Zip, name: str) -> bool {
+    for f in z.list { if f.0 == name { return true } }
+    false
+}
+
+pub fn Zip.read(z: Zip, name: str) -> Vec<u8> fails { BadPack } {
+    for f in z.list {
+        if f.0 != name { continue }
+        if f.2 > z.d.len() || f.3 > z.d.len() - f.2 { fail BadPack {} }
+        if f.1 == 0 { return z.d.view_of()[f.2..f.2 + f.3].to_vec() }
+        if f.1 != 8 { fail BadPack {} }
+        return unpack(z.d.view_of()[f.2..f.2 + f.3], 0, ROOM)?
+    }
+    fail BadPack {}
+}
+
+/// An archive being written.
+pub struct Zipper {
+    out: Vec<u8>
+    list: Vec<u8>
+    count: u32 = 0
+    table: Vec<u32>
+}
+
+pub fn Zipper.new() -> Zipper { Zipper { out: [], list: [], table: crc_table() } }
+
+priv fn put_le(mut o: Vec<u8>, v: u64, n: u32) { for i in 0..n { o.push((v >> (i * 8) & 255).to_u8()) } }
+
+/// Adds a file, packed unless it is a picture, which is packed already.
+@inline(never)
+pub fn Zipper.put(mut z: Zipper, name: str, data: [u8], squeeze: bool) {
+    let body = if squeeze { deflate(data) } else { data.to_vec() }
+    let at = z.out.len()
+    // The same facts go before the file and in the list at the end.
+    let facts: Vec<u8> = []
+    put_le(mut facts, 20, 2)
+    put_le(mut facts, 0x800, 2)
+    put_le(mut facts, if squeeze { 8 } else { 0 }, 2)
+    put_le(mut facts, 0x5A210000, 4)
+    put_le(mut facts, crc_of(data, z.table).to_u64(), 4)
+    put_le(mut facts, body.len(), 4)
+    put_le(mut facts, data.len(), 4)
+    put_le(mut facts, name.len(), 2)
+    put_le(mut facts, 0, 2)
+    put_le(mut z.out, 0x04034B50, 4)
+    z.out.push_bytes(facts)
+    z.out.push_str(name)
+    z.out.push_bytes(body)
+    put_le(mut z.list, 0x02014B50, 4)
+    put_le(mut z.list, 20, 2)
+    z.list.push_bytes(facts)
+    put_le(mut z.list, 0, 8)
+    put_le(mut z.list, 0, 2)
+    put_le(mut z.list, at, 4)
+    z.list.push_str(name)
+    z.count += 1
+}
+
+pub fn Zipper.finish(move z: Zipper) -> Vec<u8> {
+    let at = z.out.len()
+    let n = z.count.to_u64()
+    let list = move z.list
+    let o = move z.out
+    o.push_bytes(list)
+    put_le(mut o, 0x06054B50, 4)
+    put_le(mut o, 0, 4)
+    put_le(mut o, n, 2)
+    put_le(mut o, n, 2)
+    put_le(mut o, list.len(), 4)
+    put_le(mut o, at, 4)
+    put_le(mut o, 0, 2)
+    o
+}
+
+// ---- XML -------------------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum Mark { Open, Close, Empty, Text, Raw }
+
+/// A tag or a stretch of text: where its name or text is, and where its attributes end.
+@derive(Copy)
+pub struct Bit {
+    kind: Mark
+    s: u64
+    e: u64
+    end: u64
+}
+
+pub struct Xml {
+    d: Vec<u8>
+    at: u64 = 0
+    open: Vec<(u64, u64)>
+}
+
+pub fn Xml.of(move d: Vec<u8>) -> Xml { Xml { d: move d, open: [] } }
+
+priv fn Xml.seek(x: Xml, from: u64, what: str) -> u64 fails { BadPack } {
+    let i = from
+    while i + what.len() <= x.d.len() {
+        let k: u64 = 0
+        while k < what.len() && x.d[i + k] == what.byte(k) { k += 1 }
+        if k == what.len() { return i }
+        i += 1
+    }
+    fail BadPack {}
+}
+
+/// The next tag or text, skipping comments and declarations. Tags must pair up.
+pub fn Xml.next(mut x: Xml) -> Option<Bit> fails { BadPack } {
+    let n = x.d.len()
+    while x.at < n {
+        let s = x.at
+        if x.d[s] != '<' {
+            while x.at < n && x.d[x.at] != '<' { x.at += 1 }
+            if x.open.len() == 0 { continue }
+            return .Some(Bit { kind: .Text, s, e: x.at, end: x.at })
+        }
+        if s + 2 >= n { fail BadPack {} }
+        let c = x.d[s + 1]
+        if c == '?' {
+            x.at = x.seek(s, "?>")? + 2
+            continue
+        }
+        if c == '!' {
+            if x.d[s + 2] == '[' {
+                let e = x.seek(s, "]]>")?
+                x.at = e + 3
+                if e < s + 9 { fail BadPack {} }
+                return .Some(Bit { kind: .Raw, s: s + 9, e, end: e })
+            }
+            x.at = if x.d[s + 2] == '-' { x.seek(s + 4, "-->")? + 3 } else { x.seek(s, ">")? + 1 }
+            continue
+        }
+        // A tag ends at the first > outside quotes.
+        let i = s + 1
+        let q: u8 = 0
+        while i < n && (q != 0 || x.d[i] != '>') {
+            if q == 0 && (x.d[i] == '"' || x.d[i] == '\'') { q = x.d[i] } else if x.d[i] == q { q = 0 }
+            i += 1
+        }
+        if i >= n { fail BadPack {} }
+        x.at = i + 1
+        let from = if c == '/' { s + 2 } else { s + 1 }
+        let e = from
+        while e < i && x.d[e] > 32 && x.d[e] != '/' { e += 1 }
+        // Names are given without their prefix.
+        if c == '/' {
+            if x.open.len() == 0 { fail BadPack {} }
+            let was = x.open[x.open.len() - 1]
+            x.open.truncate(x.open.len() - 1)
+            if was.1 - was.0 != e - from { fail BadPack {} }
+            for k in 0..e - from { if x.d[was.0 + k] != x.d[from + k] { fail BadPack {} } }
+        }
+        let empty = c != '/' && x.d[i - 1] == '/'
+        if c != '/' && !empty { x.open.push((from, e)) }
+        let name = from
+        for k in from..e { if x.d[k] == ':' { name = k + 1 } }
+        return .Some(Bit { kind: if c == '/' { .Close } else if empty { .Empty } else { .Open }, s: name, e, end: i })
+    }
+    if x.open.len() > 0 { fail BadPack {} }
+    .None
+}
+
+pub fn Xml.name(x: Xml, b: Bit) -> str { std.text.from_utf8_lossy(x.d.view_of()[b.s..b.e]) }
+
+pub fn Xml.is(x: Xml, b: Bit, name: str) -> bool {
+    if b.e - b.s != name.len() { return false }
+    for k in 0..name.len() { if x.d[b.s + k] != name.byte(k) { return false } }
+    true
+}
+
+/// The value of the attribute with this name, whatever its prefix, or "".
+pub fn Xml.attr(x: Xml, b: Bit, name: str) -> str {
+    let i = b.e
+    while i < b.end {
+        while i < b.end && (x.d[i] <= 32 || x.d[i] == '/') { i += 1 }
+        let s = i
+        while i < b.end && x.d[i] != '=' {
+            if x.d[i] == ':' { s = i + 1 }
+            i += 1
+        }
+        let e = i
+        while e > s && x.d[e - 1] <= 32 { e -= 1 }
+        while i < b.end && x.d[i] != '"' && x.d[i] != '\'' { i += 1 }
+        if i >= b.end { break }
+        let q = x.d[i]
+        let v = i + 1
+        i = v
+        while i < b.end && x.d[i] != q { i += 1 }
+        if x.is(Bit { kind: .Text, s, e, end: e }, name) { return plain_xml(x.d.view_of()[v..i]) }
+        i += 1
+    }
+    ""
+}
+
+/// The text of a stretch, with its codes for special characters worked out.
+pub fn Xml.text(x: Xml, b: Bit) -> str {
+    let t: [u8] = x.d.view_of()[b.s..b.e]
+    if b.kind == Mark.Raw { std.text.from_utf8_lossy(t) } else { plain_xml(t) }
+}
+
+priv fn plain_xml(t: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity(t.len())
+    let i: u64 = 0
+    while i < t.len() {
+        let e = i
+        if t[i] == '&' { while e < t.len() && e < i + 12 && t[e] != ';' { e += 1 } }
+        if e == i || e >= t.len() || t[e] != ';' {
+            out.push(t[i])
+            i += 1
+            continue
+        }
+        let name = std.text.from_utf8_lossy(t[i + 1..e])
+        i = e + 1
+        match name {
+            "amp" => out.push('&')
+            "lt" => out.push('<')
+            "gt" => out.push('>')
+            "quot" => out.push('"')
+            "apos" => out.push('\'')
+            _ => {
+                let v: u64 = if name.starts_with("#x") { std.num.parse_u64_radix(name[2..], 16) ?? 0 } else if name.starts_with("#") { std.num.parse_u64_radix(name[1..], 10) ?? 0 } else { 0 }
+                if v > 0 && v < 0x110000 && !(v >= 0xD800 && v < 0xE000) { put_utf8(mut out, v.to_u32()) }
+            }
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn put_utf8(mut o: Vec<u8>, c: u32) {
+    if c < 0x80 {
+        o.push(c.to_u8())
+        return
+    }
+    let n: u32 = if c < 0x800 { 1 } else if c < 0x10000 { 2 } else { 3 }
+    o.push(((0xF00u32 >> n & 0xFF) | c >> (6 * n)).to_u8())
+    for k in 0..n { o.push((0x80 | (c >> (6 * (n - 1 - k)) & 63)).to_u8()) }
+}
+
+/// Adds text to a file with the characters XML keeps for itself written as codes.
+pub fn put_xml(mut o: str, s: str) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let code = match c { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", _ => if c < 32 && c != 9 && c != 10 { " " } else { "" } }
+        if code == "" { continue }
+        o.push(s[from..i])
+        o.push(code)
+        from = i + 1
+    }
+    o.push(s[from..])
+}

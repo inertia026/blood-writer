@@ -1,0 +1,1569 @@
+/// The app's state, commands and files.
+namespace writer
+
+pub const APP: str = "Blood Writer"
+
+// Command numbers, shared by the panels, menus, dialogs and the keyboard.
+pub const C_NEW: u32 = 100
+pub const C_OPEN: u32 = 101
+pub const C_SAVE: u32 = 102
+pub const C_SAVE_AS: u32 = 103
+pub const C_PRINT: u32 = 104
+pub const C_PDF: u32 = 105
+pub const C_EXIT: u32 = 106
+pub const C_AUTOSAVE: u32 = 107
+pub const C_PORTRAIT: u32 = 110
+pub const C_LANDSCAPE: u32 = 111
+pub const C_PAGE_BORDER: u32 = 112
+pub const C_FIRST_PLAIN: u32 = 113
+pub const C_TURN: u32 = 114
+pub const C_UNDO: u32 = 200
+pub const C_REDO: u32 = 201
+pub const C_CUT: u32 = 202
+pub const C_COPY: u32 = 203
+pub const C_PASTE: u32 = 204
+pub const C_PASTE_TEXT: u32 = 205
+pub const C_ALL: u32 = 206
+pub const C_FIND: u32 = 207
+pub const C_NEXT: u32 = 208
+pub const C_PREV: u32 = 209
+pub const C_REPLACE: u32 = 210
+pub const C_REPLACE_ALL: u32 = 211
+pub const C_MATCH_CASE: u32 = 212
+pub const C_GOTO: u32 = 213
+pub const C_PAINTER: u32 = 214
+pub const C_BOLD: u32 = 300
+pub const C_ITALIC: u32 = 301
+pub const C_UNDERLINE: u32 = 302
+pub const C_STRIKE: u32 = 303
+pub const C_GROW: u32 = 304
+pub const C_SHRINK: u32 = 305
+pub const C_CLEAR: u32 = 306
+pub const C_COLOURS: u32 = 307
+pub const C_MARKERS: u32 = 308
+pub const C_SUPER: u32 = 309
+pub const C_ALIGN: u32 = 310
+pub const C_SUB: u32 = 314
+pub const C_DOUBLE: u32 = 315
+pub const C_CASES: u32 = 316
+pub const C_BULLETS: u32 = 320
+pub const C_NUMBERS: u32 = 321
+pub const C_INDENT: u32 = 322
+pub const C_OUTDENT: u32 = 323
+pub const C_LISTS: u32 = 324
+pub const C_FIRST: u32 = 325
+pub const C_SORT: u32 = 326
+pub const C_SHADES: u32 = 327
+pub const C_BORDER: u32 = 328
+pub const C_BELOW: u32 = 329
+pub const C_SPACES: u32 = 330
+pub const C_MARKS: u32 = 331
+pub const C_HEAD: u32 = 340
+pub const C_PICTURE: u32 = 400
+pub const C_LINK: u32 = 401
+pub const C_NOTE: u32 = 402
+pub const C_BREAK: u32 = 403
+pub const C_RULE: u32 = 404
+pub const C_INSERT_FILE: u32 = 405
+pub const C_HEADER: u32 = 406
+pub const C_FOOTER: u32 = 407
+pub const C_PAGE_NO: u32 = 408
+pub const C_PAGE_COUNT: u32 = 409
+pub const C_PARTS_OFF: u32 = 410
+pub const C_DATE: u32 = 411
+pub const C_TIME: u32 = 412
+pub const C_CONTENTS: u32 = 413
+pub const C_ROW: u32 = 420
+pub const C_ROW_ABOVE: u32 = 421
+pub const C_COL: u32 = 422
+pub const C_COL_LEFT: u32 = 423
+pub const C_DEL_ROW: u32 = 424
+pub const C_DEL_COL: u32 = 425
+pub const C_DEL_TABLE: u32 = 426
+pub const C_MERGE: u32 = 427
+pub const C_SPLIT: u32 = 428
+pub const C_EVEN: u32 = 429
+pub const C_PIC_SIZE: u32 = 430
+pub const C_ZOOM_IN: u32 = 500
+pub const C_ZOOM_OUT: u32 = 501
+pub const C_ZOOM_100: u32 = 502
+pub const C_ZOOM_FIT: u32 = 503
+pub const C_ZOOM_PAGE: u32 = 504
+pub const C_SLIDER: u32 = 505
+pub const C_SPELL: u32 = 506
+pub const C_NEXT_BAD: u32 = 507
+pub const C_FIXES: u32 = 508
+pub const C_COUNT: u32 = 509
+pub const C_FOCUS: u32 = 510
+pub const C_RULER: u32 = 511
+pub const C_UNITS: u32 = 512
+pub const C_MIN: u32 = 600
+pub const C_MAX: u32 = 601
+pub const C_CLOSE: u32 = 602
+pub const C_FONTS: u32 = 610
+pub const C_SIZES: u32 = 611
+pub const C_CANCEL: u32 = 700
+pub const C_FILE_OK: u32 = 701
+pub const C_UP: u32 = 702
+pub const C_SAVE_NOW: u32 = 703
+pub const C_BACK: u32 = 704
+pub const C_WRITE: u32 = 705
+pub const C_KEEP: u32 = 706
+pub const C_LEAVE: u32 = 707
+pub const C_PRINT_OK: u32 = 708
+pub const C_LINK_OK: u32 = 709
+pub const C_UNLINK: u32 = 710
+pub const C_PENDING: u32 = 711
+pub const C_COPY_AS: u32 = 712
+pub const C_OPEN_LINK: u32 = 713
+pub const C_LEARN: u32 = 714
+pub const C_FONT0: u32 = 1000
+pub const C_SIZE0: u32 = 3000
+pub const C_FIX0: u32 = 4000
+pub const C_INK0: u32 = 5000
+pub const C_HI0: u32 = 5100
+pub const C_SHADE0: u32 = 5200
+pub const C_FILL0: u32 = 5300
+pub const C_PAPER0: u32 = 5400
+pub const C_DESK0: u32 = 5500
+pub const C_THEME0: u32 = 5600
+pub const C_SYM0: u32 = 5700
+pub const C_GRID0: u32 = 5800
+pub const C_RECENT0: u32 = 6000
+pub const C_TAB0: u32 = 6100
+pub const C_FIELD0: u32 = 6200
+pub const C_PLACE0: u32 = 6300
+pub const C_KIND0: u32 = 6400
+pub const C_PRINTER0: u32 = 6500
+pub const C_BULLET0: u32 = 6600
+pub const C_NUMBER0: u32 = 6610
+pub const C_PAPERSIZE0: u32 = 6620
+pub const C_MARGIN0: u32 = 6630
+pub const C_COLUMNS0: u32 = 6640
+pub const C_CASE0: u32 = 6650
+pub const C_LINE0: u32 = 6660
+pub const C_BEFORE0: u32 = 6670
+pub const C_AFTER0: u32 = 6680
+pub const C_FILE0: u32 = 10000
+
+// Text boxes.
+pub const F_FIND: u32 = 0
+pub const F_WITH: u32 = 1
+pub const F_URL: u32 = 2
+pub const F_PAGE: u32 = 3
+pub const F_NAME: u32 = 4
+pub const F_COPIES: u32 = 5
+pub const F_RANGE: u32 = 6
+
+pub const SPACES: [u32; 6] = [100, 108, 115, 150, 200, 300]
+pub const SIZES: [u32; 17] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72, 96]
+
+@derive(Copy, Eq)
+pub enum Format { Rtf, Docx, Txt }
+
+@derive(Copy, Eq)
+pub enum Drag { None, Text, Word, Picture, Scroll, Slider, Field, Edge }
+
+/// A one-line text box: its text, the caret, and where a selection started.
+pub struct Input {
+    t: Vec<u16>
+    at: u64 = 0
+    from: u64 = 0
+}
+
+pub fn Input.of(s: str) -> Input {
+    let t = to16(s)
+    let n = t.len()
+    Input { t: move t, at: n, from: 0 }
+}
+
+pub fn Input.upto(f: Input, k: u64) -> str { from16(f.t.view_of()[0..k]) }
+
+pub struct App {
+    hwnd: u64
+    d: Doc
+    l: Layout
+    /// The window's picture, copied to the screen after each change.
+    cv: Canvas
+    pdf: Pdf
+    path: str = ""
+    format: Format = .Docx
+    title: str = ""
+    dpi: i32 = 96
+    zoom: i32 = 100
+    w: i32 = 0
+    h: i32 = 0
+    sx: i32 = 0
+    sy: i32 = 0
+    /// The column up and down keep to.
+    goal: Option<i32> = .None
+    drag: Drag = .None
+    drag_from: Sel = Sel {}
+    /// The selected picture's rectangle on screen.
+    pic_box: Rect = Rect {}
+    pic_drag_w: i32 = 0
+    /// Where in the scroll thumb it was grabbed.
+    grab: i32 = 0
+    clicks: u32 = 0
+    click_at: Point = Point {}
+    click_time: u64 = 0
+    mouse: Point = Point {}
+    caret_on: bool = true
+    /// The rulers, their unit, the edge being dragged, whether it was pulled off the ruler, and the
+    /// edge under the mouse.
+    ruler_on: bool = true
+    inches: bool = false
+    grip: Grip = Grip {}
+    grip_gone: bool = false
+    hot: Grip = Grip {}
+    /// The label of the header or footer being edited, on screen.
+    tag: Rect = Rect {}
+
+    /// The open side panel, 0 for none, and how far it is scrolled.
+    tab: u32 = 2
+    panel_y: i32 = 0
+    hover: u32 = 0
+    tip_on: bool = false
+    grid_hot: i32 = -1
+    /// Whether the title bar is showing.
+    bar: bool = false
+    zoomed: bool = false
+    focus_mode: bool = false
+    menu: Menu
+    menu_open: bool = false
+    dialog: Dialog
+    fields: Vec<Input>
+    /// The text box being typed in; none means the document.
+    typing_in: Option<u32> = .None
+    note: str = ""
+    look: u64 = 0
+    desk: u32 = NO_COLOR
+    icons: Vec<(u64, Picture)>
+    ui: u64 = 0
+    ui_bold: u64 = 0
+
+    pics: Vec<Picture>
+    decoded: Vec<bool>
+    sized: Vec<(u64, Picture)>
+    speller: Speller
+    spell_on: bool = true
+    fix_on: bool = true
+    autosave: bool = false
+    marks: bool = false
+    match_case: bool = false
+    words: u64 = 0
+    recount: bool = true
+    fixes: Vec<str>
+    fix_at: Sel = Sel {}
+    painter: Option<(Style, PFmt)> = .None
+    ink: u32 = 0xC00000
+    marker: u32 = 0xFFF176
+
+    // The file window.
+    places: Vec<(str, str)>
+    files: Vec<(str, bool)>
+    folder: str = ""
+    file_top: u64 = 0
+    file_at: i32 = -1
+    saving: bool = false
+    for_picture: bool = false
+    insert_file: bool = false
+    pdf_out: bool = false
+    save_kind: u32 = 0
+    save_path: str = ""
+    recent: Vec<str>
+    learned: Vec<str>
+    printers: Vec<str>
+    printer: u64 = 0
+    /// What to do once unsaved changes are dealt with, and the file it is about.
+    next: u32 = 0
+    pending: str = ""
+}
+
+/// Everything the app reaches outside itself.
+pub bundle All = { Win, Measure, std.sys.Fs, std.sys.Env }
+
+pub fn App.px(a: App, v: i32) -> i32 { v * a.dpi / 96 }
+
+/// Screen pixels per twip.
+pub fn App.scale(a: App) -> f64 { a.dpi.to_f64() * a.zoom.to_f64() / 144000.0 }
+
+pub fn App.bottom(a: App) -> i32 { if a.focus_mode { a.h } else { a.h - a.px(STATUS) } }
+pub fn App.view_w(a: App) -> i32 { std.num.max(a.w - a.left() - a.rule() - a.px(14), 10) }
+pub fn App.view_h(a: App) -> i32 { std.num.max(a.bottom() - a.rule(), 10) }
+
+/// Where the first page's top left corner is on screen.
+pub fn App.origin(a: App) -> (i32, i32) {
+    let pw = near(a.l.widest.to_f64() * a.scale())
+    let free = (a.view_w() - pw) / 2
+    (a.left() + a.rule() + std.num.max(free, a.px(20)) - a.sx, a.rule() + a.px(20) - a.sy)
+}
+
+pub fn App.full_h(a: App) -> i32 {
+    let s = a.l.sheet(a.l.pages - 1)
+    near((s.y + a.d.sheet(s.sect).h.to_i32()).to_f64() * a.scale()) + 2 * a.px(20)
+}
+
+/// The page the caret is on, counted from 0.
+@inline(never)
+pub fn App.leaf(a: App) -> i32 {
+    let at = a.d.sel.b
+    let z = a.d.paras[at.p].f.zone
+    if z == HEADER || z == FOOTER { return a.l.part_page }
+    if at.p >= a.l.pl.len() || a.l.pl[at.p].lines.len() == 0 { return 0 }
+    a.l.page_at(a.l.pl[at.p].lines[a.l.line_of(at)].y)
+}
+
+/// The number of that page's settings, and the settings.
+pub fn App.sect(a: App) -> u32 {
+    let f = a.d.paras[a.d.sel.b.p].f
+    if f.zone == BODY { f.sect } else { a.l.sheet(a.leaf()).sect }
+}
+@inline(never)
+pub fn App.here(a: App) -> Page { a.d.sheet(a.sect()) }
+
+@inline(never)
+pub fn App.repaint(a: App) needs { Win } { let _ = Win.invalidate(a.hwnd, 0, 0) }
+
+/// The scroll thumb: its top on screen and its height, 0 when everything fits.
+pub fn App.thumb(a: App) -> (i32, i32) {
+    let (view, full) = (a.view_h(), a.full_h())
+    if full <= view { return (0, 0) }
+    let h = std.num.max((view.to_i64() * view.to_i64() / full.to_i64()).to_i32(), a.px(36))
+    (a.rule() + (a.sy.to_i64() * (view - h).to_i64() / (full - view).to_i64()).to_i32(), h)
+}
+
+/// Lays out pending edits and keeps scrolling in range.
+@inline(never)
+pub fn App.settle(mut a: App) needs { Win, Measure } {
+    a.l.update(mut a.d)
+    a.clamp_scroll()
+    a.retitle()
+    a.repaint()
+}
+
+pub fn App.clamp_scroll(mut a: App) {
+    a.sy = std.num.clamp(a.sy, 0, std.num.max(a.full_h() - a.view_h(), 0))
+    let over = near(a.l.widest.to_f64() * a.scale()) + 2 * a.px(20) - a.view_w()
+    a.sx = std.num.clamp(a.sx, 0, std.num.max(over, 0))
+}
+
+@inline(never)
+pub fn App.scroll_to(mut a: App, y: i32) needs { Win, Measure } {
+    a.sy = y
+    a.settle()
+}
+
+/// Scrolls the caret into view.
+@inline(never)
+pub fn App.follow(mut a: App) needs { Win, Measure } {
+    a.settle()
+    let at = a.d.sel.b
+    let c = a.l.caret(a.d, at)
+    let s = a.scale()
+    let pad = a.px(20)
+    let y = near(c.1.to_f64() * s) + pad
+    let h = near(c.2.to_f64() * s)
+    if y - pad < a.sy { a.sy = y - pad }
+    let low = y + h + pad
+    if a.d.paras[at.p].f.zone == FOOTER {
+        // Under a footer there is also its label.
+        let g = a.here()
+        low = near((a.l.sheet(a.l.part_page).y + g.h.to_i32() - g.foot.to_i32()).to_f64() * s) + pad + a.px(26)
+    }
+    if low > a.sy + a.view_h() { a.sy = low - a.view_h() }
+    let x = near(c.0.to_f64() * s)
+    let room = a.view_w() - 2 * pad
+    if near(a.here().w.to_f64() * s) <= room {
+        // A page that fits is shown whole, also among wider ones.
+        a.sx = (near(a.l.widest.to_f64() * s) - room) / 2
+    } else {
+        if x < a.sx { a.sx = x - pad }
+        if x + 2 * pad > a.sx + a.view_w() { a.sx = x + 2 * pad - a.view_w() }
+    }
+    a.wake_caret()
+    a.settle()
+}
+
+pub fn App.wake_caret(mut a: App) needs { Win } {
+    a.caret_on = true
+    let _ = Win.set_timer(a.hwnd, 1, 530, 0)
+}
+
+/// After any edit.
+@inline(never)
+pub fn App.edited(mut a: App) needs { Win, Measure } {
+    a.recount = true
+    a.goal = .None
+    a.note = ""
+    a.follow()
+    a.mark_here()
+    // Until the dictionary is in, the work goes on between key presses.
+    let _ = Win.set_timer(a.hwnd, 2, if a.speller.ready { 350 } else { 10 }, 0)
+}
+
+/// The same for an edit by mouse, which leaves the view where it is.
+@inline(never)
+pub fn App.edited_in_place(mut a: App) needs { Win, Measure } {
+    a.goal = .None
+    a.note = ""
+    a.settle()
+    a.mark_here()
+    let _ = Win.set_timer(a.hwnd, 2, 350, 0)
+}
+
+/// Checks the caret's paragraph at once so its marks move with the text. The word being typed is
+/// left alone until typing pauses.
+priv fn App.mark_here(mut a: App) {
+    let at = a.d.sel.b
+    if !a.spell_on || !a.speller.ready || a.d.paras[at.p].text.len() > 4000 { return }
+    let bad: Vec<Bad> = []
+    for b in a.speller.check(a.d.paras[at.p].text) { if b.e != at.i { bad.push(b) } }
+    a.l.pl[at.p].bad = move bad
+}
+
+@inline(never)
+pub fn App.moved(mut a: App, to: Pos, extend: bool) needs { Win, Measure } {
+    a.d.sel = Sel { a: if extend { a.d.sel.a } else { to }, b: to }
+    a.d.typing = .None
+    a.follow()
+}
+
+@inline(never)
+pub fn App.shown_name(a: App) -> str {
+    let name = if a.path == "" { "Untitled" } else { base_name(a.path) }
+    let star = if a.d.dirty { "  •" } else { "" }
+    "$name$star"
+}
+
+pub fn App.retitle(mut a: App) needs { Win } {
+    let name = a.shown_name()
+    let t = "$name - $APP"
+    if t != a.title {
+        let _ = Win.set_title(a.hwnd, wide(t))
+        a.title = move t
+    }
+}
+
+// ---- Settings --------------------------------------------------------------------------------
+
+/// Settings live in a small text file beside the program, so they travel with it.
+priv fn settings_path() -> str needs { Win } {
+    let s: Vec<u16> = Vec.filled(1024, 0)
+    let _ = Win.module_path(0, mut s.view_of_mut(), 1000)
+    let dir = folder_of(from16(s))
+    "$dir\\Blood Writer settings.txt"
+}
+
+pub fn App.load_settings(mut a: App) needs { Win, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(settings_path()) ?? ""
+    for line in pieces(text, '\n') {
+        let cut: u64 = 0
+        while cut < line.len() && line.byte(cut) != '=' { cut += 1 }
+        if cut + 1 >= line.len() { continue }
+        let key = line[..cut].clone()
+        let value = line[cut + 1..].clone()
+        let n = whole(value)
+        match key {
+            "theme" => a.look = std.num.min(n.to_u64(), THEMES.len() - 1)
+            "background" => a.desk = if value == "none" { NO_COLOR } else { n & 0xFFFFFF }
+            "spelling" => a.spell_on = n != 0
+            "corrections" => a.fix_on = n != 0
+            "autosave" => a.autosave = n != 0
+            "rulers" => a.ruler_on = n != 0
+            "inches" => a.inches = n != 0
+            "recent" => if a.recent.len() < 6 { a.recent.push(value) }
+            "word" => {
+                a.speller.learn(to16(value))
+                a.learned.push(value)
+            }
+            _ => {}
+        }
+    }
+}
+
+@inline(never)
+pub fn App.save_settings(a: App) needs { Win, std.sys.Fs } {
+    let look = a.look
+    let desk = if a.desk == NO_COLOR { "none" } else {
+        let c = a.desk
+        "$c"
+    }
+    let (s, c, t, r, i) = (flag(a.spell_on), flag(a.fix_on), flag(a.autosave), flag(a.ruler_on), flag(a.inches))
+    let out = "theme=$look\nbackground=$desk\nspelling=$s\ncorrections=$c\nautosave=$t\nrulers=$r\ninches=$i\n"
+    for r in a.recent { out.push("recent=$r\n") }
+    for w in a.learned { out.push("word=$w\n") }
+    let raw: Vec<u8> = []
+    raw.push_str(out)
+    // A read-only folder only means settings are not remembered.
+    let _ = try { std.sys.Fs.write_atomic(settings_path(), raw)? } catch { _ => {} }
+}
+
+priv fn flag(b: bool) -> str { if b { "1" } else { "0" } }
+
+pub fn App.remember(mut a: App, path: str) needs { Win, std.sys.Fs } {
+    let list: Vec<str> = [path.clone()]
+    for r in a.recent { if r != path && list.len() < 6 { list.push(r.clone()) } }
+    a.recent = move list
+    a.save_settings()
+}
+
+// ---- Files -----------------------------------------------------------------------------------
+
+pub fn App.show_doc(mut a: App, move d: Doc) needs { Win, Measure } {
+    a.pics = []
+    a.decoded = []
+    a.sized = []
+    a.l.fonts.forget()
+    a.d = move d
+    a.l.reset(a.d)
+    a.sx = 0
+    a.sy = 0
+    a.words = a.d.word_count()
+    a.edited()
+}
+
+/// Runs `next` now, or after asking what to do about unsaved changes.
+pub fn App.leave(mut a: App, next: u32) needs { All } {
+    a.next = 0
+    if !a.d.dirty {
+        a.go(next)
+        return
+    }
+    let name = if a.path == "" { "this document" } else { base_name(a.path) }
+    a.tell("Save your changes?", "You have changed $name. Changes you do not save are lost.", [(C_KEEP, "Save"), (C_LEAVE, "Don't save"), (C_CANCEL, "Cancel")])
+    a.next = next
+}
+
+pub fn App.go(mut a: App, next: u32) needs { All } {
+    a.next = 0
+    match next {
+        C_NEW => {
+            a.path = ""
+            a.format = .Docx
+            a.show_doc(Doc.blank())
+        }
+        C_OPEN => {
+            a.insert_file = false
+            a.browse("Open a document", false, false)
+        }
+        C_PENDING => {
+            let p = a.pending.clone()
+            a.open_path(p)
+        }
+        C_EXIT => { let _ = Win.destroy(a.hwnd) }
+        _ => {}
+    }
+}
+
+pub fn App.read_doc(mut a: App, path: str) -> Option<(Doc, Format)> needs { Win, Measure, std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => {
+            a.warn("Could not open the file", path)
+            return .None
+        }
+    }
+    let x = ending(path)
+    let f: Format = if x == "rtf" { .Rtf } else if x == "docx" { .Docx } else { .Txt }
+    // Trust the contents over the name when they disagree.
+    if bytes.len() > 5 && bytes[0] == '{' && bytes[1] == '\\' && bytes[2] == 'r' && bytes[3] == 't' { f = .Rtf }
+    let d = try { match f { .Rtf => read_rtf(bytes)?, .Docx => read_docx(bytes)?, .Txt => read_txt(bytes) } } catch {
+        BadFile { why } => {
+            a.warn("Could not open the file", "$path\n$why")
+            return .None
+        }
+    }
+    .Some((move d, f))
+}
+
+pub fn App.open_path(mut a: App, path: str) needs { All } {
+    let .Some(got) = a.read_doc(path) else { return }
+    let (d, f) = move got
+    a.path = path.clone()
+    a.format = f
+    a.folder = folder_of(path)
+    let lossy = d.lossy
+    a.show_doc(move d)
+    a.remember(path)
+    if lossy { a.note = "Some parts of this file are not supported and are not shown" }
+}
+
+/// Puts another file's text in at the caret.
+pub fn App.insert_from(mut a: App, path: str) needs { All } {
+    let .Some(got) = a.read_doc(path) else { return }
+    a.d.seal()
+    a.paste_doc(got.0)
+    a.edited()
+}
+
+/// Saves, asking for a name when there is none or `ask` is set.
+pub fn App.save(mut a: App, ask: bool) needs { All } {
+    a.pdf_out = false
+    a.save_kind = match a.format { .Docx => 0, .Rtf => 1, .Txt => 2 }
+    if ask || a.path == "" {
+        a.ask_name("Save as")
+        return
+    }
+    a.save_path = a.path.clone()
+    if a.d.lossy {
+        a.tell("Keep the original?", "The file has parts this app cannot keep. Saving over it would remove them.", [(C_COPY_AS, "Save a copy"), (C_WRITE, "Save over it"), (C_CANCEL, "Cancel")])
+        return
+    }
+    a.write_file()
+}
+
+pub fn App.ask_name(mut a: App, title: str) needs { All } {
+    let name = if a.path == "" { "Document" } else { base_name(a.path) }
+    let cut = name.len()
+    for i in 1..name.len() { if name.byte(i) == '.' { cut = i } }
+    a.fields[F_NAME.to_u64()] = Input.of(name[..cut].clone())
+    a.browse(title, true, false)
+}
+
+/// Writes the document to `save_path`, as a PDF or in the chosen kind.
+pub fn App.write_file(mut a: App) needs { All } {
+    let path = a.save_path.clone()
+    let f: Format = match a.save_kind { 0 => .Docx, 1 => .Rtf, _ => .Txt }
+    let pdf = a.pdf_out
+    a.close_dialog()
+    let bytes: Vec<u8> = []
+    if pdf {
+        a.l.update(mut a.d)
+        let pages = a.l.pages
+        bytes = a.make_pdf(1, pages)
+    } else {
+        bytes = try { match f { .Docx => write_docx(a.d)?, .Rtf => write_rtf(a.d, a.d.paras), .Txt => write_txt(a.d) } } catch {
+            _ => {
+                a.warn("Could not save", "This document is too large to save as DOCX. Try RTF instead.")
+                return
+            }
+        }
+    }
+    try { std.sys.Fs.write_atomic(path, bytes)? } catch {
+        _ => {
+            a.next = 0
+            a.warn("Could not save", "$path\nThe file may be open in another program, or the folder may be read-only. Your document is still open and unchanged.")
+            return
+        }
+    }
+    a.pdf_out = false
+    if pdf {
+        a.note = "PDF saved"
+        a.repaint()
+        return
+    }
+    a.path = path.clone()
+    a.format = f
+    a.d.dirty = false
+    a.d.lossy = false
+    a.settle()
+    a.note = "Saved"
+    a.remember(path)
+    let next = a.next
+    if next != 0 { a.go(next) }
+}
+
+pub fn App.has_formatting(a: App) -> bool {
+    for p in a.d.paras {
+        if p.f.table != 0 || p.f.list != 0 || p.f.head != 0 || p.f.align != LEFT || p.f.zone != BODY || p.f.border != 0 || p.f.shade != NO_COLOR || p.f.indent != 0 { return true }
+        for i in 1..p.st.len() { if p.st[i] != p.st[0] { return true } }
+        if p.st.len() == 1 && a.d.style(p.st[0]).pic != 0 { return true }
+    }
+    false
+}
+
+// ---- Clipboard -------------------------------------------------------------------------------
+
+pub fn App.copy_out(a: App) -> bool needs { Win } {
+    if a.d.sel.is_empty() || Win.open_clip(a.hwnd) == 0 { return false }
+    let _ = Win.empty_clip()
+    let ps = a.d.copy_sel()
+    let raw: Vec<u8> = []
+    for c in plain_text(ps) { raw.push_u16_le(c) }
+    let _ = Win.set_clip(13, global_from(raw, 2))
+    let _ = Win.set_clip(Win.clip_format(wide("Rich Text Format")), global_from(write_rtf(a.d, ps), 1))
+    let _ = Win.close_clip()
+    true
+}
+
+pub fn App.clip_data(a: App, fmt: u32) -> Vec<u8> needs { Win } {
+    let out: Vec<u8> = []
+    if Win.has_clip(fmt) == 0 || Win.open_clip(a.hwnd) == 0 { return out }
+    let h = Win.get_clip(fmt)
+    if h != 0 { out = global_bytes(h) }
+    let _ = Win.close_clip()
+    out
+}
+
+pub fn App.clip_words(a: App) -> Vec<u16> needs { Win } {
+    let raw = a.clip_data(13)
+    let units: Vec<u16> = []
+    for i in 0..raw.len() / 2 {
+        let c = raw[i * 2].to_u16() + raw[i * 2 + 1].to_u16() * 256
+        if c == 0 { break }
+        units.push(c)
+    }
+    units
+}
+
+pub fn App.paste(mut a: App, plain: bool) needs { Win, Measure } {
+    a.d.seal()
+    if !plain {
+        let rtf = a.clip_data(Win.clip_format(wide("Rich Text Format")))
+        if rtf.len() > 0 {
+            if (try read_rtf(rtf)).ok() is .Some(src) {
+                a.paste_doc(src)
+                a.edited()
+                return
+            }
+        }
+    }
+    let units = a.clip_words()
+    if units.len() > 0 {
+        a.d.insert_plain(units)
+        a.edited()
+        return
+    }
+    // A copied picture arrives as a bitmap without its file header.
+    let dib = a.clip_data(8)
+    if dib.len() > 40 {
+        let bits = dib[14].to_u32()
+        let table = if bits <= 8 { (if word_at4(dib, 32) != 0 { word_at4(dib, 32) } else { 1u32 << bits }) * 4 } else if word_at4(dib, 16) == 3 && word_at4(dib, 0) == 40 { 12 } else { 0 }
+        let bmp: Vec<u8> = ['B', 'M']
+        bmp.push_u32_le(dib.len().to_u32() + 14)
+        bmp.push_u32_le(0)
+        bmp.push_u32_le(14 + word_at4(dib, 0) + table)
+        bmp.push_bytes(dib)
+        a.place_image(move bmp)
+    }
+}
+
+priv fn word_at4(d: [u8], i: u64) -> u32 { d[i].to_u32() | d[i + 1].to_u32() << 8 | d[i + 2].to_u32() << 16 | d[i + 3].to_u32() << 24 }
+
+/// Brings another document's paragraphs in, translating its styles, fonts and pictures.
+pub fn App.paste_doc(mut a: App, src: Doc) {
+    let map: Vec<u16> = []
+    let blob0 = a.d.blobs.len().to_u32()
+    for b in src.blobs { let _ = a.d.add_blob(b.kind, b.data.clone()) }
+    for s in src.styles {
+        let font = a.d.font_id(src.fonts[s.font.to_u64()])
+        let link = if s.link != 0 && s.link.to_u64() <= src.links.len() { a.d.link_id(src.links[s.link.to_u64() - 1]) } else { 0 }
+        let t = Style { font, link, pic: 0, note: 0, ..s }
+        if s.pic != 0 {
+            let p = src.pics[s.pic.to_u64() - 1]
+            map.push(a.d.pic_style(Pic { blob: p.blob + blob0, ..p }, t))
+        } else { map.push(a.d.style_id(t)) }
+    }
+    let ps: Vec<Para> = []
+    let n = src.body()
+    // Readers add an empty paragraph after a closing table; the caret's paragraph plays that part.
+    let keep = if n > 1 && src.paras[n - 1].text.len() == 0 && src.paras[n - 2].f.table != 0 { n - 1 } else { n }
+    let shift = a.d.next_table
+    for i in 0..keep {
+        let p = src.paras[i].clone()
+        // Footnotes stay with the document they came from, so their marks are left out.
+        let k: u64 = 0
+        while k < p.text.len() { if p.text[k] == OBJ && src.style(p.st[k]).note != 0 { p.cut(k, k + 1) } else { k += 1 } }
+        for k in 0..p.st.len() { p.st[k] = map[p.st[k].to_u64()] }
+        p.end = map[p.end.to_u64()]
+        if p.f.table != 0 { p.f.table += shift }
+        if p.f.grid != 0 { p.f.grid = list_no(mut a.d.grids, src.grids[p.f.grid.to_u64() - 1]) }
+        if p.f.tabs != 0 { p.f.tabs = list_no(mut a.d.tabs, src.tabs[p.f.tabs.to_u64() - 1]) }
+        ps.push(move p)
+    }
+    a.d.next_table += src.next_table + 1
+    a.d.insert_paras(move ps)
+}
+
+// ---- Pictures --------------------------------------------------------------------------------
+
+/// Decodes stored picture `blob` the first time it is needed; a damaged one stays empty.
+pub fn App.decode(mut a: App, blob: u64) {
+    while a.pics.len() <= blob {
+        a.pics.push(Picture { px: [] })
+        a.decoded.push(false)
+    }
+    if a.decoded[blob] { return }
+    a.decoded[blob] = true
+    if read_picture(a.d.blobs[blob].data) is .Some(p) { a.pics[blob] = move p }
+}
+
+pub fn App.place_image(mut a: App, move data: Vec<u8>) needs { Win, Measure } {
+    if image_kind(data) == 0 {
+        // Other kinds are stored as PNG, which every program can open.
+        data = match read_picture(data) { .Some(p) => write_png(p), .None => [] }
+    }
+    let .Some(px) = image_size(data) else {
+        a.warn("Could not read that picture", "The app opens PNG, JPEG, BMP and GIF pictures.")
+        return
+    }
+    let room = a.here().room().to_u32()
+    let w = std.num.min(std.num.min(px.0, 4000) * 15, room)
+    let h = (w.to_u64() * px.1.to_u64() / px.0.to_u64()).to_u32()
+    let blob = a.d.add_blob(image_kind(data), move data)
+    a.d.insert_pic(Pic { blob, w, h: std.num.max(h, 15) })
+    a.edited()
+}
+
+pub fn App.picture_from(mut a: App, path: str) needs { Win, Measure, std.sys.Fs } { a.place_image(std.sys.Fs.read(path) ?? []) }
+
+// ---- Finding ---------------------------------------------------------------------------------
+
+/// Puts the keyboard in a text box and selects what is in it.
+pub fn App.type_into(mut a: App, f: u32) needs { Win } {
+    a.typing_in = .Some(f)
+    let i = f.to_u64()
+    a.fields[i].from = 0
+    a.fields[i].at = a.fields[i].t.len()
+    a.wake_caret()
+    a.repaint()
+}
+
+pub fn App.open_find(mut a: App) needs { Win, Measure } {
+    a.focus_mode = false
+    a.tab = 8
+    a.panel_y = 0
+    let lo = a.d.sel.lo()
+    let hi = a.d.sel.hi()
+    if lo.p == hi.p && hi.i > lo.i && hi.i - lo.i < 100 { a.fields[F_FIND.to_u64()].t = a.d.paras[lo.p].part(lo.i, hi.i).text.clone() }
+    a.type_into(F_FIND)
+    a.settle()
+}
+
+pub fn App.find_next(mut a: App, back: bool) needs { Win, Measure } {
+    let what = a.fields[F_FIND.to_u64()].t.clone()
+    if what.len() == 0 {
+        a.open_find()
+        return
+    }
+    let from = if back { a.d.sel.lo() } else { a.d.sel.hi() }
+    match a.d.find(what, from, back, a.match_case) {
+        .Some(s) => {
+            a.d.sel = s
+            a.d.typing = .None
+            a.note = ""
+            a.follow()
+        }
+        .None => {
+            a.note = "Not found"
+            a.settle()
+        }
+    }
+}
+
+pub fn App.replace_one(mut a: App) needs { Win, Measure } {
+    let what = a.fields[F_FIND.to_u64()].t.clone()
+    let lo = a.d.sel.lo()
+    // Replace only when the selection is a match, then move to the next one.
+    if a.d.find(what, lo, false, a.match_case) is .Some(s) && s.a == lo && s.b == a.d.sel.hi() {
+        let with = a.fields[F_WITH.to_u64()].t.clone()
+        if with.len() == 0 { a.d.delete_sel() } else {
+            a.d.seal()
+            a.d.type_text(with)
+            a.d.seal()
+        }
+        a.edited()
+    }
+    a.find_next(false)
+}
+
+pub fn App.replace_every(mut a: App) needs { Win, Measure } {
+    let n = a.d.replace_all(a.fields[F_FIND.to_u64()].t.clone(), a.fields[F_WITH.to_u64()].t.clone(), a.match_case)
+    a.edited()
+    a.note = if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
+    a.repaint()
+}
+
+pub fn App.go_to_page(mut a: App) needs { Win, Measure } {
+    let n = whole(from16(a.fields[F_PAGE.to_u64()].t)).to_i32()
+    if n < 1 || n > a.l.pages {
+        let pages = a.l.pages
+        a.note = "This document has $pages pages"
+        a.repaint()
+        return
+    }
+    let top = a.l.sheet(n - 1).y
+    for p in 0..a.d.body() {
+        for k in 0..a.l.pl[p].lines.len() {
+            if a.l.pl[p].lines[k].y < top { continue }
+            let i = a.l.pl[p].lines[k].s
+            a.typing_in = .None
+            a.moved(Pos { p, i }, false)
+            a.scroll_to(near(top.to_f64() * a.scale()))
+            return
+        }
+    }
+}
+
+// ---- Commands --------------------------------------------------------------------------------
+
+/// Changes the page and lays everything out again.
+@inline(never)
+pub fn App.set_page(mut a: App, g: Page) needs { Win, Measure } {
+    a.d.set_page(a.sect(), g)
+    a.edited()
+}
+
+@inline(never)
+pub fn App.set_zoom(mut a: App, z: i32) needs { Win, Measure } {
+    a.zoom = std.num.clamp(z, 25, 400)
+    a.sized = []
+    a.follow()
+}
+
+/// `Doc` commands on characters, paragraphs and tables, with the screen brought up to date.
+@inline(never)
+pub fn App.style_op(mut a: App, op: StyleOp) needs { Win, Measure } {
+    a.d.restyle(op)
+    a.edited()
+}
+
+@inline(never)
+pub fn App.para_op(mut a: App, op: ParaOp) needs { Win, Measure } {
+    a.d.reformat(op)
+    a.edited()
+}
+
+@inline(never)
+pub fn App.grid_op(mut a: App, op: TableOp) needs { Win, Measure } {
+    a.d.table_op(op)
+    a.edited()
+}
+
+pub fn App.flag_key(mut a: App, flag: u32) needs { Win, Measure } {
+    a.d.toggle(flag)
+    a.edited()
+}
+
+@inline(never)
+pub fn App.type_words(mut a: App, s: str) needs { Win, Measure } {
+    a.d.seal()
+    a.d.type_text(to16(s))
+    a.d.seal()
+    a.edited()
+}
+
+/// Below the control that was clicked, or under the caret for a key press.
+pub fn App.menu_spot(mut a: App, id: u32) -> (i32, i32) needs { Measure } {
+    for c in a.panel_controls() { if c.id == id { return (c.q.l, c.q.b + a.px(4)) } }
+    let c = a.l.caret(a.d, a.d.sel.b)
+    let o = a.origin()
+    (o.0 + near(c.0.to_f64() * a.scale()), o.1 + near((c.1 + c.2).to_f64() * a.scale()))
+}
+
+pub fn App.show_menu(mut a: App, id: u32) needs { Win, Measure } {
+    let (x, y) = a.menu_spot(id)
+    let list: Vec<(u32, u64, str)> = []
+    match id {
+        C_FONTS => {
+            a.l.fonts.scan()
+            let seen: Vec<str> = []
+            for n in a.l.fonts.names { if n.flags == 0 && !seen.contains(n.name) { seen.push(n.name.clone()) } }
+            for i in name_order(seen) { list.push((C_FONT0 + i.to_u32(), 0, seen[i].clone())) }
+            a.open_menu(x, y, 240, 0, move list)
+            return
+        }
+        C_SIZES => {
+            for z in SIZES { list.push((C_SIZE0 + z, 0, "$z")) }
+            a.open_menu(x, y, 90, 0, move list)
+            return
+        }
+        C_COLOURS => a.open_menu(x, y, 0, C_INK0, [])
+        C_MARKERS => a.open_menu(x, y, 0, C_HI0, [])
+        C_SHADES => a.open_menu(x, y, 0, C_SHADE0, [])
+        C_CASES => a.open_menu(x, y, 190, 0, [(C_CASE0, 0, "Sentence case."), (C_CASE0 + 1, 0, "lower case"), (C_CASE0 + 2, 0, "UPPER CASE"), (C_CASE0 + 3, 0, "Capital On Each Word"), (C_CASE0 + 4, 0, "tOGGLE cASE")])
+        C_LISTS => {
+            for i in 0..BULLETS.len() {
+                let b = BULLETS[i]
+                list.push((C_BULLET0 + i.to_u32(), 0, "$b   Bullets"))
+            }
+            for i in 0..5u32 {
+                let n1 = list_number(1, i)
+                let n2 = list_number(2, i)
+                list.push((C_NUMBER0 + i, 0, "$n1  $n2  Numbers"))
+            }
+            a.open_menu(x, y, 190, 0, move list)
+        }
+        _ => a.open_menu(x, y, 220, 0, [(C_LINE0, 0, "Lines: single"), (C_LINE0 + 1, 0, "Lines: 1.08"), (C_LINE0 + 2, 0, "Lines: 1.15"), (C_LINE0 + 3, 0, "Lines: 1.5"), (C_LINE0 + 4, 0, "Lines: double"), (C_LINE0 + 5, 0, "Lines: triple"), (0, 0, ""), (C_BEFORE0, 0, "No space before"), (C_BEFORE0 + 1, 0, "Space before: 6 pt"), (C_BEFORE0 + 2, 0, "Space before: 12 pt"), (0, 0, ""), (C_AFTER0, 0, "No space after"), (C_AFTER0 + 1, 0, "Space after: 6 pt"), (C_AFTER0 + 2, 0, "Space after: 12 pt")])
+    }
+}
+
+/// Goes into the header or footer of the page on screen, making one if needed.
+@inline(never)
+pub fn App.edit_part(mut a: App, zone: u32) needs { Win, Measure } {
+    let page = a.leaf()
+    let p = a.d.open_zone(zone, a.here().part(zone))
+    a.l.part_page = page
+    let end = a.d.paras[p].text.len()
+    a.d.sel = Sel { a: Pos { p, i: end }, b: Pos { p, i: end } }
+    a.edited()
+}
+
+/// Back from a header, footer or footnote to the text.
+@inline(never)
+pub fn App.leave_part(mut a: App) needs { Win, Measure } {
+    let page = a.l.part_page
+    let s = a.l.sheet(page)
+    let y = s.y + a.l.band(page).0 + 10
+    let note = a.d.paras[a.d.sel.b.p].f.note
+    let to = a.l.hit(a.d, BODY, s.x + a.d.sheet(s.sect).left.to_i32(), y)
+    if note != 0 {
+        for p in 0..a.d.body() { for i in 0..a.d.paras[p].text.len() { if a.d.style(a.d.paras[p].st[i]).note == note { to = Pos { p, i: i + 1 } } } }
+    }
+    a.moved(to, false)
+}
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+pub fn App.make_contents(mut a: App) needs { Win, Measure } {
+    // Adding the list can push headings to later pages, so the numbers are read again after it.
+    for round in 0..2u32 {
+        a.l.update(mut a.d)
+        let list: Vec<(u32, Vec<u16>, i32)> = []
+        for p in 0..a.d.body() {
+            let f = a.d.paras[p].f
+            if f.head >= 1 && f.head <= 3 && f.toc == 0 && a.d.paras[p].text.len() > 0 {
+                let t: Vec<u16> = []
+                for c in a.d.paras[p].text { if c != OBJ && c != 9 { t.push(c) } }
+                list.push((f.head, move t, a.l.page_at(a.l.pl[p].lines[0].y) + 1))
+            }
+        }
+        if list.len() == 0 {
+            a.warn("No headings yet", "Give some lines a Heading style first (Home, Styles). The contents list is made from them.")
+            return
+        }
+        a.d.set_contents(list)
+        if round > 0 { a.d.join_edit() }
+    }
+    a.edited()
+}
+
+/// Selects the next misspelled word after the caret.
+pub fn App.next_bad(mut a: App) needs { Win, Measure } {
+    while !a.speller.prepare(20000) {}
+    let from = a.d.sel.hi()
+    let n = a.d.body()
+    for k in 0..n + 1 {
+        let p = (from.p + k) % n
+        for b in a.speller.check(a.d.paras[p].text) {
+            if k == 0 && b.s < from.i { continue }
+            a.d.sel = Sel { a: Pos { p, i: b.s }, b: Pos { p, i: b.e } }
+            a.d.typing = .None
+            a.note = "Right-click the word for suggestions"
+            a.follow()
+            return
+        }
+    }
+    a.note = "No misspelled words found"
+    a.repaint()
+}
+
+pub fn App.open_print(mut a: App) needs { Win } {
+    a.printers = printer_names()
+    a.printer = 0
+    if a.printers.len() == 0 {
+        a.warn("No printer found", "Windows does not list any printers. You can still export a PDF from the File tab.")
+        return
+    }
+    a.fields[F_COPIES.to_u64()] = Input.of("1")
+    a.fields[F_RANGE.to_u64()] = Input.of("")
+    a.menu_open = false
+    a.dialog = Dialog { ask: .Print, title: "Print", buttons: [(C_PRINT_OK, "Print"), (C_CANCEL, "Cancel")] }
+    a.repaint()
+}
+
+pub fn App.print_now(mut a: App) needs { Win, Measure } {
+    a.l.update(mut a.d)
+    let copies = std.num.clamp(whole(from16(a.fields[F_COPIES.to_u64()].t)).to_i32(), 1, 99)
+    let range = from16(a.fields[F_RANGE.to_u64()].t)
+    let first = whole(range).to_i32()
+    let last = first
+    for i in 0..range.len() { if range.byte(i) == '-' { last = whole(range[i + 1..].clone()).to_i32() } }
+    if first == 0 { first = 1 }
+    if last == 0 { last = a.l.pages }
+    last = std.num.min(last, a.l.pages)
+    let who = a.printers[a.printer].clone()
+    a.close_dialog()
+    if first > last {
+        a.warn("Nothing to print", "Those pages are not in this document.")
+        return
+    }
+    let ok = a.print_pages(who, first, last, copies)
+    a.note = if ok { "Sent to $who" } else { "Printing stopped" }
+    a.settle()
+}
+
+pub fn App.set_link(mut a: App) needs { Win, Measure } {
+    let url = from16(a.fields[F_URL.to_u64()].t)
+    a.close_dialog()
+    if url == "" || url == "https://" { return }
+    if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:")) { url = if (try url.find("@")).is_ok() && (try url.find("/")).is_err() { "mailto:$url" } else { "https://$url" } }
+    let id = a.d.link_id(url)
+    if a.d.sel.is_empty() {
+        a.d.seal()
+        let from = a.d.sel.b
+        a.d.type_text(to16(url))
+        a.d.seal()
+        a.d.sel = Sel { a: from, b: a.d.sel.b }
+        a.d.restyle(.Link(id))
+        a.d.join_edit()
+        let end = a.d.sel.b
+        a.d.sel = Sel { a: end, b: end }
+    } else { a.d.restyle(.Link(id)) }
+    a.edited()
+}
+
+/// The web address under the caret, if any.
+pub fn App.link_here(a: App, at: Pos) -> Option<str> {
+    let q = a.d.paras[at.p]
+    let i = if at.i < q.st.len() { at.i } else if at.i > 0 { at.i - 1 } else { return .None }
+    let n = a.d.style(q.st[i]).link
+    if n == 0 { .None } else { .Some(a.d.links[n.to_u64() - 1].clone()) }
+}
+
+pub fn App.open_link(a: App, url: str) needs { Win } {
+    // Only ordinary web and mail addresses are handed to Windows, never files or programs.
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") { let _ = Win.browse(a.hwnd, wide("open"), wide(url), 0, 0, 1) }
+}
+
+/// Applies a copied look to the selection.
+pub fn App.paint_look(mut a: App) needs { Win, Measure } {
+    let .Some(look) = a.painter else { return }
+    a.painter = .None
+    if a.d.sel.is_empty() { a.d.sel = a.d.word_at(a.d.sel.b) }
+    let whole_para = a.d.sel.lo().p != a.d.sel.hi().p || (a.d.sel.lo().i == 0 && a.d.sel.hi().i == a.d.paras[a.d.sel.hi().p].text.len())
+    a.d.restyle(.Paint(look.0))
+    if whole_para {
+        a.d.reformat(.Like(look.1))
+        a.d.join_edit()
+    }
+    a.edited()
+}
+
+/// Commands numbered in runs: fonts, sizes, colours and other choices from a list.
+pub fn App.run_choice(mut a: App, id: u32) needs { All } {
+    let base = id / 100 * 100
+    let k = id - base
+    let i = k.to_u64()
+    if id >= C_FILE0 {
+        let row = (id - C_FILE0).to_u64()
+        let twice = a.clicks == 2 && a.file_at == row.to_i32()
+        a.click_file(row, twice)
+        return
+    }
+    if id >= C_FIX0 && id < C_FIX0 + 20 {
+        if i >= a.fixes.len() { return }
+        a.d.sel = a.fix_at
+        let s = a.fixes[i].clone()
+        a.type_words(s)
+        return
+    }
+    if id >= C_SIZE0 && id < C_FIX0 {
+        a.style_op(.Size((id - C_SIZE0) * 2))
+        return
+    }
+    if id < C_SIZE0 {
+        for m in a.menu.items.clone() {
+            if m.0 != id { continue }
+            let f = a.d.font_id(m.2)
+            a.style_op(.Font(f))
+        }
+        return
+    }
+    match base {
+        C_INK0 => {
+            a.ink = INKS[i]
+            a.style_op(.Color(INKS[i]))
+        }
+        C_HI0 => {
+            if MARKERS[i] != NO_COLOR { a.marker = MARKERS[i] }
+            a.style_op(.Hi(MARKERS[i]))
+        }
+        C_SHADE0 => a.para_op(.Shade(SOFTS[i]))
+        C_FILL0 => a.grid_op(.Fill(SOFTS[i]))
+        C_PAPER0 => a.set_page(Page { paper: if SOFTS[i] == NO_COLOR { 0xFFFFFF } else { SOFTS[i] }, ..a.here() })
+        C_DESK0 => {
+            a.desk = SOFTS[i]
+            a.save_settings()
+            a.repaint()
+        }
+        C_THEME0 => {
+            a.look = i
+            a.icons = []
+            a.save_settings()
+            a.repaint()
+        }
+        C_SYM0 => a.type_words(SYMBOLS[i])
+        C_GRID0 => {
+            a.d.insert_table(k / 10 + 1, k % 10 + 1)
+            a.grid_hot = -1
+            a.edited()
+        }
+        C_RECENT0 => {
+            a.pending = a.recent[i].clone()
+            a.leave(C_PENDING)
+        }
+        C_TAB0 => {
+            a.tab = if a.tab == k { 0 } else { k }
+            a.panel_y = 0
+            a.typing_in = .None
+            if a.tab == 8 { a.type_into(F_FIND) }
+            a.settle()
+        }
+        C_FIELD0 => a.type_into(k)
+        C_PLACE0 => {
+            let p = a.places[i].1.clone()
+            a.go_folder(p)
+        }
+        C_KIND0 => {
+            a.save_kind = k
+            // The ending in the name box follows the button.
+            let n = F_NAME.to_u64()
+            let name = from16(a.fields[n].t)
+            let x = ending(name)
+            if x == "docx" || x == "rtf" || x == "txt" { a.fields[n] = Input.of(name[..name.len() - x.len() - 1].clone()) }
+            a.repaint()
+        }
+        C_PRINTER0 => {
+            a.printer = i
+            a.repaint()
+        }
+        _ => {
+            let g = a.here()
+            let n = k % 10
+            match k / 10 {
+                0 => a.para_op(.Mark(1, n))
+                1 => a.para_op(.Mark(2, n))
+                2 => {
+                    let s = PAPERS[n.to_u64()]
+                    a.set_page(if g.w > g.h { Page { w: s.2, h: s.1, ..g } } else { Page { w: s.1, h: s.2, ..g } })
+                }
+                3 => a.set_page(g.even([720u32, 1440, 2160][n.to_u64()]))
+                4 => a.set_page(Page { cols: n, ..g })
+                5 => {
+                    a.d.change_case([Case.Sentence, Case.Lower, Case.Upper, Case.Title, Case.Toggle][n.to_u64()])
+                    a.edited()
+                }
+                6 => a.para_op(.Space(SPACES[n.to_u64()]))
+                7 => a.para_op(.Before(n * 120))
+                _ => a.para_op(.After(n * 120))
+            }
+        }
+    }
+}
+
+pub fn App.run(mut a: App, id: u32) needs { All } {
+    let g = a.here()
+    let (pw, ph) = (g.w, g.h)
+    a.note = ""
+    if id >= C_FONT0 {
+        a.menu_open = false
+        a.run_choice(id)
+        return
+    }
+    a.menu_open = false
+    if id >= C_PIC_SIZE && id < C_PIC_SIZE + 4 {
+        if a.d.picked_pic() is .Some(at) {
+            a.d.size_pic(at, g.room().to_u32() * (id - C_PIC_SIZE + 1) / 4)
+            a.edited()
+        }
+        return
+    }
+    if id >= C_ALIGN && id < C_ALIGN + 4 {
+        a.para_op(.Align(id - C_ALIGN))
+        return
+    }
+    if id >= C_HEAD && id < C_HEAD + 8 {
+        a.para_op(.Head(id - C_HEAD))
+        return
+    }
+    match id {
+        C_NEW | C_OPEN | C_EXIT => a.leave(id)
+        C_CLOSE => a.leave(C_EXIT)
+        C_MIN => { let _ = Win.show(a.hwnd, 6) }
+        C_MAX => { let _ = Win.show(a.hwnd, if a.zoomed { 9 } else { 3 }) }
+        C_SAVE => a.save(false)
+        C_SAVE_AS | C_COPY_AS => a.save(true)
+        C_PDF => {
+            a.pdf_out = true
+            a.ask_name("Export as PDF")
+        }
+        C_PRINT => a.open_print()
+        C_PRINT_OK => a.print_now()
+        C_AUTOSAVE => {
+            a.autosave = !a.autosave
+            a.note = if a.autosave && a.path == "" { "Save the document once so it has a name" } else { "" }
+            a.save_settings()
+            a.repaint()
+        }
+        C_CANCEL => {
+            a.next = 0
+            a.close_dialog()
+        }
+        C_KEEP => {
+            let next = a.next
+            a.close_dialog()
+            a.save(false)
+            if a.d.dirty { a.next = next }
+        }
+        C_LEAVE => {
+            let next = a.next
+            a.close_dialog()
+            a.d.dirty = false
+            a.go(next)
+        }
+        C_FILE_OK => a.file_ok()
+        C_UP => {
+            let up = folder_of(a.folder)
+            a.go_folder(up)
+        }
+        C_SAVE_NOW => a.save_checked()
+        C_WRITE => a.write_file()
+        C_BACK => a.browse(if a.pdf_out { "Export as PDF" } else { "Save as" }, true, false)
+        C_UNDO => {
+            let _ = a.d.undo_step()
+            a.edited()
+        }
+        C_REDO => {
+            let _ = a.d.redo_step()
+            a.edited()
+        }
+        C_CUT => {
+            if a.copy_out() {
+                a.d.delete_sel()
+                a.edited()
+            }
+        }
+        C_COPY => { let _ = a.copy_out() }
+        C_PASTE => a.paste(false)
+        C_PASTE_TEXT => a.paste(true)
+        C_PAINTER => {
+            a.painter = if a.painter is .Some(_) { .None } else { .Some((a.d.current(), a.d.paras[a.d.sel.b.p].f)) }
+            a.note = if a.painter is .Some(_) { "Now select the text to give this look" } else { "" }
+            a.repaint()
+        }
+        C_ALL => {
+            let z = a.d.zone_span(a.d.sel.b.p)
+            let n = a.d.paras[z.1 - 1].text.len()
+            a.d.sel = Sel { a: Pos { p: z.0, i: 0 }, b: Pos { p: z.1 - 1, i: n } }
+            a.d.typing = .None
+            a.settle()
+        }
+        C_FIND => a.open_find()
+        C_NEXT => a.find_next(false)
+        C_PREV => a.find_next(true)
+        C_REPLACE => a.replace_one()
+        C_REPLACE_ALL => a.replace_every()
+        C_MATCH_CASE => {
+            a.match_case = !a.match_case
+            a.repaint()
+        }
+        C_GOTO => a.go_to_page()
+        C_BOLD => a.flag_key(BOLD)
+        C_ITALIC => a.flag_key(ITALIC)
+        C_UNDERLINE => a.flag_key(UNDERLINE)
+        C_DOUBLE => a.flag_key(DOUBLE)
+        C_STRIKE => a.flag_key(STRIKE)
+        C_SUPER => a.flag_key(SUPER)
+        C_SUB => a.flag_key(SUB)
+        C_GROW => a.style_op(.Grow)
+        C_SHRINK => a.style_op(.Shrink)
+        C_CLEAR => a.style_op(.Clear)
+        C_BULLETS => a.para_op(.List(1))
+        C_NUMBERS => a.para_op(.List(2))
+        C_INDENT => a.para_op(.Indent)
+        C_OUTDENT => a.para_op(.Outdent)
+        C_FIRST => a.para_op(.First)
+        C_BORDER => a.para_op(.Border(2))
+        C_BELOW => a.para_op(.Border(1))
+        C_SORT => {
+            if a.d.sort_paras() { a.edited() } else {
+                a.note = "Select the lines to sort first"
+                a.repaint()
+            }
+        }
+        C_MARKS => {
+            a.marks = !a.marks
+            a.repaint()
+        }
+        C_FONTS | C_SIZES | C_COLOURS | C_MARKERS | C_SHADES | C_CASES | C_LISTS | C_SPACES => a.show_menu(id)
+        C_PICTURE => a.browse("Insert a picture", false, true)
+        C_INSERT_FILE => {
+            a.insert_file = true
+            a.browse("Insert text from a file", false, false)
+        }
+        C_LINK => {
+            let old = a.link_here(a.d.sel.lo()) ?? "https://"
+            a.fields[F_URL.to_u64()] = Input.of(old)
+            a.menu_open = false
+            a.dialog = Dialog { ask: .Link, title: "Web address", buttons: [(C_LINK_OK, "Add link"), (C_UNLINK, "Remove"), (C_CANCEL, "Cancel")] }
+            a.type_into(F_URL)
+        }
+        C_LINK_OK => a.set_link()
+        C_UNLINK => {
+            a.close_dialog()
+            a.style_op(.Link(0))
+        }
+        C_OPEN_LINK => { if a.link_here(a.d.sel.b) is .Some(u) { a.open_link(u) } }
+        C_NOTE => {
+            a.d.insert_note()
+            a.edited()
+        }
+        C_BREAK => {
+            a.d.page_break()
+            a.edited()
+        }
+        C_RULE => a.para_op(.Border(1))
+        C_HEADER => a.edit_part(HEADER)
+        C_FOOTER => a.edit_part(FOOTER)
+        C_PAGE_NO | C_PAGE_COUNT => {
+            // From the text, page numbers go to the middle of the footer.
+            let from_body = a.d.paras[a.d.sel.b.p].f.zone == BODY
+            if from_body {
+                a.edit_part(FOOTER)
+                a.d.reformat(.Align(CENTER))
+            }
+            a.d.insert_field(if id == C_PAGE_NO { 1 } else { 2 })
+            a.edited()
+        }
+        C_PARTS_OFF => {
+            if a.d.paras[a.d.sel.b.p].f.zone != BODY { a.leave_part() }
+            a.d.drop_parts()
+            a.edited()
+        }
+        C_DATE | C_TIME => {
+            let t: Vec<u16> = Vec.filled(8, 0)
+            Win.local_time(mut t.view_of_mut())
+            let (year, day, hour, min) = (t[0], t[3], t[4], t[5])
+            let month = MONTHS[std.num.clamp(t[1], 1, 12).to_u64() - 1]
+            let gap = if min < 10 { "0" } else { "" }
+            a.type_words(if id == C_DATE { "$day $month $year" } else { "$hour:$gap$min" })
+        }
+        C_CONTENTS => a.make_contents()
+        C_ROW => a.grid_op(.RowBelow)
+        C_ROW_ABOVE => a.grid_op(.RowAbove)
+        C_COL => a.grid_op(.ColRight)
+        C_COL_LEFT => a.grid_op(.ColLeft)
+        C_DEL_ROW => a.grid_op(.DelRow)
+        C_DEL_COL => a.grid_op(.DelCol)
+        C_DEL_TABLE => a.grid_op(.DelTable)
+        C_MERGE => a.grid_op(.Merge)
+        C_SPLIT => a.grid_op(.Split)
+        C_EVEN => {
+            a.d.even_table()
+            a.edited()
+        }
+        C_RULER => {
+            a.ruler_on = !a.ruler_on
+            a.save_settings()
+            a.follow()
+        }
+        C_UNITS => {
+            a.inches = !a.inches
+            a.save_settings()
+            a.repaint()
+        }
+        C_TURN => {
+            let s = a.l.span(a.d)
+            a.d.turn_pages(s.0, s.1, pw <= ph)
+            a.edited()
+        }
+        C_PORTRAIT | C_LANDSCAPE | C_PAGE_BORDER | C_FIRST_PLAIN => {
+            if id == C_FIRST_PLAIN { g.plain = !g.plain } else if id == C_PAGE_BORDER { g.border = !g.border } else if (pw > ph) != (id == C_LANDSCAPE) {
+                g.w = ph
+                g.h = pw
+            }
+            a.set_page(g)
+        }
+        C_ZOOM_IN => {
+            let z = a.zoom / 10 * 10 + 10
+            a.set_zoom(z)
+        }
+        C_ZOOM_OUT => {
+            let z = (a.zoom + 9) / 10 * 10 - 10
+            a.set_zoom(z)
+        }
+        C_ZOOM_100 => a.set_zoom(100)
+        C_ZOOM_FIT | C_ZOOM_PAGE => {
+            let z = (a.view_w() - 2 * a.px(20)).to_f64() * 144000.0 / (pw.to_f64() * a.dpi.to_f64())
+            if id == C_ZOOM_PAGE { z = std.f64.min(z, (a.view_h() - 2 * a.px(20)).to_f64() * 144000.0 / (ph.to_f64() * a.dpi.to_f64())) }
+            a.set_zoom(z.to_i32())
+        }
+        C_FOCUS => {
+            a.focus_mode = !a.focus_mode
+            a.follow()
+        }
+        C_SPELL => {
+            a.spell_on = !a.spell_on
+            a.save_settings()
+            let _ = Win.set_timer(a.hwnd, 2, 50, 0)
+            a.settle()
+        }
+        C_FIXES => {
+            a.fix_on = !a.fix_on
+            a.save_settings()
+            a.repaint()
+        }
+        C_NEXT_BAD => a.next_bad()
+        C_COUNT => {
+            let c = a.d.counts()
+            let (all, ink, paras, words, pages) = (c.0, c.1, c.2, a.d.word_count(), a.l.pages)
+            let mins = words / 230 + 1
+            a.warn("Word count", "Pages: $pages\nWords: $words\nLetters with spaces: $all\nLetters without spaces: $ink\nParagraphs: $paras\nTime to read: about $mins min")
+        }
+        C_LEARN => {
+            let w = a.d.paras[a.fix_at.a.p].part(a.fix_at.a.i, a.fix_at.b.i).text.clone()
+            a.speller.learn(w)
+            a.learned.push(from16(w))
+            a.save_settings()
+            for i in 0..a.l.pl.len() { a.l.pl[i].spelled = false }
+            let _ = Win.set_timer(a.hwnd, 2, 50, 0)
+        }
+        _ => {}
+    }
+}
+
+// ---- Idle work -------------------------------------------------------------------------------
+
+/// Counts words, unpacks the dictionary and checks spelling once typing pauses. Returns whether
+/// more remains.
+pub fn App.idle(mut a: App) -> bool needs { Win } {
+    if a.recount { a.words = a.d.word_count() }
+    a.recount = false
+    if !a.spell_on { return false }
+    let started = Win.ticks()
+    while !a.speller.ready {
+        if a.speller.prepare(400) { break }
+        if Win.ticks() - started > 20 { return true }
+    }
+    for p in 0..a.d.paras.len() {
+        if a.l.pl[p].spelled { continue }
+        if Win.ticks() - started > 12 { return true }
+        a.l.pl[p].bad = a.speller.check(a.d.paras[p].text)
+        a.l.pl[p].spelled = true
+    }
+    false
+}
+
+/// Removes the header and footer.
+priv fn Doc.drop_parts(mut d: Doc) {
+    let a = d.body()
+    let n: u64 = 0
+    while a + n < d.paras.len() && d.paras[a + n].f.zone != NOTE { n += 1 }
+    if n == 0 { return }
+    let sel = d.sel
+    d.open(a, n, .Other)
+    let _ = splice<Para>(mut d.paras, a, n, [])
+    d.close(a, n, 0, sel)
+}
+
+/// Tidies the word before the caret when a line ends without a space or full stop after it.
+pub fn Doc.correct_last(mut d: Doc) {
+    let at = d.sel.b
+    let c = d.paras[at.p].text[at.i - 1]
+    if char_class(c) != 1 { return }
+    // Typing a comma and taking it away again reuses the same rules.
+    d.type_text([','])
+    d.correct(',')
+    d.backspace(false)
+}

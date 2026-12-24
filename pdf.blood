@@ -1,0 +1,347 @@
+/// Writes PDF files: text as real, selectable letters, with only the used parts of each font inside.
+namespace writer
+
+priv struct PdfFont {
+    file: u64
+    /// Used glyphs with the character each stands for.
+    glyphs: Vec<(u32, u32)>
+    used: Vec<bool>
+}
+
+pub struct Pdf {
+    out: Vec<u8>
+    /// Where each object starts; 0 while it is unwritten.
+    at: Vec<u64>
+    pages: Vec<u64>
+    /// Drawing commands of the page being made.
+    page: str = ""
+    links: str = ""
+    fonts: Vec<PdfFont>
+    /// Pictures already stored: their file number and object.
+    pics: Vec<(u64, u64)>
+    w: f64
+    h: f64
+    font: u64 = 1000000
+    size: f64 = 0.0
+    ink: u32 = 0xFFFFFFFF
+}
+
+/// Twentieths of a point make the numbers in a PDF short and exact enough.
+priv fn num(v: f64) -> str {
+    let n = (if v < 0.0 { v * 100.0 - 0.5 } else { v * 100.0 + 0.5 }).to_i64()
+    let sign = if n < 0 { "-" } else { "" }
+    let a = if n < 0 { -n } else { n }
+    let whole = a / 100
+    let rest = a % 100
+    if rest == 0 { "$sign$whole" } else if rest < 10 { "$sign$whole.0$rest" } else { "$sign$whole.$rest" }
+}
+
+priv fn hex4(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out: Vec<u16> = []
+    for k in 0..4u32 { out.push(digits.byte(((v >> (12 - k * 4)) & 15).to_u64()).to_u16()) }
+    from16(out)
+}
+
+priv fn pdf_ink(c: u32) -> str {
+    let r = num(((c >> 16) & 255).to_f64() / 255.0)
+    let g = num(((c >> 8) & 255).to_f64() / 255.0)
+    let b = num((c & 255).to_f64() / 255.0)
+    "$r $g $b"
+}
+
+/// A new file with pages of `w` by `h` points.
+pub fn Pdf.new(w: f64, h: f64) -> Pdf {
+    let p = Pdf { out: [], at: [0, 0, 0], pages: [], fonts: [], pics: [], w, h }
+    p.out.push_str("%PDF-1.5\n%")
+    p.out.push_bytes([0xE2, 0xE3, 0xCF, 0xD3, 10])
+    p
+}
+
+priv fn Pdf.reserve_object(mut p: Pdf) -> u64 {
+    p.at.push(0)
+    p.at.len() - 1
+}
+
+priv fn Pdf.object(mut p: Pdf, id: u64, body: str) {
+    p.at[id] = p.out.len()
+    p.out.push_str("$id 0 obj\n$body\nendobj\n")
+}
+
+priv fn Pdf.stream(mut p: Pdf, id: u64, head: str, data: [u8]) {
+    p.at[id] = p.out.len()
+    let n = data.len()
+    p.out.push_str("$id 0 obj\n<<$head/Length $n>>\nstream\n")
+    p.out.push_bytes(data)
+    p.out.push_str("\nendstream\nendobj\n")
+}
+
+priv fn Pdf.packed(mut p: Pdf, id: u64, head: str, data: [u8]) {
+    let z = pack_zlib(data)
+    p.stream(id, "$head/Filter/FlateDecode", z)
+}
+
+/// A filled box; positions are points from the page's top left corner.
+pub fn Pdf.fill(mut p: Pdf, x: f64, y: f64, w: f64, h: f64, colour: u32) {
+    p.set_ink(colour)
+    let (a, b, c, d) = (num(x), num(p.h - y - h), num(w), num(h))
+    p.page.push("$a $b $c $d re f\n")
+}
+
+priv fn Pdf.set_ink(mut p: Pdf, colour: u32) {
+    if p.ink != colour {
+        let c = pdf_ink(colour)
+        p.page.push("$c rg\n")
+    }
+    p.ink = colour
+}
+
+/// One character with its pen at `x` on the line `y`. `fake` thickens or slants a plain font.
+pub fn Pdf.glyph(mut p: Pdf, files: [FontFile], file: u64, g: u32, c: u32, size: f64, fake: u32, x: f64, y: f64, colour: u32) {
+    let k: u64 = 0
+    while k < p.fonts.len() && p.fonts[k].file != file { k += 1 }
+    if k == p.fonts.len() { p.fonts.push(PdfFont { file, glyphs: [], used: Vec.filled(65536, false) }) }
+    if !p.fonts[k].used[g.to_u64()] {
+        p.fonts[k].used[g.to_u64()] = true
+        p.fonts[k].glyphs.push((g, c))
+    }
+    p.set_ink(colour)
+    p.page.push("BT ")
+    if p.font != k || p.size != size {
+        let s = num(size)
+        p.page.push("/F$k $s Tf ")
+        p.font = k
+        p.size = size
+    }
+    let (px, py, code) = (num(x), num(p.h - y), hex4(g))
+    if fake & BOLD != 0 {
+        let w = num(size * 0.03)
+        let ink = pdf_ink(colour)
+        p.page.push("2 Tr $w w $ink RG ")
+    }
+    let slant = if fake & ITALIC != 0 { "0.2" } else { "0" }
+    p.page.push("1 0 $slant 1 $px $py Tm <$code> Tj ")
+    if fake & BOLD != 0 { p.page.push("0 Tr ") }
+    p.page.push("ET\n")
+}
+
+/// A picture; JPEG files go in as they are.
+pub fn Pdf.picture(mut p: Pdf, blob: u64, kind: u32, data: [u8], pic: Picture, x: f64, y: f64, w: f64, h: f64) {
+    let id: u64 = 0
+    for q in p.pics { if q.0 == blob { id = q.1 } }
+    if id == 0 {
+        id = p.reserve_object()
+        p.pics.push((blob, id))
+        let (iw, ih) = (pic.w, pic.h)
+        let head = "/Type/XObject/Subtype/Image/Width $iw/Height $ih/BitsPerComponent 8/ColorSpace"
+        if kind == 2 && jpeg_is_plain(data) { p.stream(id, "$head/DeviceRGB/Filter/DCTDecode", data) } else {
+            let raw: Vec<u8> = Vec.with_capacity_u8(pic.px.len() * 3)
+            let soft: Vec<u8> = []
+            let clear = false
+            for q in pic.px {
+                raw.push(((q >> 16) & 255).to_u8())
+                raw.push(((q >> 8) & 255).to_u8())
+                raw.push((q & 255).to_u8())
+                soft.push((q >> 24).to_u8())
+                if q >> 24 != 255 { clear = true }
+            }
+            let mask = ""
+            if clear {
+                let m = p.reserve_object()
+                p.packed(m, "$head/DeviceGray", soft)
+                mask = "/SMask $m 0 R"
+            }
+            p.packed(id, "$head/DeviceRGB$mask", raw)
+        }
+    }
+    let (a, b, c, d) = (num(x), num(p.h - y - h), num(w), num(h))
+    p.page.push("q $c 0 0 $d $a $b cm /I$id Do Q\n")
+}
+
+/// Whether a JPEG has the usual three colours, which PDF readers show without extra settings.
+priv fn jpeg_is_plain(d: [u8]) -> bool {
+    let i: u64 = 2
+    while i + 9 < d.len() && d[i] == 255 {
+        let m = d[i + 1]
+        if m >= 0xC0 && m <= 0xC2 { return d[i + 9] == 3 }
+        i += 2 + d[i + 2].to_u64() * 256 + d[i + 3].to_u64()
+    }
+    false
+}
+
+/// Makes a box on the page open a web address.
+pub fn Pdf.link(mut p: Pdf, x: f64, y: f64, w: f64, h: f64, url: str) {
+    let (a, b, c, d) = (num(x), num(p.h - y - h), num(x + w), num(p.h - y))
+    let safe = ""
+    for u in to16(url) { if u > 32 && u < 127 && u != '(' && u != ')' && u != 92 { safe.push(from16([u])) } }
+    p.links.push("<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[$a $b $c $d]/A<</S/URI/URI($safe)>>>>")
+}
+
+pub fn Pdf.end_page(mut p: Pdf) {
+    let body = p.reserve_object()
+    let page = p.reserve_object()
+    let raw: Vec<u8> = []
+    raw.push_str(p.page)
+    p.packed(body, "", raw)
+    let (w, h) = (num(p.w), num(p.h))
+    let notes = if p.links == "" { "" } else {
+        let l = p.links.clone()
+        "/Annots[$l]"
+    }
+    p.object(page, "<</Type/Page/Parent 1 0 R/MediaBox[0 0 $w $h]/Resources 2 0 R/Contents $body 0 R$notes>>")
+    p.pages.push(page)
+    p.page = ""
+    p.links = ""
+    p.font = 1000000
+    p.ink = 0xFFFFFFFF
+}
+
+/// Finishes the file.
+pub fn Pdf.finish(mut p: Pdf, files: [FontFile]) -> Vec<u8> {
+    let fonts = ""
+    for k in 0..p.fonts.len() {
+        let id = p.put_font(files[p.fonts[k].file], k)
+        fonts.push("/F$k $id 0 R")
+    }
+    let pics = ""
+    for q in p.pics {
+        let id = q.1
+        pics.push("/I$id $id 0 R")
+    }
+    let kids = ""
+    for q in p.pages { kids.push("$q 0 R ") }
+    let count = p.pages.len()
+    p.object(1, "<</Type/Pages/Kids[$kids]/Count $count>>")
+    p.object(2, "<</Font<<$fonts>>/XObject<<$pics>>>>")
+    let root = p.reserve_object()
+    p.object(root, "<</Type/Catalog/Pages 1 0 R>>")
+    let start = p.out.len()
+    let n = p.at.len()
+    p.out.push_str("xref\n0 $n\n0000000000 65535 f \n")
+    for i in 1..n {
+        let v = p.at[i] + 10000000000
+        let s = "$v"
+        let tail = s[1..].clone()
+        p.out.push_str("$tail 00000 n \n")
+    }
+    p.out.push_str("trailer\n<</Size $n/Root $root 0 R>>\nstartxref\n$start\n%%EOF\n")
+    std.mem.replace(mut p.out, [])
+}
+
+priv fn Pdf.put_font(mut p: Pdf, f: FontFile, k: u64) -> u64 {
+    let file = p.reserve_object()
+    let about = p.reserve_object()
+    let inner = p.reserve_object()
+    let map = p.reserve_object()
+    let id = p.reserve_object()
+    let glyphs = p.fonts[k].glyphs.clone()
+    p.packed(file, "", f.subset(p.fonts[k].used))
+    let up = num(f.asc * 1000.0)
+    let down = num(-f.desc * 1000.0)
+    p.object(about, "<</Type/FontDescriptor/FontName/BWFONT+F$k/Flags 4/FontBBox[-500 $down 1500 $up]/ItalicAngle 0/Ascent $up/Descent $down/CapHeight $up/StemV 80/FontFile2 $file 0 R>>")
+    let widths = ""
+    let pairs = ""
+    let n: u64 = 0
+    for g in glyphs {
+        let no = g.0
+        let w = num(f.advance(g.0).to_f64() * 1000.0 / f.em)
+        widths.push("$no[$w]")
+        // Each block of the character map may hold 100 lines.
+        if n % 100 == 0 {
+            if n > 0 { pairs.push("endbfchar\n") }
+            let left = std.num.min(glyphs.len() - n, 100)
+            pairs.push("$left beginbfchar\n")
+        }
+        n += 1
+        let code = hex4(g.0)
+        let c = if g.1 >= 0x10000 {
+            let a = hex4(0xD800 + ((g.1 - 0x10000) >> 10))
+            let b = hex4(0xDC00 + ((g.1 - 0x10000) & 0x3FF))
+            "$a$b"
+        } else { hex4(g.1) }
+        pairs.push("<$code> <$c>\n")
+    }
+    if n > 0 { pairs.push("endbfchar\n") }
+    p.object(inner, "<</Type/Font/Subtype/CIDFontType2/BaseFont/BWFONT+F$k/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor $about 0 R/CIDToGIDMap/Identity/W[$widths]>>")
+    let text: Vec<u8> = []
+    text.push_str("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /F def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n$pairs")
+    text.push_str("endcmap CMapName currentdict /CMap defineresource pop end end")
+    p.packed(map, "", text)
+    p.object(id, "<</Type/Font/Subtype/Type0/BaseFont/BWFONT+F$k/Encoding/Identity-H/DescendantFonts[$inner 0 R]/ToUnicode $map 0 R>>")
+    id
+}
+
+/// A copy of the font that keeps every glyph's number but only the outlines marked in `used`.
+priv fn FontFile.subset(f: FontFile, used: [bool]) -> Vec<u8> {
+    let keep = used.to_vec()
+    keep[0] = true
+    let d = f.data.view_of()
+    // Glyphs made of others need those too.
+    let again = true
+    while again {
+        again = false
+        for g in 0..f.glyphs {
+            if !keep[g] { continue }
+            let (at, end) = f.outline(g.to_u32())
+            if at == 0 || get16(d, at) < 0x8000 { continue }
+            let q = at + 10
+            while q + 4 <= end {
+                let flags = get16(d, q)
+                let part = get16(d, q + 2).to_u64()
+                if !keep[part] {
+                    keep[part] = true
+                    again = true
+                }
+                q += (if flags & 1 != 0 { 8 } else { 6 }) + (if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 })
+                if flags & 0x20 == 0 { break }
+            }
+        }
+    }
+    let glyf: Vec<u8> = []
+    let loca: Vec<u8> = []
+    for g in 0..f.glyphs {
+        loca.push_u32_be(glyf.len().to_u32())
+        if !keep[g] { continue }
+        let (at, end) = f.outline(g.to_u32())
+        if at != 0 { glyf.push_bytes(d[at..end]) }
+        while glyf.len() % 4 != 0 { glyf.push(0) }
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let tables: Vec<(u64, Vec<u8>)> = []
+    for tag in [0x63767420u64, 0x6670676D, 0x676C7966, 0x68656164, 0x68686561, 0x686D7478, 0x6C6F6361, 0x6D617870, 0x70726570] {
+        let t = f.table(tag)
+        if tag == 0x676C7966 { tables.push((tag, glyf.clone())) } else if tag == 0x6C6F6361 { tables.push((tag, loca.clone())) } else if t.0 != 0 && t.0 + t.1 <= d.len() {
+            let b = d[t.0..t.0 + t.1].to_vec()
+            // The new index uses long offsets.
+            if tag == 0x68656164 && b.len() > 51 {
+                b[50] = 0
+                b[51] = 1
+            }
+            tables.push((tag, move b))
+        }
+    }
+    let out: Vec<u8> = []
+    out.push_u32_be(0x00010000)
+    let n = tables.len().to_u32()
+    // The header wants the largest power of two that fits, for readers that search the tables.
+    let (two, log) = (1u32, 0u32)
+    while two * 2 <= n {
+        two *= 2
+        log += 1
+    }
+    out.push_u32_be(n << 16 | two * 16)
+    out.push_u32_be(log << 16 | (n - two) * 16)
+    let at = 12 + tables.len() * 16
+    for t in tables {
+        out.push_u32_be(t.0.to_u32())
+        out.push_u32_be(0)
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(t.1.len().to_u32())
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in tables {
+        out.push_bytes(t.1)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    out
+}

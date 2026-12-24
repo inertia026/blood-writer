@@ -1,0 +1,563 @@
+/// Fonts: reads TrueType files, measures characters and turns their outlines into masks.
+namespace writer
+
+/// Where font files come from.
+pub service Measure {
+    /// Every font file: its path, family name and BOLD | ITALIC flags.
+    fn scan() -> Vec<FontName>;
+    /// A font file's bytes, empty if it cannot be read.
+    fn read(path: str) -> Vec<u8>;
+}
+
+pub struct FontName { path: str, name: str, flags: u32 }
+
+/// No files at all: every character is half its size wide, for repeatable tests.
+pub layer Measure.Fixed: Measure {
+    fn scan() -> Vec<FontName> { [] }
+    fn read(path: str) -> Vec<u8> { [] }
+}
+
+priv const FOLDER: str = "C:\\Windows\\Fonts\\"
+
+pub layer Measure.Disk: Measure needs { Win, std.sys.Fs } {
+    fn scan() -> Vec<FontName> {
+        let out: Vec<FontName> = []
+        for e in folder_names(FOLDER) {
+            let n = e.0.clone()
+            if !(n.ends_with(".ttf") || n.ends_with(".TTF") || n.ends_with(".ttc")) { continue }
+            let path = "$FOLDER$n"
+            // Names sit near the front or the end; the file is read whole only when it is small.
+            if names_of(path) is .Some(f) { out.push(move f) }
+        }
+        out
+    }
+    fn read(path: str) -> Vec<u8> { std.sys.Fs.read(path) ?? [] }
+}
+
+priv fn get16(d: [u8], i: u64) -> u32 { if i + 1 < d.len() { d[i].to_u32() * 256 + d[i + 1].to_u32() } else { 0 } }
+priv fn get16s(d: [u8], i: u64) -> i32 { get16(d, i).to_u16().to_i16().to_i32() }
+priv fn get32(d: [u8], i: u64) -> u64 { get16(d, i).to_u64() * 65536 + get16(d, i + 2).to_u64() }
+
+/// Reads only the parts of a font file that hold its name.
+priv fn file_part(path: str, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let _ = try { std.sys.Fs.read_at(fd, at, len, mut out)? } catch { _ => 0u64 }
+        std.sys.Fs.close(move fd)?
+    } catch { _ => {} }
+    out.view_of().to_vec()
+}
+
+priv fn names_of(path: str) -> Option<FontName> needs { std.sys.Fs } {
+    let h = file_part(path, 0, 1024)
+    if h.len() < 100 { return .None }
+    let base: u64 = 0
+    if get32(h, 0) == 0x74746366 { base = get32(h, 12) }
+    if base > 700 || get32(h, base) == 0x4F54544F { return .None }
+    let at: u64 = 0
+    let len: u64 = 0
+    let glyf = false
+    for t in 0..get16(h, base + 4).to_u64() {
+        let e = base + 12 + t * 16
+        if get32(h, e) == 0x6E616D65 {
+            at = get32(h, e + 8)
+            len = get32(h, e + 12)
+        }
+        if get32(h, e) == 0x676C7966 { glyf = true }
+    }
+    if at == 0 || !glyf { return .None }
+    let d = file_part(path, at, std.num.min(len, 60000))
+    let store = get16(d, 4).to_u64()
+    let name = ""
+    let style = ""
+    for r in 0..get16(d, 2).to_u64() {
+        let e = 6 + r * 12
+        let which = get16(d, e + 6)
+        if get16(d, e) != 3 || get16(d, e + 4) != 0x409 || (which != 1 && which != 2) { continue }
+        let s: Vec<u16> = []
+        for k in 0..get16(d, e + 8).to_u64() / 2 { s.push(get16(d, store + get16(d, e + 10).to_u64() + k * 2).to_u16()) }
+        if which == 1 { name = from16(s) } else { style = from16(s) }
+    }
+    if name == "" { return .None }
+    let flags: u32 = if style == "Bold" { BOLD } else if style == "Italic" || style == "Oblique" { ITALIC } else if style == "Bold Italic" || style == "Bold Oblique" { BOLD | ITALIC } else { 0 }
+    .Some(FontName { path: path.clone(), name, flags })
+}
+
+/// One opened font file.
+pub struct FontFile {
+    data: Vec<u8>
+    /// No outlines: the measuring stand-in used by tests.
+    fixed: bool = false
+    em: f64 = 1.0
+    asc: f64 = 0.8
+    desc: f64 = 0.2
+    /// Height of a small x, as a part of the size.
+    xh: f64 = 0.5
+    glyf: u64 = 0
+    loca: u64 = 0
+    long_loca: bool = false
+    hmtx: u64 = 0
+    wide_count: u64 = 0
+    glyphs: u64 = 0
+    cmap: u64 = 0
+    cmap_kind: u32 = 0
+}
+
+pub fn FontFile.table(f: FontFile, tag: u64) -> (u64, u64) {
+    let base = if get32(f.data, 0) == 0x74746366 { get32(f.data, 12) } else { 0 }
+    for t in 0..get16(f.data, base + 4).to_u64() {
+        let e = base + 12 + t * 16
+        if get32(f.data, e) == tag { return (get32(f.data, e + 8), get32(f.data, e + 12)) }
+    }
+    (0, 0)
+}
+
+/// Opens a TrueType file; `None` if it is missing parts this reader needs.
+pub fn FontFile.open(move data: Vec<u8>) -> Option<FontFile> {
+    if data.len() < 100 { return .None }
+    let f = FontFile { data: move data }
+    let head = f.table(0x68656164).0
+    let hhea = f.table(0x68686561).0
+    f.glyf = f.table(0x676C7966).0
+    f.loca = f.table(0x6C6F6361).0
+    f.hmtx = f.table(0x686D7478).0
+    let maxp = f.table(0x6D617870).0
+    let cmap = f.table(0x636D6170).0
+    if head == 0 || hhea == 0 || f.glyf == 0 || f.loca == 0 || f.hmtx == 0 || maxp == 0 || cmap == 0 { return .None }
+    f.em = std.num.max(get16(f.data, head + 18), 16).to_f64()
+    f.long_loca = get16(f.data, head + 50) != 0
+    f.wide_count = std.num.max(get16(f.data, hhea + 34), 1).to_u64()
+    f.glyphs = get16(f.data, maxp + 4).to_u64()
+    f.asc = get16s(f.data, hhea + 4).to_f64() / f.em
+    f.desc = -get16s(f.data, hhea + 6).to_f64() / f.em
+    let os2 = f.table(0x4F532F32)
+    if os2.0 != 0 {
+        // Line heights follow the Windows measures, as Word's do.
+        f.asc = get16(f.data, os2.0 + 74).to_f64() / f.em
+        f.desc = get16(f.data, os2.0 + 76).to_f64() / f.em
+        if get16(f.data, os2.0) >= 2 { f.xh = get16s(f.data, os2.0 + 86).to_f64() / f.em }
+    }
+    for t in 0..get16(f.data, cmap + 2).to_u64() {
+        let e = cmap + 4 + t * 8
+        let at = cmap + get32(f.data, e + 4)
+        let kind = get16(f.data, at)
+        let maker = get16(f.data, e)
+        if (kind == 12 && maker != 1) || (kind == 4 && f.cmap_kind != 12 && maker != 1) {
+            f.cmap = at
+            f.cmap_kind = kind
+        }
+    }
+    if f.cmap == 0 { .None } else { .Some(move f) }
+}
+
+/// The glyph number for a character, 0 when the font has none.
+pub fn FontFile.glyph_of(f: FontFile, c: u32) -> u32 {
+    let d = f.data.view_of()
+    let m = f.cmap
+    if f.cmap_kind == 12 {
+        let lo: u64 = 0
+        let hi = get32(d, m + 12)
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let e = m + 16 + mid * 12
+            if c.to_u64() > get32(d, e + 4) { lo = mid + 1 } else if c.to_u64() < get32(d, e) { hi = mid } else { return (get32(d, e + 8) + c.to_u64() - get32(d, e)).to_u32() }
+        }
+        return 0
+    }
+    if f.cmap_kind != 4 || c > 0xFFFF { return 0 }
+    let n = get16(d, m + 6).to_u64()
+    let lo: u64 = 0
+    let hi = n / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if get16(d, m + 14 + mid * 2) < c { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= n / 2 { return 0 }
+    let first = get16(d, m + 16 + n + lo * 2)
+    if c < first { return 0 }
+    let delta = get16(d, m + 16 + 2 * n + lo * 2)
+    let spot = m + 16 + 3 * n + lo * 2
+    let off = get16(d, spot).to_u64()
+    let g = if off == 0 { c } else { get16(d, spot + off + (c - first).to_u64() * 2) }
+    if g == 0 { 0 } else { (g + delta) & 0xFFFF }
+}
+
+/// How far a glyph moves the pen, in font units.
+pub fn FontFile.advance(f: FontFile, g: u32) -> i32 { get16(f.data, f.hmtx + std.num.min(g.to_u64(), f.wide_count - 1) * 4).to_i32() }
+
+/// Where a glyph's outline is, as start and end in the file.
+pub fn FontFile.outline(f: FontFile, g: u32) -> (u64, u64) {
+    let i = g.to_u64()
+    if i >= f.glyphs { return (0, 0) }
+    let (a, b) = if f.long_loca { (get32(f.data, f.loca + i * 4), get32(f.data, f.loca + i * 4 + 4)) } else { (get16(f.data, f.loca + i * 2).to_u64() * 2, get16(f.data, f.loca + i * 2 + 2).to_u64() * 2) }
+    if b <= a { (0, 0) } else { (f.glyf + a, f.glyf + b) }
+}
+
+/// A 2 by 2 matrix and an offset taking font units to pixels.
+@derive(Copy)
+pub struct Shift { a: f64, b: f64, c: f64, d: f64, x: f64, y: f64 }
+
+priv fn Shift.at(s: Shift, x: f64, y: f64) -> (f64, f64) { (s.a * x + s.c * y + s.x, s.b * x + s.d * y + s.y) }
+
+priv fn FontFile.trace(f: FontFile, g: u32, s: Shift, mut m: Area, depth: u32) {
+    let (at, end) = f.outline(g)
+    if at == 0 || depth > 5 { return }
+    let d = f.data.view_of()
+    let count = get16s(d, at)
+    let p = at + 10
+    if count < 0 {
+        // Built from other glyphs.
+        loop {
+            let flags = get16(d, p)
+            let part = get16(d, p + 2)
+            p += 4
+            let (dx, dy) = (0i32, 0i32)
+            if flags & 1 != 0 {
+                dx = get16s(d, p)
+                dy = get16s(d, p + 2)
+                p += 4
+            } else {
+                dx = d[p].to_i8().to_i32()
+                dy = d[p + 1].to_i8().to_i32()
+                p += 2
+            }
+            if flags & 2 == 0 {
+                dx = 0
+                dy = 0
+            }
+            let (a, b, c, e) = (1.0f64, 0.0f64, 0.0f64, 1.0f64)
+            if flags & 8 != 0 {
+                a = get16s(d, p).to_f64() / 16384.0
+                e = a
+                p += 2
+            } else if flags & 0x40 != 0 {
+                a = get16s(d, p).to_f64() / 16384.0
+                e = get16s(d, p + 2).to_f64() / 16384.0
+                p += 4
+            } else if flags & 0x80 != 0 {
+                a = get16s(d, p).to_f64() / 16384.0
+                b = get16s(d, p + 2).to_f64() / 16384.0
+                c = get16s(d, p + 4).to_f64() / 16384.0
+                e = get16s(d, p + 6).to_f64() / 16384.0
+                p += 8
+            }
+            let o = s.at(dx.to_f64(), dy.to_f64())
+            let t = Shift { a: s.a * a + s.c * b, b: s.b * a + s.d * b, c: s.a * c + s.c * e, d: s.b * c + s.d * e, x: o.0, y: o.1 }
+            f.trace(part, t, mut m, depth + 1)
+            if flags & 0x20 == 0 || p >= end { return }
+        }
+    }
+    let ends: Vec<u64> = []
+    for _ in 0..count {
+        ends.push(get16(d, p).to_u64())
+        p += 2
+    }
+    if ends.len() == 0 { return }
+    let n = ends[ends.len() - 1] + 1
+    p += 2 + get16(d, p).to_u64()
+    let flags: Vec<u8> = []
+    while flags.len() < n && p < end {
+        let v = d[p]
+        p += 1
+        flags.push(v)
+        if v & 8 != 0 && p < end {
+            for _ in 0..d[p].to_u64() { flags.push(v) }
+            p += 1
+        }
+    }
+    if flags.len() < n { return }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for axis in 0..2u32 {
+        let (short, same) = if axis == 0 { (2u8, 16u8) } else { (4u8, 32u8) }
+        let v: i32 = 0
+        for i in 0..n {
+            if p > end { return }
+            if flags[i] & short != 0 {
+                v += if flags[i] & same != 0 { d[p].to_i32() } else { -d[p].to_i32() }
+                p += 1
+            } else if flags[i] & same == 0 {
+                v += get16s(d, p)
+                p += 2
+            }
+            if axis == 0 { xs.push(v.to_f64()) } else { ys.push(v.to_f64()) }
+        }
+    }
+    let first: u64 = 0
+    for e in ends {
+        if e < first || e >= n { return }
+        let k = e + 1 - first
+        // Between two control points in a row there is an unwritten point on the curve.
+        let on0 = flags[first] & 1 != 0
+        let last_on = flags[e] & 1 != 0
+        let sx = if on0 { xs[first] } else if last_on { xs[e] } else { (xs[first] + xs[e]) / 2.0 }
+        let sy = if on0 { ys[first] } else if last_on { ys[e] } else { (ys[first] + ys[e]) / 2.0 }
+        let start = s.at(sx, sy)
+        let pen = start
+        let ctl: Option<(f64, f64)> = .None
+        for j in (if on0 { 1u64 } else { 0u64 })..k {
+            let q = s.at(xs[first + j], ys[first + j])
+            if flags[first + j] & 1 != 0 {
+                match ctl {
+                    .Some(c) => m.curve(pen.0, pen.1, c.0, c.1, q.0, q.1)
+                    .None => m.line(pen.0, pen.1, q.0, q.1)
+                }
+                pen = q
+                ctl = .None
+            } else {
+                if ctl is .Some(c) {
+                    let h = ((c.0 + q.0) / 2.0, (c.1 + q.1) / 2.0)
+                    m.curve(pen.0, pen.1, c.0, c.1, h.0, h.1)
+                    pen = h
+                }
+                ctl = .Some(q)
+            }
+        }
+        match ctl {
+            .Some(c) => m.curve(pen.0, pen.1, c.0, c.1, start.0, start.1)
+            .None => m.line(pen.0, pen.1, start.0, start.1)
+        }
+        first = e + 1
+    }
+}
+
+/// A ready-to-paint character: its mask, and where the mask goes from the pen.
+pub struct Glyph {
+    w: i32 = 0
+    h: i32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    mask: Vec<u8>
+}
+
+/// A font as text asks for it: a file, plus bold or slant drawn by the app if there is no such file.
+pub struct Face1 {
+    name: str
+    flags: u32
+    file: u64
+    fake: u32
+}
+
+pub struct Fonts {
+    files: Vec<FontFile>
+    paths: Vec<str>
+    faces: Vec<Face1>
+    names: Vec<FontName>
+    scanned: bool = false
+    glyphs: Vec<Glyph>
+    keys: Vec<u64>
+    slots: Vec<u32>
+}
+
+pub fn Fonts.new() -> Fonts { Fonts { files: [], paths: [], faces: [], names: [], glyphs: [], keys: [], slots: [] } }
+
+/// Everyday families, so starting up does not mean looking through every font file.
+priv const KNOWN: [(str, str); 9] = [("Calibri", "calibri calibrib calibrii calibriz"), ("Segoe UI", "segoeui segoeuib segoeuii segoeuiz"), ("Arial", "arial arialbd ariali arialbi"), ("Times New Roman", "times timesbd timesi timesbi"), ("Consolas", "consola consolab consolai consolaz"), ("Courier New", "cour courbd couri courbi"), ("Georgia", "georgia georgiab georgiai georgiaz"), ("Verdana", "verdana verdanab verdanai verdanaz"), ("Segoe UI Symbol", "seguisym seguisym seguisym seguisym")]
+
+pub fn Fonts.scan(mut f: Fonts) needs { Measure } {
+    if !f.scanned { f.names = Measure.scan() }
+    f.scanned = true
+}
+
+priv fn Fonts.load(mut f: Fonts, path: str) -> Option<u64> needs { Measure } {
+    for i in 0..f.paths.len() { if f.paths[i] == path { return .Some(i) } }
+    let .Some(file) = FontFile.open(Measure.read(path)) else { return .None }
+    f.files.push(move file)
+    f.paths.push(path.clone())
+    .Some(f.files.len() - 1)
+}
+
+/// The face for a family name, finding the closest file the computer has.
+pub fn Fonts.face(mut f: Fonts, name: str, flags: u32) -> u64 needs { Measure } {
+    for i in 0..f.faces.len() { if f.faces[i].flags == flags && f.faces[i].name == name { return i } }
+    let found: Option<u64> = .None
+    let fake: u32 = 0
+    for k in KNOWN {
+        if !same_name(k.0, name) { continue }
+        let i: u32 = 0
+        for part in pieces(k.1, ' ') {
+            if i == flags && found is .None { found = f.load("$FOLDER$part.ttf") }
+            i += 1
+        }
+    }
+    if found is .None && Measure.read("${FOLDER}arial.ttf").len() > 0 {
+        f.scan()
+        let best: u32 = 0
+        let path = ""
+        for n in f.names {
+            if !same_name(n.name, name) { continue }
+            // An exact match first, then the plain file with the rest drawn on.
+            let score: u32 = if n.flags == flags { 3 } else if n.flags == 0 { 2 } else { 1 }
+            if score > best {
+                best = score
+                path = n.path.clone()
+                fake = flags & ~n.flags
+            }
+        }
+        if best > 0 { found = f.load(path) }
+        for stand_in in ["Calibri", "Segoe UI", "Arial"] {
+            if found is .None && !same_name(name, stand_in) {
+                let i = f.face(stand_in, flags)
+                found = .Some(f.faces[i].file)
+                fake = f.faces[i].fake
+            }
+        }
+    }
+    let file = match found {
+        .Some(i) => i
+        .None => {
+            f.files.push(FontFile { data: [], fixed: true })
+            f.paths.push("")
+            f.files.len() - 1
+        }
+    }
+    f.faces.push(Face1 { name: name.clone(), flags, file, fake })
+    f.faces.len() - 1
+}
+
+/// The file and glyph for a character, looking in other fonts if the face lacks it.
+pub fn Fonts.pick(mut f: Fonts, face: u64, c: u32) -> (u64, u32) needs { Measure } {
+    let file = f.faces[face].file
+    if f.files[file].fixed { return (file, c) }
+    let g = f.files[file].glyph_of(c)
+    if g != 0 || c <= 32 || c == 160 { return (file, g) }
+    let others: [str; 9] = ["segoeui.ttf", "seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "msgothic.ttc", "malgun.ttf", "Nirmala.ttc", "Nirmala.ttf", "ebrima.ttf"]
+    for k in 0..9u64 {
+        // The large Asian and Indic files are opened only for characters that could be in them.
+        if k >= 3 && c < 0x900 { break }
+        let o = others[k]
+        if f.load("$FOLDER$o") is .Some(i) {
+            let h = f.files[i].glyph_of(c)
+            if h != 0 { return (i, h) }
+        }
+    }
+    (file, 0)
+}
+
+/// Width of a character as a part of the font size.
+pub fn Fonts.advance(mut f: Fonts, face: u64, c: u32) -> f64 needs { Measure } {
+    let (i, g) = f.pick(face, c)
+    if f.files[i].fixed { return 0.5 }
+    f.files[i].advance(g).to_f64() / f.files[i].em + (if f.faces[face].fake & BOLD != 0 { 0.02 } else { 0.0 })
+}
+
+pub fn Fonts.vertical(f: Fonts, face: u64) -> (f64, f64) { (f.files[f.faces[face].file].asc, f.files[f.faces[face].file].desc) }
+
+pub fn Fonts.forget(mut f: Fonts) {
+    f.glyphs = []
+    f.keys = []
+    f.slots = []
+}
+
+/// The mask for a character `px` pixels tall, `sub` quarters of a pixel to the right. `crisp` fits
+/// small letters to whole pixels, for screens.
+pub fn Fonts.glyph(mut f: Fonts, face: u64, c: u32, px: f64, sub: u32, crisp: bool) -> u64 needs { Measure } {
+    let key = (c.to_u64() << 40) | (face << 28) | ((px * 32.0).to_u64() << 4) | (sub.to_u64() << 2) | (if crisp { 2 } else { 0 }) | 1
+    if f.glyphs.len() > 6000 { f.forget() }
+    if f.keys.len() == 0 {
+        f.keys = Vec.filled(16384, 0)
+        f.slots = Vec.filled(16384, 0)
+    }
+    let h = ((key ^ (key >> 23) ^ (key >> 41)) & 0xFFFFFFFF) * 2654435761
+    let at = (h >> 16) & 16383
+    while f.keys[at] != 0 {
+        if f.keys[at] == key { return f.slots[at].to_u64() }
+        at = (at + 1) & 16383
+    }
+    let (i, g) = f.pick(face, c)
+    let made = f.files[i].draw(g, px, sub.to_f64() / 4.0, f.faces[face].fake, crisp)
+    f.glyphs.push(move made)
+    f.keys[at] = key
+    f.slots[at] = f.glyphs.len().to_u32() - 1
+    f.glyphs.len() - 1
+}
+
+priv fn FontFile.draw(f: FontFile, g: u32, px: f64, shift: f64, fake: u32, crisp: bool) -> Glyph {
+    let (at, _) = f.outline(g)
+    if f.fixed || at == 0 { return Glyph { mask: [] } }
+    let s = px / f.em
+    let sy = s
+    if crisp && px < 60.0 && f.xh > 0.2 {
+        // Small letters end exactly on a pixel row, which keeps text sharp.
+        let tall = f.xh * px
+        sy = s * std.f64.max((tall + 0.5).to_i32().to_f64(), 1.0) / tall
+    }
+    let slant = if fake & ITALIC != 0 { 0.2 * s } else { 0.0 }
+    let x0 = get16s(f.data, at + 2).to_f64()
+    let y0 = get16s(f.data, at + 4).to_f64()
+    let x1 = get16s(f.data, at + 6).to_f64()
+    let y1 = get16s(f.data, at + 8).to_f64()
+    let extra = if fake & BOLD != 0 { std.f64.max(px * 0.035, 0.6) } else { 0.0 }
+    let l = floor(x0 * s + std.f64.min(y0 * slant, 0.0) + shift) - 1
+    let r = floor(x1 * s + std.f64.max(y1 * slant, 0.0) + shift + extra) + 3
+    let t = floor(-y1 * sy) - 1
+    let b = floor(-y0 * sy) + 2
+    if r - l > 3000 || b - t > 3000 || r <= l || b <= t { return Glyph { mask: [] } }
+    let m = Area.new(r - l, b - t)
+    let to = Shift { a: s, b: 0.0, c: slant, d: -sy, x: shift - l.to_f64(), y: -t.to_f64() }
+    f.trace(g, to, mut m, 0)
+    let mask = m.mask(if px < 30.0 { 0.35 } else { 0.1 })
+    if extra > 0.0 {
+        // Bold drawn by the app: the shape once more, a little to the right.
+        let n = Area.new(r - l, b - t)
+        f.trace(g, Shift { x: to.x + extra, ..to }, mut n, 0)
+        let more = n.mask(0.2)
+        for i in 0..mask.len() { mask[i] = std.num.max(mask[i], more[i]) }
+    }
+    Glyph { w: r - l, h: b - t, x: l, y: t, mask: move mask }
+}
+
+pub fn floor(v: f64) -> i32 {
+    let i = v.to_i32()
+    if i.to_f64() > v { i - 1 } else { i }
+}
+
+/// Draws one character with the pen at `x` on the line `y`.
+pub fn Fonts.put(mut f: Fonts, mut c: Canvas, face: u64, ch: u32, px: f64, x: f64, y: i32, colour: u32, crisp: bool) needs { Measure } {
+    let at = floor(x)
+    let sub = ((x - at.to_f64()) * 4.0).to_u32() & 3
+    let g = f.glyph(face, ch, px, sub, crisp)
+    if f.glyphs[g].w > 0 { c.stamp(at + f.glyphs[g].x, y + f.glyphs[g].y, f.glyphs[g].w, f.glyphs[g].h, f.glyphs[g].mask, colour) }
+}
+
+/// Width in pixels of a line of text.
+pub fn Fonts.wide(mut f: Fonts, face: u64, px: f64, s: str) -> f64 needs { Measure } {
+    let w: f64 = 0.0
+    for c in scalars(s) { w += f.advance(face, c) * px }
+    w
+}
+
+/// Draws a line of text and returns where it ends. Text past `limit` pixels ends in "…".
+pub fn Fonts.text(mut f: Fonts, mut c: Canvas, face: u64, px: f64, x: i32, y: i32, limit: i32, s: str, colour: u32) -> i32 needs { Measure } {
+    let pen = x.to_f64()
+    let end = pen + limit.to_f64()
+    let cut = f.wide(face, px, s) > limit.to_f64() + 0.5
+    let dots = if cut { f.advance(face, 0x2026) * px } else { 0.0 }
+    for ch in scalars(s) {
+        let w = f.advance(face, ch) * px
+        if cut && pen + w + dots > end {
+            f.put(mut c, face, 0x2026, px, pen, y, colour, true)
+            return end.to_i32()
+        }
+        f.put(mut c, face, ch, px, pen, y, colour, true)
+        pen += w
+    }
+    pen.to_i32() + 1
+}
+
+/// The characters of a string.
+pub fn scalars(s: str) -> Vec<u32> {
+    let u = to16(s)
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < u.len() {
+        let c = u[i].to_u32()
+        i += 1
+        if c >= 0xD800 && c < 0xDC00 && i < u.len() {
+            out.push(0x10000 + ((c - 0xD800) << 10) + (u[i].to_u32() - 0xDC00))
+            i += 1
+        } else { out.push(c) }
+    }
+    out
+}

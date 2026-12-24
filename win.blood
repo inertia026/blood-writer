@@ -1,0 +1,164 @@
+/// The Windows functions the app cannot do without: a window, its messages, the clipboard, dropped
+/// files, printers and the web browser. Drawing, fonts, pictures, spelling and dialogs are Blood.
+/// Handles and addresses are `u64`.
+namespace writer
+
+@repr(C) @derive(Copy)
+pub struct WndClass { size: u32, style: u32, proc: u64, cls_extra: i32 = 0, wnd_extra: i32 = 0, inst: u64, icon: u64, cursor: u64, brush: u64, menu: u64 = 0, name: u64, icon_sm: u64 = 0 }
+@repr(C) @derive(Copy)
+pub struct Msg { hwnd: u64 = 0, msg: u32 = 0, w: u64 = 0, l: i64 = 0, time: u32 = 0, x: i32 = 0, y: i32 = 0, extra: u32 = 0 }
+@repr(C) @derive(Copy)
+pub struct Point { x: i32 = 0, y: i32 = 0 }
+@repr(C) @derive(Copy)
+pub struct PaintInfo { dc: u64 = 0, erase: i32 = 0, r: Rect = Rect {}, restore: i32 = 0, inc: i32 = 0, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0 }
+@repr(C) @derive(Copy)
+pub struct DocInfo { size: i32 = 40, gap: u32 = 0, name: u64 = 0, output: u64 = 0, datatype: u64 = 0, kind: u32 = 0, gap2: u32 = 0 }
+/// Describes the canvas to Windows: 32 bits a pixel, top row first.
+@repr(C) @derive(Copy)
+pub struct BitmapInfo { size: u32 = 40, w: i32, h: i32, planes: u16 = 1, bits: u16 = 32, kind: u32 = 0, bytes: u32 = 0, a: i32 = 0, b: i32 = 0, c: u32 = 0, d: u32 = 0 }
+
+pub extern service Win {
+    fn register(c: WndClass) -> u16 = "RegisterClassExW";
+    fn create(ex: u32, @ptr cls: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, param: u64) -> u64 = "CreateWindowExW";
+    fn def(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    fn get_message(mut m: Msg, hwnd: u64, lo: u32, hi: u32) -> i32 = "GetMessageW";
+    fn translate(m: Msg) -> i32 = "TranslateMessage";
+    fn dispatch(m: Msg) -> i64 = "DispatchMessageW";
+    fn quit(code: i32) = "PostQuitMessage";
+    fn post(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    fn begin_paint(hwnd: u64, mut p: PaintInfo) -> u64 = "BeginPaint";
+    fn end_paint(hwnd: u64, p: PaintInfo) -> i32 = "EndPaint";
+    fn set_long(hwnd: u64, i: i32, v: u64) -> u64 = "SetWindowLongPtrW";
+    fn get_long(hwnd: u64, i: i32) -> u64 = "GetWindowLongPtrW";
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn module_path(m: u64, @ptr mut s: [u16], n: u32) -> u32 = "GetModuleFileNameW";
+    fn load_cursor(inst: u64, id: u64) -> u64 = "LoadCursorW";
+    fn make_icon(inst: u64, w: i32, h: i32, planes: u32, bits: u32, @ptr mask: [u8], @ptr px: [u32]) -> u64 = "CreateIcon";
+    fn set_cursor(c: u64) -> u64 = "SetCursor";
+    fn invalidate(hwnd: u64, rect: u64, erase: i32) -> i32 = "InvalidateRect";
+    fn update(hwnd: u64) -> i32 = "UpdateWindow";
+    fn show(hwnd: u64, cmd: i32) -> i32 = "ShowWindow";
+    fn is_max(hwnd: u64) -> i32 = "IsZoomed";
+    fn place(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow";
+    fn client(hwnd: u64, mut r: Rect) -> i32 = "GetClientRect";
+    fn to_client(hwnd: u64, mut p: Point) -> i32 = "ScreenToClient";
+    fn cursor_pos(mut p: Point) -> i32 = "GetCursorPos";
+    fn system_rect(what: u32, n: u32, mut r: Rect, save: u32) -> i32 = "SystemParametersInfoW";
+    fn metric(i: i32) -> i32 = "GetSystemMetrics";
+    fn dpi(hwnd: u64) -> u32 = "GetDpiForWindow";
+    fn set_title(hwnd: u64, @ptr s: [u16]) -> i32 = "SetWindowTextW";
+    fn set_timer(hwnd: u64, id: u64, ms: u32, f: u64) -> u64 = "SetTimer";
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
+    fn key(vk: i32) -> i16 = "GetKeyState";
+    fn capture(hwnd: u64) -> u64 = "SetCapture";
+    fn release() -> i32 = "ReleaseCapture";
+    fn focus(hwnd: u64) -> u64 = "SetFocus";
+    fn double_time() -> u32 = "GetDoubleClickTime";
+    fn show_pixels(dc: u64, x: i32, y: i32, w: u32, h: u32, sx: i32, sy: i32, first: u32, lines: u32, @ptr px: [u32], b: BitmapInfo, usage: u32) -> i32 = "SetDIBitsToDevice";
+    fn ticks() -> u64 = "GetTickCount64";
+    fn local_time(@ptr mut t: [u16]) = "GetLocalTime";
+
+    fn open_clip(hwnd: u64) -> i32 = "OpenClipboard";
+    fn close_clip() -> i32 = "CloseClipboard";
+    fn empty_clip() -> i32 = "EmptyClipboard";
+    fn set_clip(fmt: u32, h: u64) -> u64 = "SetClipboardData";
+    fn get_clip(fmt: u32) -> u64 = "GetClipboardData";
+    fn clip_format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW";
+    fn has_clip(fmt: u32) -> i32 = "IsClipboardFormatAvailable";
+    fn accept_drops(hwnd: u64, on: i32) = "DragAcceptFiles";
+    fn dropped(h: u64, i: u32, @ptr mut s: [u16], n: u32) -> u32 = "DragQueryFileW";
+    fn end_drop(h: u64) = "DragFinish";
+    fn browse(hwnd: u64, @ptr verb: [u16], @ptr url: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW";
+
+    fn printers(flags: u32, name: u64, level: u32, @ptr mut buf: [u8], size: u32, mut need: u32, mut count: u32) -> i32 = "EnumPrintersW";
+    fn main_printer(@ptr mut name: [u16], mut n: u32) -> i32 = "GetDefaultPrinterW";
+    fn printer_setup(hwnd: u64, h: u64, @ptr name: [u16], @ptr mut out: [u8], input: u64, mode: u32) -> i32 = "DocumentPropertiesW";
+    fn printer_dc(@ptr driver: [u16], @ptr name: [u16], port: u64, @ptr mode: [u8]) -> u64 = "CreateDCW";
+    fn reset_dc(dc: u64, @ptr mode: [u8]) -> u64 = "ResetDCW";
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
+    fn caps(dc: u64, i: i32) -> i32 = "GetDeviceCaps";
+    fn start_doc(dc: u64, i: DocInfo) -> i32 = "StartDocW";
+    fn end_doc(dc: u64) -> i32 = "EndDoc";
+    fn abort_doc(dc: u64) -> i32 = "AbortDoc";
+    fn start_page(dc: u64) -> i32 = "StartPage";
+    fn end_page(dc: u64) -> i32 = "EndPage";
+    fn print_pixels(dc: u64, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, @ptr px: [u32], b: BitmapInfo, usage: u32, op: u32) -> i32 = "StretchDIBits";
+
+    fn find_first(@ptr path: [u16], @ptr mut data: [u16]) -> u64 = "FindFirstFileW";
+    fn find_next(h: u64, @ptr mut data: [u16]) -> i32 = "FindNextFileW";
+    fn find_close(h: u64) -> i32 = "FindClose";
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
+
+    fn heap() -> u64 = "GetProcessHeap";
+    fn heap_alloc(h: u64, flags: u32, n: u64) -> u64 = "HeapAlloc";
+    fn heap_free(h: u64, flags: u32, p: u64) -> i32 = "HeapFree";
+    fn put16(dst: u64, @ptr src: [u16], n: u64) = "RtlMoveMemory";
+    fn put8(dst: u64, @ptr src: [u8], n: u64) = "RtlMoveMemory";
+    fn put_rect(dst: i64, src: Rect, n: u64) = "RtlMoveMemory";
+    fn take8(@ptr mut dst: [u8], src: u64, n: u64) = "RtlMoveMemory";
+    fn take16(@ptr mut dst: [u16], src: u64, n: u64) = "RtlMoveMemory";
+    fn take_rect(mut dst: Rect, src: i64, n: u64) = "RtlMoveMemory";
+    fn global_alloc(flags: u32, n: u64) -> u64 = "GlobalAlloc";
+    fn global_lock(h: u64) -> u64 = "GlobalLock";
+    fn global_unlock(h: u64) -> i32 = "GlobalUnlock";
+    fn global_size(h: u64) -> u64 = "GlobalSize";
+
+    @c_symbol("bw_wndproc") fn wndproc_addr() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+}
+
+/// The names in a folder with their attributes: 2 hidden, 16 a folder. A folder that cannot be read
+/// has none.
+pub fn folder_names(dir: str) -> Vec<(str, u32)> needs { Win } {
+    let out: Vec<(str, u32)> = []
+    // The attributes are the first two units and the name starts at unit 22.
+    let data: Vec<u16> = Vec.filled(300, 0)
+    let h = Win.find_first(wide(if dir.ends_with("\\") { "$dir*" } else { "$dir\\*" }), mut data.view_of_mut())
+    if h == 0xFFFFFFFFFFFFFFFF { return out }
+    loop {
+        out.push((from16(data.view_of()[22..282]), data[0].to_u32()))
+        if Win.find_next(h, mut data.view_of_mut()) == 0 { break }
+    }
+    let _ = Win.find_close(h)
+    out
+}
+
+/// Copies text to memory Windows can keep an address of; release it with `free_mem`.
+pub fn keep16(s: [u16]) -> u64 needs { Win } {
+    let p = Win.heap_alloc(Win.heap(), 8, s.len() * 2 + 2)
+    Win.put16(p, s, s.len() * 2)
+    p
+}
+
+pub fn free_mem(p: u64) needs { Win } { let _ = Win.heap_free(Win.heap(), 0, p) }
+
+/// Reads up to `max` units, stopping at a zero, one at a time so it never reads past the text.
+pub fn read16(p: u64, max: u64) -> Vec<u16> needs { Win } {
+    let out: Vec<u16> = []
+    let one: [u16; 1] = [0]
+    for i in 0..max {
+        Win.take16(mut one, p + i * 2, 2)
+        if one[0] == 0 { break }
+        out.push(one[0])
+    }
+    out
+}
+
+pub fn global_from(bytes: [u8], zeros: u64) -> u64 needs { Win } {
+    let h = Win.global_alloc(0x42, bytes.len() + zeros)
+    if h != 0 {
+        let p = Win.global_lock(h)
+        Win.put8(p, bytes, bytes.len())
+        let _ = Win.global_unlock(h)
+    }
+    h
+}
+
+pub fn global_bytes(h: u64) -> Vec<u8> needs { Win } {
+    let n = Win.global_size(h)
+    let out = Vec.zeroed_u8(n)
+    let p = Win.global_lock(h)
+    if p != 0 && n > 0 { Win.take8(mut out.view_of_mut(), p, n) }
+    let _ = Win.global_unlock(h)
+    out
+}

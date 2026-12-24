@@ -1,0 +1,1476 @@
+/// Reading and writing the common part of Word's DOCX format.
+namespace writer
+
+// ---- Writing ---------------------------------------------------------------------------------
+
+priv const HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+priv const NS: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+priv const REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+priv fn hex6(mut o: str, c: u32) { for k in 0..6u32 { o.push("0123456789ABCDEF"[(c >> (20 - 4 * k) & 15).to_u64()..(c >> (20 - 4 * k) & 15).to_u64() + 1]) } }
+
+@inline(never)
+priv fn val(mut o: str, tag: str, v: u64) {
+    o.push("<w:$tag w:val=\"")
+    o.push("$v")
+    o.push("\"/>")
+}
+
+priv const UNSET: u32 = 99
+/// List formats are kept as one number: 0 to 4 for a number style, or this plus a bullet style.
+priv const DOT: u32 = 10
+
+/// Paragraph styles with a meaning here: file id, name, heading kind and contents level.
+pub const LOOKS: [(str, str, u32, u32); 11] = [("Heading1", "heading 1", 1, 0), ("Heading2", "heading 2", 2, 0), ("Heading3", "heading 3", 3, 0), ("Title", "Title", 4, 0), ("Subtitle", "Subtitle", 5, 0), ("Quote", "Quote", 6, 0), ("Code", "Code", 7, 0), ("TOC1", "toc 1", 0, 1), ("TOC2", "toc 2", 0, 2), ("TOC3", "toc 3", 0, 3), ("TOCHeading", "TOC Heading", 0, 9)]
+
+/// The entry of LOOKS for a paragraph, counted from 1, or 0.
+pub fn PFmt.look_no(f: PFmt) -> u64 {
+    for i in 0..LOOKS.len() { if (f.head != 0 || f.toc != 0) && LOOKS[i].2 == f.head && LOOKS[i].3 == f.toc { return i + 1 } }
+    if f.head != 0 && f.toc != 0 { PFmt { head: 0, ..f }.look_no() } else { 0 }
+}
+
+@inline(never)
+priv fn put_look(mut o: str, face: str, s: Style) {
+    o.push("<w:rPr><w:rFonts")
+    for a in ["ascii", "hAnsi", "cs", "eastAsia"] {
+        o.push(" w:$a=\"")
+        put_xml(mut o, face)
+        o.push("\"")
+    }
+    o.push("/>")
+    if s.flags & BOLD != 0 { o.push("<w:b/>") }
+    if s.flags & ITALIC != 0 { o.push("<w:i/>") }
+    if s.flags & STRIKE != 0 { o.push("<w:strike/>") }
+    if s.color != 0 {
+        o.push("<w:color w:val=\"")
+        hex6(mut o, s.color)
+        o.push("\"/>")
+    }
+    val(mut o, "sz", s.size.to_u64())
+    val(mut o, "szCs", s.size.to_u64())
+    if s.flags & DOUBLE != 0 { o.push("<w:u w:val=\"double\"/>") } else if s.flags & UNDERLINE != 0 { o.push("<w:u w:val=\"single\"/>") }
+    if s.hi != NO_COLOR { put_shade(mut o, s.hi) }
+    if s.flags & SUPER != 0 { o.push("<w:vertAlign w:val=\"superscript\"/>") } else if s.flags & SUB != 0 { o.push("<w:vertAlign w:val=\"subscript\"/>") }
+    o.push("</w:rPr>")
+}
+
+@inline(never)
+priv fn put_rpr(mut o: str, d: Doc, s: Style) { put_look(mut o, d.fonts[s.font.to_u64()], s) }
+
+@inline(never)
+priv fn put_shade(mut o: str, c: u32) {
+    o.push("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"")
+    hex6(mut o, c)
+    o.push("\"/>")
+}
+
+@inline(never)
+priv fn put_sides(mut o: str, sides: [str], look: str) { for a in sides { o.push("<w:$a w:val=\"single\" $look/>") } }
+
+@inline(never)
+priv fn put_ppr(mut o: str, d: Doc, p: Para, num: u64) {
+    let f = p.f
+    o.push("<w:pPr>")
+    let look = f.look_no()
+    if look != 0 {
+        let id = LOOKS[look - 1].0
+        o.push("<w:pStyle w:val=\"$id\"/>")
+    }
+    if f.brk != 0 { o.push("<w:pageBreakBefore/>") }
+    if num != 0 {
+        o.push("<w:numPr>")
+        val(mut o, "ilvl", std.num.min(f.indent, 8).to_u64())
+        val(mut o, "numId", num)
+        o.push("</w:numPr>")
+    }
+    if f.border != 0 {
+        o.push("<w:pBdr>")
+        let line = "w:sz=\"6\" w:space=\"1\" w:color=\"808080\""
+        if f.border == 1 { put_sides(mut o, ["bottom"], line) } else { put_sides(mut o, ["top", "left", "bottom", "right"], line) }
+        o.push("</w:pBdr>")
+    }
+    if f.shade != NO_COLOR { put_shade(mut o, f.shade) }
+    if f.tabs != 0 {
+        o.push("<w:tabs>")
+        for t in d.tabs[f.tabs.to_u64() - 1] {
+            let side = match t & 3 { 1 => "center", 2 => "right", _ => "left" }
+            let at = t >> 2
+            o.push("<w:tab w:val=\"$side\" w:pos=\"$at\"/>")
+        }
+        o.push("</w:tabs>")
+    }
+    let (before, after, line) = (f.before, f.after, (f.space.to_u64() * 240 + 50) / 100)
+    o.push("<w:spacing w:before=\"$before\" w:after=\"$after\" w:line=\"$line\" w:lineRule=\"auto\"/>")
+    let left = f.file_left()
+    if left != 0 || f.first != 0 || f.right != 0 || f.list != 0 {
+        let (first, out, right) = (f.first, -f.first, f.right)
+        o.push("<w:ind w:left=\"$left\"")
+        if right != 0 { o.push(" w:right=\"$right\"") }
+        o.push(if f.list != 0 { " w:hanging=\"360\"/>" } else if first > 0 { " w:firstLine=\"$first\"/>" } else if first < 0 { " w:hanging=\"$out\"/>" } else { "/>" })
+    }
+    o.push(match f.align { 1 => "<w:jc w:val=\"center\"/>", 2 => "<w:jc w:val=\"right\"/>", 3 => "<w:jc w:val=\"both\"/>", _ => "<w:jc w:val=\"left\"/>" })
+    if p.text.len() == 0 { put_rpr(mut o, d, d.style(p.end)) }
+    o.push("</w:pPr>")
+}
+
+/// The left indent as files store it, without the room the app gives a footnote's number.
+pub fn PFmt.file_left(f: PFmt) -> i32 { (f.indent + (if f.list != 0 { 1 } else { 0 })).to_i32() * 360 + f.shift }
+
+@inline(never)
+priv fn put_drawing(mut o: str, pic: Pic, n: u64) {
+    let cx = pic.w.to_u64() * 635
+    let cy = pic.h.to_u64() * 635
+    let rid = pic.blob
+    o.push("<w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"$cx\" cy=\"$cy\"/><wp:docPr id=\"$n\" name=\"Picture $n\"/>")
+    o.push("<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">")
+    o.push("<pic:nvPicPr><pic:cNvPr id=\"$n\" name=\"Picture $n\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"pic$rid\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>")
+    o.push("<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$cx\" cy=\"$cy\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>")
+}
+
+/// A table's squares, row by row: the first paragraph of the cell covering each, plus one.
+pub struct Squares {
+    rows: u32
+    cols: u32
+    /// One past the table's last paragraph.
+    end: u64
+    at: Vec<u64>
+}
+
+pub fn squares(ps: Vec<Para>, a: u64) -> Squares {
+    let q = Squares { rows: 1, cols: 1, end: a, at: [] }
+    while q.end < ps.len() && ps[q.end].f.table == ps[a].f.table {
+        let f = ps[q.end].f
+        q.rows = std.num.max(q.rows, f.row + f.rs)
+        q.cols = std.num.max(q.cols, std.num.max(f.cols, f.col + f.cs))
+        q.end += 1
+    }
+    q.at = Vec.filled(q.rows.to_u64() * q.cols.to_u64(), 0)
+    for p in a..q.end {
+        let f = ps[p].f
+        if p > a && ps[p - 1].f.same_cell(f) { continue }
+        for r in f.row..f.row + f.rs { for c in f.col..f.col + f.cs { q.at[(r * q.cols + c).to_u64()] = p + 1 } }
+    }
+    q
+}
+
+/// The part being written, and what the other parts of the file need to know about it.
+priv struct Out {
+    o: str
+    /// The format of each level of every list; list numbers count from 1.
+    lists: Vec<Vec<u32>>
+    /// The numbered list that is going on, or 0.
+    list: u64 = 0
+    pics: u64 = 0
+    /// Footnotes in the order of their marks.
+    notes: Vec<u32>
+}
+
+priv fn Out.list_no(mut w: Out, f: PFmt) -> u64 {
+    if f.list == 0 {
+        w.list = 0
+        return 0
+    }
+    let lv = std.num.min(f.indent, 8).to_u64()
+    if f.list == 1 {
+        let m = DOT + std.num.min(f.mark, 5)
+        for i in 0..w.lists.len() { if w.lists[i][0] == m { return i + 1 } }
+        w.lists.push(Vec.filled(9, m))
+        return w.lists.len()
+    }
+    let m = std.num.min(f.mark, 4)
+    if w.list == 0 || (w.lists[w.list - 1][lv] != UNSET && w.lists[w.list - 1][lv] != m) {
+        w.lists.push(Vec.filled(9, UNSET))
+        w.list = w.lists.len()
+    }
+    w.lists[w.list - 1][lv] = m
+    w.list
+}
+
+/// Writes one paragraph. `mark` puts a footnote's own number before the text.
+@inline(never)
+priv fn Out.para(mut w: Out, d: Doc, p: Para, mark: bool) {
+    let num = w.list_no(p.f)
+    w.o.push("<w:p>")
+    put_ppr(mut w.o, d, p, num)
+    if mark {
+        w.o.push("<w:r>")
+        put_rpr(mut w.o, d, Style { flags: SUPER, size: 20, ..d.styles[0] })
+        w.o.push("<w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
+    }
+    let i: u64 = 0
+    let len = p.text.len()
+    let link: u32 = 0
+    while i < len {
+        let id = p.st[i]
+        let s = d.style(id)
+        if s.link != link {
+            if link != 0 { w.o.push("</w:hyperlink>") }
+            link = s.link
+            if link != 0 { w.o.push("<w:hyperlink r:id=\"link$link\" w:history=\"1\">") }
+        }
+        if p.text[i] == OBJ && s.field != 0 {
+            i += 1
+            w.o.push(if s.field == 1 { "<w:fldSimple w:instr=\" PAGE \"><w:r>" } else { "<w:fldSimple w:instr=\" NUMPAGES \"><w:r>" })
+            put_rpr(mut w.o, d, s)
+            w.o.push("<w:t>1</w:t></w:r></w:fldSimple>")
+            continue
+        }
+        w.o.push("<w:r>")
+        put_rpr(mut w.o, d, s)
+        let text: Vec<u16> = []
+        while i < len && p.st[i] == id && !(p.text[i] == OBJ && s.field != 0) {
+            let c = p.text[i]
+            i += 1
+            if c != 9 && c != OBJ {
+                text.push(c)
+                continue
+            }
+            flush_text(mut w.o, mut text)
+            if c == 9 { w.o.push("<w:tab/>") } else if s.pic != 0 {
+                w.pics += 1
+                put_drawing(mut w.o, d.pics[s.pic.to_u64() - 1], w.pics)
+            } else if s.note != 0 && p.f.zone == BODY && !w.notes.contains(s.note) {
+                w.notes.push(s.note)
+                let n = w.notes.len()
+                w.o.push("<w:footnoteReference w:id=\"$n\"/>")
+            }
+        }
+        flush_text(mut w.o, mut text)
+        w.o.push("</w:r>")
+    }
+    if link != 0 { w.o.push("</w:hyperlink>") }
+    w.o.push("</w:p>")
+}
+
+/// Writes the table starting at paragraph `a` and returns the paragraph after it.
+@inline(never)
+priv fn Out.table(mut w: Out, d: Doc, a: u64) -> u64 {
+    let q = squares(d.paras, a)
+    let edges = d.edges(PFmt { cols: q.cols, ..d.paras[a].f }, d.sheet(d.paras[a].f.sect).room())
+    let left = edges[0]
+    let full = edges[q.cols.to_u64()] - left
+    w.o.push("<w:tbl><w:tblPr><w:tblW w:w=\"$full\" w:type=\"dxa\"/>")
+    if left != 0 { w.o.push("<w:tblInd w:w=\"$left\" w:type=\"dxa\"/>") }
+    w.o.push("<w:tblBorders>")
+    put_sides(mut w.o, ["top", "left", "bottom", "right", "insideH", "insideV"], "w:sz=\"4\" w:space=\"0\" w:color=\"808080\"")
+    w.o.push("</w:tblBorders><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>")
+    for k in 0..q.cols.to_u64() {
+        let cw = edges[k + 1] - edges[k]
+        w.o.push("<w:gridCol w:w=\"$cw\"/>")
+    }
+    w.o.push("</w:tblGrid>")
+    for r in 0..q.rows {
+        w.o.push("<w:tr>")
+        let tall: u32 = 0
+        for p in a..q.end { if d.paras[p].f.row == r && d.paras[p].f.rs == 1 { tall = std.num.max(tall, d.paras[p].f.tall) } }
+        if tall != 0 { w.o.push("<w:trPr><w:trHeight w:val=\"$tall\" w:hRule=\"atLeast\"/></w:trPr>") }
+        let c: u32 = 0
+        while c < q.cols {
+            let from = q.at[(r * q.cols + c).to_u64()]
+            let f = if from == 0 { PFmt {} } else { d.paras[from - 1].f }
+            let wide = edges[(c + f.cs).to_u64()] - edges[c.to_u64()]
+            w.o.push("<w:tc><w:tcPr><w:tcW w:w=\"$wide\" w:type=\"dxa\"/>")
+            if f.cs > 1 { val(mut w.o, "gridSpan", f.cs.to_u64()) }
+            let top = from != 0 && f.row == r
+            if f.rs > 1 { w.o.push(if top { "<w:vMerge w:val=\"restart\"/>" } else { "<w:vMerge/>" }) }
+            if f.fill != NO_COLOR { put_shade(mut w.o, f.fill) }
+            w.o.push("</w:tcPr>")
+            if top {
+                let p = from - 1
+                while p < q.end && d.paras[p].f.same_cell(f) {
+                    w.para(d, d.paras[p], false)
+                    p += 1
+                }
+            } else { w.o.push("<w:p/>") }
+            w.o.push("</w:tc>")
+            c += f.cs
+        }
+        w.o.push("</w:tr>")
+    }
+    w.o.push("</w:tbl>")
+    q.end
+}
+
+/// Writes a whole part of the page inside the tag `root`, or nothing if the document has none.
+@inline(never)
+priv fn Out.part(mut w: Out, d: Doc, zone: u32, root: str, no: u32) -> str {
+    w.o = ""
+    w.list = 0
+    w.o.push("$HEAD<w:$root $NS>")
+    let s = d.part_span(zone, no)
+    for p in s.0..s.1 { w.para(d, d.paras[p], false) }
+    // An empty one keeps the header or footer before it from going on.
+    if s.0 == s.1 { w.o.push("<w:p/>") }
+    w.o.push("</w:$root>")
+    w.o.clone()
+}
+
+priv fn Out.footnotes(mut w: Out, d: Doc) -> str {
+    w.o = ""
+    w.o.push("$HEAD<w:footnotes $NS>")
+    let ids = w.notes.clone()
+    for k in 0..ids.len() + 2 {
+        if k < 2 {
+            let (id, tag) = if k == 0 { ("-1", "separator") } else { ("0", "continuationSeparator") }
+            w.o.push("<w:footnote w:type=\"$tag\" w:id=\"$id\"><w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:r><w:$tag/></w:r></w:p></w:footnote>")
+            continue
+        }
+        let n = k - 1
+        w.o.push("<w:footnote w:id=\"$n\">")
+        w.list = 0
+        let first = true
+        for p in d.body()..d.paras.len() {
+            if d.paras[p].f.zone != NOTE || d.paras[p].f.note != ids[k - 2] { continue }
+            w.para(d, d.paras[p], first)
+            first = false
+        }
+        w.o.push(if first { "<w:p/></w:footnote>" } else { "</w:footnote>" })
+    }
+    w.o.push("</w:footnotes>")
+    w.o.clone()
+}
+
+/// The links and pictures a part refers to; pictures are also noted in `blobs`.
+@inline(never)
+priv fn part_rels(d: Doc, zone: u32, mut blobs: Vec<u32>) -> str {
+    let o = ""
+    let seen: Vec<bool> = Vec.filled(d.styles.len(), false)
+    let links: Vec<u32> = []
+    let mine: Vec<u32> = []
+    for p in d.paras {
+        if p.f.zone != zone { continue }
+        for id in p.st {
+            if seen[id.to_u64()] { continue }
+            seen[id.to_u64()] = true
+            let s = d.style(id)
+            if s.link != 0 && !links.contains(s.link) {
+                links.push(s.link)
+                let n = s.link
+                o.push("<Relationship Id=\"link$n\" Type=\"$REL/hyperlink\" Target=\"")
+                put_xml(mut o, swap_byte(d.links[n.to_u64() - 1], 32, "%20"))
+                o.push("\" TargetMode=\"External\"/>")
+            }
+            if s.pic != 0 {
+                let n = d.pics[s.pic.to_u64() - 1].blob
+                if mine.contains(n) { continue }
+                mine.push(n)
+                if !blobs.contains(n) { blobs.push(n) }
+                let e = ext(d.blobs[n.to_u64()].kind)
+                o.push("<Relationship Id=\"pic$n\" Type=\"$REL/image\" Target=\"media/image$n.$e\"/>")
+            }
+        }
+    }
+    o
+}
+
+priv fn flush_text(mut o: str, mut text: Vec<u16>) {
+    if text.len() == 0 { return }
+    o.push("<w:t xml:space=\"preserve\">")
+    put_xml(mut o, from16(text))
+    o.push("</w:t>")
+    text.clear()
+}
+
+priv fn styles_xml(d: Doc) -> str {
+    let o = ""
+    o.push(HEAD)
+    o.push("<w:styles $NS><w:docDefaults><w:rPrDefault>")
+    put_rpr(mut o, d, d.styles[0])
+    o.push("</w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>")
+    let edge = d.page.room()
+    for k in 0..LOOKS.len() {
+        let id = LOOKS[k].0.clone()
+        let name = LOOKS[k].1.clone()
+        let (head, toc) = (LOOKS[k].2, LOOKS[k].3)
+        o.push("<w:style w:type=\"paragraph\" w:styleId=\"$id\"><w:name w:val=\"$name\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/>")
+        if head >= 1 && head <= 3 {
+            let lv = head - 1
+            o.push("<w:pPr><w:keepNext/><w:outlineLvl w:val=\"$lv\"/></w:pPr>")
+        }
+        if toc >= 1 && toc <= 3 { o.push("<w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"$edge\"/></w:tabs></w:pPr>") }
+        put_look(mut o, if head == 7 { "Consolas" } else { d.fonts[d.styles[0].font.to_u64()] }, head_look(if toc == 9 { 1 } else { head }, d.styles[0]))
+        o.push("</w:style>")
+    }
+    o.push("</w:styles>")
+    o
+}
+
+priv fn numbering_xml(lists: Vec<Vec<u32>>) -> str {
+    let o = ""
+    o.push("$HEAD<w:numbering $NS>")
+    for a in 0..lists.len() {
+        o.push("<w:abstractNum w:abstractNumId=\"$a\"><w:multiLevelType w:val=\"hybridMultilevel\"/>")
+        for lv in 0..9u64 {
+            let left = (lv + 1) * 360
+            let n = lv + 1
+            let m = lists[a][lv]
+            let fmt = if m >= DOT && m != UNSET { "bullet" } else { match m { 1 => "lowerLetter", 2 => "upperLetter", 3 => "lowerRoman", 4 => "upperRoman", _ => "decimal" } }
+            let text = if fmt == "bullet" { BULLETS[(m - DOT).to_u64()].clone() } else if m == 1 { "%$n)" } else { "%$n." }
+            o.push("<w:lvl w:ilvl=\"$lv\"><w:start w:val=\"1\"/><w:numFmt w:val=\"$fmt\"/><w:lvlText w:val=\"$text\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"$left\" w:hanging=\"360\"/></w:pPr>")
+            o.push(if fmt == "bullet" { "<w:rPr><w:rFonts w:ascii=\"Segoe UI Symbol\" w:hAnsi=\"Segoe UI Symbol\"/></w:rPr></w:lvl>" } else { "</w:lvl>" })
+        }
+        o.push("</w:abstractNum>")
+    }
+    for a in 0..lists.len() {
+        let n = a + 1
+        o.push("<w:num w:numId=\"$n\"><w:abstractNumId w:val=\"$a\"/></w:num>")
+    }
+    o.push("</w:numbering>")
+    o
+}
+
+priv fn ext(kind: u32) -> str { if kind == 1 { "png" } else { "jpeg" } }
+
+/// The page settings `sect` with the header and footer; `first` for the ones the document starts with.
+priv fn sect_xml(d: Doc, sect: u32, first: bool) -> str {
+    let o = "<w:sectPr>"
+    for x in [(HEADER, "header"), (FOOTER, "footer")] {
+        let tag = x.1.clone()
+        let no = d.sheet(sect).part(x.0)
+        if d.part_nos(x.0).len() > 0 { o.push("<w:${tag}Reference w:type=\"default\" r:id=\"$tag$no\"/>") }
+    }
+    let turn = if d.sheet(sect).w > d.sheet(sect).h { " w:orient=\"landscape\"" } else { "" }
+    let g = d.sheet(sect)
+    let (pw, ph, mt, mr, mb, ml, eh, ef) = (g.w, g.h, g.top, g.right, g.bottom, g.left, g.head, g.foot)
+    o.push("<w:pgSz w:w=\"$pw\" w:h=\"$ph\"$turn/><w:pgMar w:top=\"$mt\" w:right=\"$mr\" w:bottom=\"$mb\" w:left=\"$ml\" w:header=\"$eh\" w:footer=\"$ef\" w:gutter=\"0\"/>")
+    if g.border {
+        o.push("<w:pgBorders w:offsetFrom=\"page\">")
+        put_sides(mut o, ["top", "left", "bottom", "right"], "w:sz=\"6\" w:space=\"24\" w:color=\"808080\"")
+        o.push("</w:pgBorders>")
+    }
+    let cols = g.cols
+    if cols > 1 { o.push("<w:cols w:num=\"$cols\" w:space=\"480\"/>") }
+    if g.plain && first { o.push("<w:titlePg/>") }
+    o.push("</w:sectPr>")
+    o
+}
+
+pub fn write_docx(d: Doc) -> Vec<u8> fails { BadPack } {
+    let w = Out { o: "", lists: [], notes: [] }
+    let o = ""
+    o.push("$HEAD<w:document $NS>")
+    if d.page.paper != 0xFFFFFF {
+        o.push("<w:background w:color=\"")
+        hex6(mut o, d.page.paper)
+        o.push("\"/>")
+    }
+    o.push("<w:body>")
+    let p: u64 = 0
+    let first = true
+    while p < d.body() {
+        let from = p
+        let at = w.o.len()
+        if d.paras[p].f.table != 0 { p = w.table(d, p) } else {
+            w.para(d, d.paras[p], false)
+            p += 1
+        }
+        let f = d.paras[from].f
+        if p == d.body() || d.paras[p].f.sect == f.sect { continue }
+        // The last paragraph before other page settings carries its own; a table or an empty line
+        // gets a tiny one after it.
+        let sect = sect_xml(d, f.sect, first)
+        first = false
+        if f.table != 0 || d.paras[from].text.len() == 0 {
+            w.o.push("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/>$sect</w:pPr></w:p>")
+        } else {
+            let last = w.o[at..].clone()
+            let cut = last.find("</w:pPr>") catch { _ => 0 }
+            w.o = "${w.o[..at + cut]}$sect${last[cut..]}"
+        }
+    }
+    o.push(w.o)
+    // The parts that are used: tag, file name, text and links.
+    let blobs: Vec<u32> = []
+    let main_rels = part_rels(d, BODY, mut blobs)
+    let parts: Vec<(str, str, str, str)> = []
+    for x in [(HEADER, "header", "hdr"), (FOOTER, "footer", "ftr")] {
+        for no in d.part_nos(x.0) {
+            let tag = x.1.clone()
+            parts.push((tag.clone(), "$tag$no", w.part(d, x.0, x.2, no), part_rels(d, x.0, mut blobs)))
+        }
+    }
+    if w.notes.len() > 0 { parts.push(("footnotes", "footnotes", w.footnotes(d), part_rels(d, NOTE, mut blobs))) }
+    if w.lists.len() > 0 { parts.push(("numbering", "numbering", numbering_xml(w.lists), "")) }
+    if w.notes.len() > 0 || d.page.paper != 0xFFFFFF {
+        let a = if d.page.paper != 0xFFFFFF { "<w:displayBackgroundShape/>" } else { "" }
+        let b = if w.notes.len() > 0 { "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr>" } else { "" }
+        parts.push(("settings", "settings", "$HEAD<w:settings $NS>$a$b</w:settings>", ""))
+    }
+    parts.push(("styles", "styles", styles_xml(d), ""))
+    let types = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>"
+    let kind = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    types.push("<Override PartName=\"/word/document.xml\" ContentType=\"$kind.document.main+xml\"/>")
+    let open = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    let rels = "$HEAD$open"
+    let z = Zipper.new()
+    for x in parts {
+        let tag = x.0.clone()
+        let name = x.1.clone()
+        rels.push("<Relationship Id=\"$name\" Type=\"$REL/$tag\" Target=\"$name.xml\"/>")
+        types.push("<Override PartName=\"/word/$name.xml\" ContentType=\"$kind.$tag+xml\"/>")
+    }
+    o.push(sect_xml(d, d.paras[d.body() - 1].f.sect, first))
+    o.push("</w:body></w:document>")
+    z.put("[Content_Types].xml", "$HEAD$types</Types>", true)
+    z.put("_rels/.rels", "$HEAD$open<Relationship Id=\"rId1\" Type=\"$REL/officeDocument\" Target=\"word/document.xml\"/></Relationships>", true)
+    z.put("word/document.xml", o, true)
+    z.put("word/_rels/document.xml.rels", "$rels$main_rels</Relationships>", true)
+    for x in parts {
+        let name = x.1.clone()
+        let links = x.3.clone()
+        z.put("word/$name.xml", x.2, true)
+        if links != "" { z.put("word/_rels/$name.xml.rels", "$HEAD$open$links</Relationships>", true) }
+    }
+    // Pictures deleted from the text are left out of the file.
+    for n in blobs {
+        let e = ext(d.blobs[n.to_u64()].kind)
+        z.put("word/media/image$n.$e", d.blobs[n.to_u64()].data, false)
+    }
+    z.finish()
+}
+
+// ---- Reading ---------------------------------------------------------------------------------
+
+/// One formatting element, kept as text so styles can be inherited by replaying them.
+priv struct Prop {
+    para: bool
+    tag: str
+    v: str
+}
+
+priv struct WStyle {
+    id: str
+    name: str
+    base: str
+    normal: bool
+    props: Vec<Prop>
+}
+
+priv struct Parts {
+    styles: Vec<WStyle>
+    defaults: Vec<Prop>
+    minor: str
+    major: str
+    /// Relationship numbers and their targets.
+    rels: Vec<(str, str)>
+    /// Numbering ids and the format of each level.
+    nums: Vec<(str, Vec<u32>)>
+    /// Ids of the footnotes the text marks, in order; an endnote's has an "e" in front.
+    notes: Vec<str>
+    /// Relationship numbers of the page parts: default header and footer, and ones not kept.
+    header: Vec<str>
+    footer: Vec<str>
+    even: Vec<str>
+    first: Vec<str>
+}
+
+/// Adds what a property element says to `out`, if the app has a use for it.
+priv fn props_of(x: Xml, t: Bit, para: bool, mut out: Vec<Prop>) {
+    let tag = x.name(t)
+    let names: Vec<(str, str)> = []
+    if para {
+        match tag {
+            "spacing" => {
+                names = [("before", "before"), ("after", "after")]
+                let rule = x.attr(t, "lineRule")
+                if rule == "" || rule == "auto" { names.push(("line", "line")) }
+            }
+            "ind" => { names = [("start", "indent"), ("left", "indent"), ("end", "far"), ("right", "far"), ("firstLine", "first"), ("hanging", "hanging")] }
+            "tab" => { names = [("pos", match x.attr(t, "val") { "clear" => "unstop", "bar" => "", "center" => "stop1", "right" | "end" => "stop2", _ => "stop0" })] }
+            "shd" => { names = [("fill", "shd")] }
+            "top" | "left" | "bottom" | "right" | "jc" | "numId" | "ilvl" | "outlineLvl" | "pageBreakBefore" | "pBdr" | "pStyle" => { out.push(Prop { para, v: x.attr(t, "val"), tag: move tag }) }
+            _ => {}
+        }
+    } else {
+        match tag {
+            "rFonts" => { names = [("ascii", "font"), ("asciiTheme", "theme")] }
+            "shd" => { names = [("fill", "shd")] }
+            "rStyle" | "b" | "i" | "u" | "strike" | "sz" | "color" | "highlight" | "vertAlign" => { out.push(Prop { para, v: x.attr(t, "val"), tag: move tag }) }
+            _ => {}
+        }
+    }
+    for n in names {
+        let v = x.attr(t, n.0)
+        if v != "" { out.push(Prop { para, tag: n.1.clone(), v: move v }) }
+    }
+}
+
+/// Keeps tab stops in order, one in each place; kind 3 only clears the place.
+@inline(never)
+pub fn put_stop(mut list: Vec<i32>, x: i32) {
+    let k: u64 = 0
+    while k < list.len() && list[k] >> 2 < x >> 2 { k += 1 }
+    if k < list.len() && list[k] >> 2 == x >> 2 { let _ = splice<i32>(mut list, k, 1, []) }
+    if x & 3 != 3 && list.len() < 40 { let _ = splice<i32>(mut list, k, 0, [x]) }
+}
+
+priv fn signed(s: str, other: i32) -> i32 {
+    if s.len() > 1 && s.byte(0) == '-' { return -(number(s[1..].clone(), 0).to_i32()) }
+    if s == "" || s.byte(0) < 48 || s.byte(0) > 57 { return other }
+    whole(s).to_i32()
+}
+
+priv fn number(s: str, other: u32) -> u32 {
+    if s == "" || s.byte(0) < 48 || s.byte(0) > 57 { return other }
+    whole(s)
+}
+
+priv fn rgb(s: str) -> Option<u32> {
+    if s.len() != 6 { return .None }
+    let v = std.num.parse_u64_radix(s, 16) ?? 0xFFFFFFFF
+    if v > 0xFFFFFF { .None } else { .Some(v.to_u32()) }
+}
+
+priv fn marker_colour(s: str) -> u32 {
+    match s {
+        "yellow" => 0xFFFF00
+        "green" => 0x00FF00
+        "cyan" => 0x00FFFF
+        "magenta" => 0xFF00FF
+        "blue" => 0x0000FF
+        "red" => 0xFF0000
+        "darkBlue" => 0x000080
+        "darkCyan" => 0x008080
+        "darkGreen" => 0x008000
+        "darkMagenta" => 0x800080
+        "darkRed" => 0x800000
+        "darkYellow" => 0x808000
+        "darkGray" => 0x808080
+        "lightGray" => 0xC0C0C0
+        "black" => 0
+        _ => NO_COLOR
+    }
+}
+
+/// What a paragraph or run looks like while its properties are read.
+priv struct Look {
+    s: Style
+    f: PFmt
+    /// The left indent given, or UNGIVEN.
+    left: i32
+    num: str
+    lvl: u32
+    /// Borders seen: 1 above, 2 below, 4 at a side.
+    sides: u32 = 0
+}
+
+priv const UNGIVEN: i32 = -100000
+
+priv fn Look.new() -> Look { Look { s: Style { size: 20, ..Style {} }, f: PFmt { after: 0, space: 100, ..PFmt {} }, left: UNGIVEN, num: "", lvl: 0 } }
+
+@inline(never)
+priv fn Look.apply(mut k: Look, mut d: Doc, parts: Parts, p: Prop, depth: u64) {
+    let on = p.v != "0" && p.v != "false" && p.v != "none"
+    if p.para {
+        match p.tag {
+            "jc" => { k.f.align = match p.v { "center" => CENTER, "right" | "end" => RIGHT, "both" | "distribute" => JUSTIFY, _ => LEFT } }
+            "before" => { k.f.before = std.num.min(number(p.v, k.f.before), 2000) }
+            "after" => { k.f.after = std.num.min(number(p.v, k.f.after), 2000) }
+            "line" => { k.f.space = std.num.clamp((std.num.min(number(p.v, 240), 9999) * 100 + 120) / 240, 100, 400) }
+            "indent" => { k.left = std.num.clamp(signed(p.v, k.left), -1440, 12000) }
+            "far" => { k.f.right = std.num.clamp(signed(p.v, 0), -1440, 12000) }
+            "top" | "bottom" | "left" | "right" => { if on && p.v != "nil" { k.sides = k.sides | (match p.tag { "top" => 1, "bottom" => 2, _ => 4 }) } }
+            "first" => { k.f.first = std.num.clamp(signed(p.v, 0), -8000, 8000) }
+            "hanging" => { k.f.first = -std.num.clamp(signed(p.v, 0), -8000, 8000) }
+            "stop0" | "stop1" | "stop2" | "unstop" => {
+                let list: Vec<i32> = if k.f.tabs != 0 { d.tabs[k.f.tabs.to_u64() - 1].clone() } else { [] }
+                put_stop(mut list, std.num.clamp(signed(p.v, 0), -1440, 24000) * 4 + (match p.tag { "stop0" => 0, "stop1" => 1, "stop2" => 2, _ => 3 }))
+                k.f.tabs = if list.len() == 0 { 0 } else { list_no(mut d.tabs, list) }
+            }
+            "numId" => { k.num = p.v.clone() }
+            "ilvl" => { k.lvl = std.num.min(number(p.v, 0), 8) }
+            "pageBreakBefore" => { k.f.brk = if on { 1 } else { 0 } }
+            "shd" => { k.f.shade = rgb(p.v) ?? NO_COLOR }
+            "pBdr" => { k.sides = 0 }
+            "outlineLvl" => { k.f.head = if number(p.v, 9) < 3 { number(p.v, 9) + 1 } else { 0 } }
+            "pStyle" => k.use_style(mut d, parts, p.v, depth)
+            _ => {}
+        }
+        return
+    }
+    match p.tag {
+        "b" => { k.s.flags = if on { k.s.flags | BOLD } else { k.s.flags & ~BOLD } }
+        "i" => { k.s.flags = if on { k.s.flags | ITALIC } else { k.s.flags & ~ITALIC } }
+        "u" => { k.s.flags = (k.s.flags & ~(UNDERLINE | DOUBLE)) | (if !on { 0 } else if p.v == "double" { DOUBLE } else { UNDERLINE }) }
+        "vertAlign" => { k.s.flags = (k.s.flags & ~(SUPER | SUB)) | (match p.v { "superscript" => SUPER, "subscript" => SUB, _ => 0 }) }
+        "strike" => { k.s.flags = if on { k.s.flags | STRIKE } else { k.s.flags & ~STRIKE } }
+        "sz" => { k.s.size = std.num.clamp(number(p.v, 22), 2, 400) }
+        "color" => { k.s.color = rgb(p.v) ?? 0 }
+        "highlight" => { k.s.hi = marker_colour(p.v) }
+        "shd" => { k.s.hi = rgb(p.v) ?? NO_COLOR }
+        "font" => { k.s.font = d.font_id(p.v) }
+        "theme" => { k.s.font = d.font_id(if p.v.starts_with("minor") { parts.minor } else { parts.major }) }
+        "rStyle" => k.use_style(mut d, parts, p.v, depth)
+        _ => {}
+    }
+}
+
+@inline(never)
+priv fn Look.use_style(mut k: Look, mut d: Doc, parts: Parts, id: str, depth: u64) {
+    if depth > 12 { return }
+    let at = parts.styles.len()
+    for i in 0..parts.styles.len() { if at == parts.styles.len() && parts.styles[i].id == id { at = i } }
+    let found = at < parts.styles.len()
+    if found && parts.styles[at].base != "" { k.use_style(mut d, parts, parts.styles[at].base, depth + 1) }
+    let n = known_look(if found && parts.styles[at].name != "" { parts.styles[at].name } else { id })
+    if n != 0 {
+        k.f.head = LOOKS[n - 1].2
+        k.f.toc = LOOKS[n - 1].3
+    }
+    if found { for q in 0..parts.styles[at].props.len() { k.apply(mut d, parts, parts.styles[at].props[q], depth + 1) } }
+}
+
+/// The entry of LOOKS with this name or id, counted from 1, or 0.
+pub fn known_look(name: str) -> u64 {
+    for i in 0..LOOKS.len() { if same_name(LOOKS[i].0, name) || same_name(LOOKS[i].1, name) { return i + 1 } }
+    0
+}
+
+/// The format a paragraph with this look gets.
+priv fn Look.format(k: Look, parts: Parts) -> PFmt {
+    let f = k.f
+    let left = if k.left == UNGIVEN { 0 } else { k.left }
+    f.indent = std.num.clamp((left + 180) / 360, 0, 12).to_u32()
+    f.shift = left - f.indent.to_i32() * 360
+    if k.num != "" && k.num != "0" {
+        let m: u32 = 0
+        for n in parts.nums { if n.0 == k.num { m = n.1[k.lvl.to_u64()] } }
+        if m != UNSET {
+            f.list = if m >= DOT { 1 } else { 2 }
+            f.mark = if m >= DOT { m - DOT } else { m }
+            // Lists have nine levels in Word; the indent tells deeper ones apart.
+            f.indent = if k.lvl == 8 && f.indent > 9 { f.indent - 1 } else { k.lvl }
+            f.shift = if k.left == UNGIVEN { 0 } else { left - (f.indent.to_i32() + 1) * 360 }
+            f.first = 0
+        }
+    }
+    // Contents lines have a stop of their own.
+    if f.toc != 0 { f.tabs = 0 }
+    f.border = if k.sides >= 3 { 2 } else if k.sides == 2 { 1 } else { 0 }
+    f
+}
+
+priv fn Parts.read_styles(mut parts: Parts, move data: Vec<u8>) fails { BadPack } {
+    let x = Xml.of(move data)
+    let in_ppr = false
+    let in_rpr = false
+    let in_style = false
+    loop {
+        let .Some(t) = x.next()? else { break }
+        let open = (t.kind == Mark.Open || t.kind == Mark.Empty)
+        let close = t.kind == Mark.Close
+        if !open && !close { continue }
+        let tag = x.name(t)
+        match tag {
+            "style" => {
+                in_style = t.kind == Mark.Open
+                if open { parts.styles.push(WStyle { id: x.attr(t, "styleId"), name: "", base: "", normal: x.attr(t, "default") == "1" && x.attr(t, "type") == "paragraph", props: [] }) }
+                continue
+            }
+            "pPr" => {
+                in_ppr = t.kind == Mark.Open
+                continue
+            }
+            "rPr" => {
+                in_rpr = t.kind == Mark.Open
+                continue
+            }
+            _ => {}
+        }
+        if !open { continue }
+        let n = parts.styles.len()
+        if in_style && tag == "basedOn" { parts.styles[n - 1].base = x.attr(t, "val") }
+        if in_style && tag == "name" { parts.styles[n - 1].name = x.attr(t, "val") }
+        if in_ppr || in_rpr { if in_style { props_of(x, t, !in_rpr, mut parts.styles[n - 1].props) } else { props_of(x, t, !in_rpr, mut parts.defaults) } }
+    }
+}
+
+priv fn Parts.read_rels(mut parts: Parts, move data: Vec<u8>) fails { BadPack } {
+    parts.rels = []
+    let x = Xml.of(move data)
+    loop {
+        let .Some(t) = x.next()? else { break }
+        if (t.kind == Mark.Open || t.kind == Mark.Empty) {
+                if x.is(t, "Relationship") { parts.rels.push((x.attr(t, "Id"), x.attr(t, "Target"))) }
+        }
+    }
+}
+
+priv fn Parts.read_numbering(mut parts: Parts, move data: Vec<u8>) fails { BadPack } {
+    let x = Xml.of(move data)
+    // Definitions, the levels being read, and which definition or number they are for.
+    let abs: Vec<(str, Vec<u32>)> = []
+    let now: Vec<u32> = Vec.filled(9, 0)
+    let id = ""
+    let lv: u64 = 0
+    loop {
+        let .Some(t) = x.next()? else { break }
+        let tag = x.name(t)
+        if t.kind == Mark.Close {
+            if tag == "abstractNum" { abs.push((id.clone(), now.clone())) }
+            if tag == "num" { parts.nums.push((id.clone(), now.clone())) }
+        }
+        if !(t.kind == Mark.Open || t.kind == Mark.Empty) { continue }
+        let v = x.attr(t, "val")
+        match tag {
+            "abstractNum" | "num" => {
+                id = x.attr(t, if tag == "num" { "numId" } else { "abstractNumId" })
+                now = Vec.filled(9, 0)
+            }
+            "abstractNumId" => { for a in abs { if a.0 == v { now = a.1.clone() } } }
+            "lvl" => { lv = std.num.min(number(x.attr(t, "ilvl"), 0), 8).to_u64() }
+            "numFmt" => { now[lv] = match v { "bullet" => DOT, "lowerLetter" => 1, "upperLetter" => 2, "lowerRoman" => 3, "upperRoman" => 4, "none" => UNSET, _ => 0 } }
+            "lvlText" => { if now[lv] == DOT { for c in v.chars() { now[lv] = DOT + bullet_mark(c) } } }
+            _ => {}
+        }
+    }
+}
+
+/// The bullet style nearest a character, which may be from a symbol font.
+pub fn bullet_mark(c: u32) -> u32 {
+    match c {
+        0x6F | 0x25CB | 0x25E6 => 1
+        0xA7 | 0xF0A7 | 0x25A0 | 0x25AA => 2
+        0x2D | 0x2013 | 0x2014 => 3
+        0xFC | 0xF0FC | 0x2713 | 0x2714 => 4
+        0xD8 | 0xF0D8 | 0x27A4 | 0x27A2 | 0x25BA => 5
+        _ => 0
+    }
+}
+
+priv fn Parts.read_theme(mut parts: Parts, move data: Vec<u8>) fails { BadPack } {
+    let x = Xml.of(move data)
+    let which: u32 = 0
+    loop {
+        let .Some(t) = x.next()? else { break }
+        if !(t.kind == Mark.Open || t.kind == Mark.Empty) { continue }
+        if x.is(t, "majorFont") { which = 1 } else if x.is(t, "minorFont") { which = 2 } else if x.is(t, "latin") && which != 0 {
+            let face = x.attr(t, "typeface")
+            if face != "" { if which == 1 { parts.major = move face } else { parts.minor = move face } }
+            which = 0
+        }
+    }
+}
+
+pub fn read_docx(bytes: [u8]) -> Doc fails { BadFile } {
+    try { read_docx_parts(bytes)? } catch {
+        _ => fail BadFile { why: "This is not a DOCX file, or it is damaged or password-protected." }
+    }
+}
+
+priv fn read_docx_parts(bytes: [u8]) -> Doc fails { BadPack } {
+    let z = Zip.open(bytes)?
+    let parts = Parts { styles: [], defaults: [], minor: "Calibri", major: "Calibri Light", rels: [], nums: [], notes: [], header: [""], footer: [""], even: [], first: [] }
+    if z.has("word/styles.xml") { parts.read_styles(z.read("word/styles.xml")?)? }
+    if z.has("word/numbering.xml") { parts.read_numbering(z.read("word/numbering.xml")?)? }
+    if z.has("word/theme/theme1.xml") { parts.read_theme(z.read("word/theme/theme1.xml")?)? }
+    let r = Reading { b: Build.new(), para: Look.new(), run: Look.new(), plain: Style {}, at: PFmt {}, fields: [], sects: [] }
+    r.read_part(mut parts, z, "document.xml", BODY, 0)?
+    // Their file names, before the next part's relationships replace these.
+    let files: Vec<(str, u32, u32)> = []
+    for i in 1..parts.header.len() { files.push((parts.target(parts.header[i]), HEADER, i.to_u32())) }
+    for i in 1..parts.footer.len() { files.push((parts.target(parts.footer[i]), FOOTER, i.to_u32())) }
+    // Different first or even pages are not kept, which matters if there is something on them.
+    let others = parts.even.clone()
+    if r.b.d.page.plain { for x in parts.first { others.push(x.clone()) } }
+    for x in others {
+        let name = parts.target(x)
+        if z.has("word/$name") {
+            let t = std.text.from_utf8_lossy(z.read("word/$name")?)
+            if t.contains("<w:t>") || t.contains("<w:t ") { r.b.d.lossy = true }
+        }
+    }
+    let notes: Vec<bool> = Vec.filled(parts.notes.len() + 1, false)
+    for x in files { r.read_part(mut parts, z, x.0, x.1, x.2)? }
+    r.b.d.set_sections(std.mem.replace(mut r.sects, []))
+    if notes.len() > 1 { for x in ["footnotes.xml", "endnotes.xml"] { r.read_part(mut parts, z, x, NOTE, 0)? } }
+    for p in r.b.d.paras { if p.f.zone == NOTE { notes[p.f.note.to_u64()] = true } }
+    for n in 1..notes.len() { if !notes[n] { r.b.d.paras.push(Para.empty(PFmt { after: 0, space: 100, zone: NOTE, note: n.to_u32() }, 0)) } }
+    r.b.d.next_note = notes.len().to_u32()
+    let b = move r.b
+    b.finish()
+}
+
+/// The place of `id` in `list`, where it is added if it is new.
+priv fn place_in(mut list: Vec<str>, id: str) -> u32 {
+    for i in 0..list.len() { if list[i] == id { return i.to_u32() } }
+    list.push(id.clone())
+    (list.len() - 1).to_u32()
+}
+
+/// The file in the word folder that relationship `id` names, or "".
+priv fn Parts.target(parts: Parts, id: str) -> str {
+    for r in parts.rels { if id != "" && r.0 == id { return if r.1.starts_with("/word/") { r.1[6..].clone() } else { r.1.clone() } } }
+    ""
+}
+
+/// The number of a web link, or 0 for one that is not kept because it is not to the web.
+pub fn Doc.web_link(mut d: Doc, url: str) -> u32 {
+    let u = url.trim()
+    for s in ["http://", "https://", "mailto:"] {
+        if u.len() > s.len() && same_name(u[..u.floor_char_boundary(s.len())], s) { return d.link_id(u) }
+    }
+    d.lossy = true
+    0
+}
+
+/// What a field code asks for: 1 the page number, 2 the page count, 0 other text, and a web address.
+/// Text a program would work out in a way this app cannot sets `lossy`.
+pub fn Doc.field_of(mut d: Doc, code: str) -> (u32, u32) {
+    let words: Vec<str> = []
+    let quoted = false
+    for part in pieces(code, '"') {
+        if quoted { words.push(part.clone()) } else { for w in pieces(part, ' ') { if w != "" { words.push(w.clone()) } } }
+        quoted = !quoted
+    }
+    if words.len() == 0 { return (0, 0) }
+    let name = words[0].clone()
+    if same_name(name, "PAGE") { return (1, 0) }
+    if same_name(name, "NUMPAGES") { return (2, 0) }
+    if same_name(name, "HYPERLINK") {
+        // A link's place inside the page comes after \\l; without an address it is a place in the document.
+        let url = ""
+        let place = ""
+        let i: u64 = 1
+        while i < words.len() {
+            if words[i] == "\\l" && i + 1 < words.len() { place = words[i + 1].clone() }
+            if words[i].starts_with("\\") { i += if words[i] == "\\n" || words[i] == "\\m" { 1 } else { 2 } } else {
+                url = words[i].clone()
+                i += 1
+            }
+        }
+        if url == "" { return (0, 0) }
+        return (0, d.web_link(if place != "" { "$url#$place" } else { url }))
+    }
+    if !same_name(name, "TOC") && !same_name(name, "PAGEREF") { d.lossy = true }
+    (0, 0)
+}
+
+/// Settings every paragraph starts from.
+priv fn base_look(mut d: Doc, parts: Parts) -> Look {
+    let k = Look.new()
+    for p in parts.defaults { k.apply(mut d, parts, p, 0) }
+    for i in 0..parts.styles.len() { if parts.styles[i].normal { k.use_style(mut d, parts, parts.styles[i].id, 0) } }
+    k
+}
+
+/// Tags whose contents are dropped.
+priv fn dropped(tag: str) -> bool {
+    match tag {
+        "del" | "Fallback" | "txbxContent" | "moveFrom" | "object" | "pict" | "oMath" | "oMathPara" => true
+        // What the formatting was before a tracked change.
+        _ => tag.ends_with("PrChange")
+    }
+}
+
+/// A field code being read, `shown` once its result has begun.
+priv struct Field {
+    code: str
+    shown: bool
+    kind: u32 = 0
+    link: u32 = 0
+    done: bool = false
+}
+
+/// A part of the file while its text is read.
+priv struct Reading {
+    b: Build
+    para: Look
+    run: Look
+    /// The paragraph's own character look, before the look of its end mark.
+    plain: Style
+    /// The zone, note and table cell being read.
+    at: PFmt
+    fields: Vec<Field>
+    /// Where each part with its own page settings ends, and whether it goes on from the one before.
+    sects: Vec<(u64, Page, bool)>
+    link: u32 = 0
+    /// This paragraph starts a page, or what comes next does.
+    brk: bool = false
+    page: bool = false
+    /// The space after a footnote's own number is not text.
+    gap: bool = false
+}
+
+@inline(never)
+priv fn Reading.end_para(mut r: Reading, parts: Parts, end: Style) {
+    let f = r.para.format(parts)
+    let a = r.at
+    let body = a.zone == BODY && a.table == 0
+    let brk: u32 = if body && (f.brk != 0 || r.brk) { 1 } else { 0 }
+    r.b.end_para(PFmt { table: a.table, row: a.row, col: a.col, cs: a.cs, rs: a.rs, fill: a.fill, zone: a.zone, note: a.note, sect: a.sect, tall: a.tall, brk, ..f }, end)
+    r.brk = body && r.page
+    r.page = false
+    // Text after a break in the same paragraph is not a new list item.
+    r.para.num = ""
+    r.para.f.first = 0
+    r.para.f.before = 0
+    r.para.f.brk = 0
+}
+
+/// Gets ready for text or a picture and returns its style.
+@inline(never)
+priv fn Reading.flow(mut r: Reading, parts: Parts) -> Style {
+    r.gap = false
+    if r.page {
+        let s = r.run.s
+        if r.b.cur.text.len() > 0 { r.end_para(parts, s) } else { r.brk = true }
+        r.page = false
+    }
+    let link = r.link
+    for f in r.fields { if f.link != 0 { link = f.link } }
+    Style { link, ..r.run.s }
+}
+
+/// Adds a page number or footnote mark.
+@inline(never)
+priv fn Reading.object(mut r: Reading, parts: Parts, field: u32, note: u32) {
+    let s = r.flow(parts)
+    let id = r.b.d.style_id(Style { field, note, flags: if note != 0 { (s.flags & ~SUB) | SUPER } else { s.flags }, ..s })
+    r.b.cur.text.push(OBJ)
+    r.b.cur.st.push(id)
+}
+
+@inline(never)
+priv fn Reading.put(mut r: Reading, parts: Parts, c: u32) {
+    for i in 0..r.fields.len() {
+        if !r.fields[i].shown { return }
+        if r.fields[i].kind != 0 {
+            // The app works page numbers out itself.
+            let kind = r.fields[i].kind
+            if !r.fields[i].done { r.object(parts, kind, 0) }
+            r.fields[i].done = true
+            return
+        }
+    }
+    if r.gap && (c == 32 || c == 9) {
+        r.gap = false
+        return
+    }
+    let s = r.flow(parts)
+    r.b.put(c, s)
+}
+
+/// The code of the innermost field is complete.
+priv fn Reading.field_shown(mut r: Reading) {
+    let n = r.fields.len()
+    if n == 0 || r.fields[n - 1].shown { return }
+    let (kind, link) = r.b.d.field_of(r.fields[n - 1].code)
+    r.fields[n - 1].kind = kind
+    r.fields[n - 1].link = link
+    r.fields[n - 1].shown = true
+}
+
+priv fn Reading.field_end(mut r: Reading, parts: Parts) {
+    r.field_shown()
+    let n = r.fields.len()
+    if n == 0 { return }
+    let (kind, done) = (r.fields[n - 1].kind, r.fields[n - 1].done)
+    if kind != 0 && !done { r.object(parts, kind, 0) }
+    r.fields.truncate(n - 1)
+}
+
+priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, zone: u32, no: u32) fails { BadPack } {
+    if zone != BODY && !z.has("word/$name") { return }
+    parts.rels = []
+    if z.has("word/_rels/$name.rels") { parts.read_rels(z.read("word/_rels/$name.rels")?)? }
+    let x = Xml.of(z.read("word/$name")?)
+    let base = base_look(mut r.b.d, parts)
+    r.para = base.clone()
+    r.run = base.clone()
+    r.at = PFmt { zone, sect: no }
+    r.fields = []
+    r.link = 0
+    r.page = false
+    let (in_ppr, in_rpr, in_tcpr, in_text, in_code, in_sect) = (false, false, false, false, false, false)
+    let skip: u64 = 0
+    let skip_tag = ""
+    let tbl: u64 = 0
+    let from: u64 = 0
+    // The table's left offset and column widths.
+    let grid: Vec<i32> = []
+    // Where each part with its own page settings ends, and what the one being read says.
+    let sects: Vec<(u64, Page, bool)> = []
+    let (ended, goes_on) = (false, false)
+    let ext_w: u32 = 0
+    let ext_h: u32 = 0
+    loop {
+        let .Some(t) = x.next()? else { break }
+        if t.kind == Mark.Text || t.kind == Mark.Raw {
+            if (in_text || in_code) && skip == 0 {
+                let text = x.text(t)
+                let n = r.fields.len()
+                if in_text { for c in text.chars() { r.put(parts, c) } } else if n > 0 && !r.fields[n - 1].shown { r.fields[n - 1].code.push(text) }
+            }
+            continue
+        }
+        let open = (t.kind == Mark.Open || t.kind == Mark.Empty)
+        let leaf = t.kind == Mark.Empty
+        if !open && t.kind != Mark.Close { continue }
+        let tag = x.name(t)
+        if skip > 0 {
+            if tag == skip_tag && !leaf { if open { skip += 1 } else { skip -= 1 } }
+            continue
+        }
+        if open && dropped(tag) {
+            if tag != "Fallback" { r.b.d.lossy = true }
+            if !leaf {
+                skip = 1
+                skip_tag = tag.clone()
+            }
+            continue
+        }
+        if open && (in_ppr || in_rpr) && !in_sect && tag != "rPr" {
+            let ps: Vec<Prop> = []
+            props_of(x, t, !in_rpr, mut ps)
+            for p in ps { if in_ppr { r.para.apply(mut r.b.d, parts, p, 0) } else { r.run.apply(mut r.b.d, parts, p, 0) } }
+            if !in_rpr { r.plain = r.para.s }
+        }
+        match tag {
+            "p" => {
+                if open {
+                    r.para = base.clone()
+                    r.run = base.clone()
+                    r.plain = base.s
+                }
+                if !open || leaf {
+                    // What comes after the end of a part starts a page.
+                    if ended { r.page = true }
+                    // A paragraph that is only a page break goes into the next one.
+                    if r.page && !r.brk && r.b.cur.text.len() == 0 && r.at.table == 0 && zone == BODY {
+                        r.brk = true
+                        r.page = false
+                    } else {
+                        let end = r.para.s
+                        r.end_para(parts, end)
+                    }
+                    if ended {
+                        sects.push((r.b.d.paras.len(), r.b.d.page, goes_on))
+                        ended = false
+                    }
+                }
+            }
+            "pPr" => { in_ppr = open && !leaf }
+            "rPr" => { in_rpr = open && !leaf }
+            "r" => {
+                if open {
+                    r.run = r.para.clone()
+                    r.run.s = r.plain
+                }
+            }
+            "t" => { in_text = open && !leaf }
+            "instrText" => { in_code = open && !leaf }
+            "tab" | "ptab" => { if open && !in_ppr { r.put(parts, 9) } }
+            "noBreakHyphen" => { if open { r.put(parts, 45) } }
+            "sym" => { if open { r.b.d.lossy = true } }
+            "br" | "cr" => {
+                if open {
+                    if x.attr(t, "type") == "page" { r.page = true } else {
+                        let after = r.para.f.after
+                        let end = r.run.s
+                        r.para.f.after = 0
+                        r.end_para(parts, end)
+                        r.para.f.after = after
+                    }
+                }
+            }
+            "fldSimple" => {
+                if open {
+                    r.fields.push(Field { code: x.attr(t, "instr"), shown: false })
+                    r.field_shown()
+                }
+                if !open || leaf { r.field_end(parts) }
+            }
+            "fldChar" => {
+                if open {
+                    match x.attr(t, "fldCharType") {
+                        "begin" => r.fields.push(Field { code: "", shown: false })
+                        "separate" => r.field_shown()
+                        "end" => r.field_end(parts)
+                        _ => {}
+                    }
+                }
+            }
+            "hyperlink" => {
+                r.link = 0
+                if open && !leaf {
+                    let url = parts.target(x.attr(t, "id"))
+                    let place = x.attr(t, "anchor")
+                    if url != "" { r.link = r.b.d.web_link(if place != "" { "$url#$place" } else { url }) } else if r.para.f.toc == 0 { r.b.d.lossy = true }
+                }
+            }
+            "footnoteReference" | "endnoteReference" => {
+                if open {
+                    let id = x.attr(t, "id")
+                    if tag == "endnoteReference" { id = "e$id" }
+                    // Endnotes become footnotes.
+                    if zone != BODY || parts.notes.contains(id) || tag == "endnoteReference" { r.b.d.lossy = true }
+                    if zone == BODY && !parts.notes.contains(id) {
+                        parts.notes.push(move id)
+                        let n = parts.notes.len().to_u32()
+                        r.object(parts, 0, n)
+                    }
+                }
+            }
+            "footnote" | "endnote" => {
+                if open {
+                    let id = x.attr(t, "id")
+                    if tag == "endnote" { id = "e$id" }
+                    r.at.note = 0
+                    for i in 0..parts.notes.len() { if parts.notes[i] == id { r.at.note = i.to_u32() + 1 } }
+                    if zone == NOTE && r.at.note == 0 && !leaf {
+                        skip = 1
+                        skip_tag = tag.clone()
+                    }
+                }
+            }
+            "footnoteRef" | "endnoteRef" => { if open { r.gap = true } }
+            "tbl" => {
+                if open {
+                    tbl += 1
+                    if tbl > 1 || zone != BODY { r.b.d.lossy = true } else {
+                        if r.brk { r.end_para(parts, base.s) }
+                        r.at.table = r.b.d.next_table
+                        r.b.d.next_table += 1
+                        r.at.row = 0
+                        r.at.tall = 0
+                        grid = [0]
+                        from = r.b.d.paras.len()
+                    }
+                } else if tbl > 0 {
+                    tbl -= 1
+                    if tbl == 0 && r.at.table != 0 {
+                        fix_table(mut r.b.d, from)
+                        set_grid(mut r.b.d, from, grid)
+                        r.at = PFmt { zone, sect: no }
+                    }
+                }
+            }
+            "tr" => {
+                if tbl == 1 {
+                    if open {
+                        r.at.col = 0
+                        r.at.tall = 0
+                    } else { r.at.row += 1 }
+                }
+            }
+            "gridCol" => { if open && tbl == 1 && r.at.row == 0 && grid.len() < 64 { grid.push(std.num.clamp(signed(x.attr(t, "w"), 0), 0, 30000)) } }
+            "tblInd" => { if open && tbl == 1 && r.at.row == 0 && x.attr(t, "type") != "pct" { grid[0] = std.num.clamp(signed(x.attr(t, "w"), 0), -4000, 12000) } }
+            "trHeight" => { if open && tbl == 1 { r.at.tall = std.num.min(number(x.attr(t, "val"), 0), 12000) } }
+            "gridBefore" | "gridAfter" => { if open && tbl == 1 { r.at.col = std.num.min(r.at.col + number(x.attr(t, "val"), 0), 62) } }
+            "tc" => {
+                if tbl == 1 {
+                    if open {
+                        r.at.cs = 1
+                        r.at.rs = 1
+                        r.at.fill = NO_COLOR
+                    } else { r.at.col = std.num.min(r.at.col + r.at.cs, 62) }
+                }
+            }
+            "tcPr" => { in_tcpr = open && !leaf && tbl == 1 }
+            "gridSpan" => { if open && in_tcpr { r.at.cs = std.num.clamp(number(x.attr(t, "val"), 1), 1, 63) } }
+            "vMerge" => { if open && in_tcpr && x.attr(t, "val") != "restart" { r.at.rs = 0 } }
+            "shd" => { if open && in_tcpr { r.at.fill = rgb(x.attr(t, "fill")) ?? NO_COLOR } }
+            "extent" => {
+                if open {
+                    ext_w = number(x.attr(t, "cx"), 0) / 635
+                    ext_h = number(x.attr(t, "cy"), 0) / 635
+                }
+            }
+            "blip" => {
+                if open {
+                    let style = r.flow(parts)
+                    if !read_pic(mut r.b, parts, z, x.attr(t, "embed"), ext_w, ext_h, style)? { r.b.d.lossy = true }
+                }
+            }
+            "background" => { if open { r.b.d.page.paper = rgb(x.attr(t, "color")) ?? 0xFFFFFF } }
+            "sectPr" => {
+                in_sect = open && !leaf
+                if open {
+                    // The settings of the part that ends here.
+                    goes_on = false
+                    r.b.d.page.cols = 1
+                    r.b.d.page.border = false
+                    if in_ppr { ended = true }
+                }
+            }
+            "type" => { if open && in_sect && x.attr(t, "val") == "continuous" { goes_on = true } }
+            "headerReference" | "footerReference" => {
+                if open {
+                    let id = x.attr(t, "id")
+                    match x.attr(t, "type") {
+                        "first" => parts.first.push(move id)
+                        "even" => parts.even.push(move id)
+                        _ => { if tag == "headerReference" { r.b.d.page.head_no = place_in(mut parts.header, id) } else { r.b.d.page.foot_no = place_in(mut parts.footer, id) } }
+                    }
+                }
+            }
+            "pgSz" => {
+                if open {
+                    r.b.d.page.w = std.num.clamp(number(x.attr(t, "w"), 12240), 3000, 40000)
+                    r.b.d.page.h = std.num.clamp(number(x.attr(t, "h"), 15840), 3000, 40000)
+                }
+            }
+            "pgMar" => {
+                if open {
+                    let g = r.b.d.page
+                    g.left = std.num.clamp(number(x.attr(t, "left"), number(x.attr(t, "start"), 1440)) + number(x.attr(t, "gutter"), 0), 300, 9000)
+                    g.right = std.num.clamp(number(x.attr(t, "right"), number(x.attr(t, "end"), 1440)), 300, 9000)
+                    // A minus sign means the header may run into the text.
+                    g.top = std.num.clamp(std.num.max(signed(x.attr(t, "top"), 1440), -signed(x.attr(t, "top"), 0)), 300, 12000).to_u32()
+                    g.bottom = std.num.clamp(std.num.max(signed(x.attr(t, "bottom"), 1440), -signed(x.attr(t, "bottom"), 0)), 300, 12000).to_u32()
+                    g.head = std.num.clamp(number(x.attr(t, "header"), 720), 0, 9000)
+                    g.foot = std.num.clamp(number(x.attr(t, "footer"), 720), 0, 9000)
+                    r.b.d.page = g
+                }
+            }
+            "pgBorders" => { if open && !leaf { r.b.d.page.border = true } }
+            "titlePg" => {
+                let v = x.attr(t, "val")
+                if open && sects.len() == 0 && v != "0" && v != "false" { r.b.d.page.plain = true }
+            }
+            "cols" => {
+                if open {
+                    let n = number(x.attr(t, "num"), 1)
+                    r.b.d.page.cols = std.num.clamp(n, 1, 3)
+                    if n > 3 || x.attr(t, "equalWidth") == "0" { r.b.d.lossy = true }
+                }
+            }
+            "commentReference" | "ins" | "moveTo" | "chart" | "anchor" => { if open { r.b.d.lossy = true } }
+            _ => {}
+        }
+    }
+    if r.at.table != 0 {
+        fix_table(mut r.b.d, from)
+        r.at = PFmt { zone, sect: no }
+    }
+    if r.brk || r.b.cur.text.len() > 0 { r.end_para(parts, base.s) }
+    if zone == BODY {
+        sects.push((r.b.d.paras.len(), r.b.d.page, goes_on))
+        r.sects = move sects
+    }
+}
+
+/// Cells being put on one grid.
+priv struct Box {
+    f: PFmt
+    paras: Vec<Para>
+}
+
+/// Gives a table that was just read its column widths.
+@inline(never)
+pub fn set_grid(mut d: Doc, from: u64, grid: Vec<i32>) {
+    if from >= d.paras.len() { return }
+    let f = d.paras[from].f
+    // Files may give no widths, or not one for every column.
+    if grid.len() != f.cols.to_u64() + 1 { return }
+    for i in 1..grid.len() { if grid[i] < 100 { return } }
+    let id = list_no(mut d.grids, grid)
+    for p in from..d.paras.len() { if d.paras[p].f.table == f.table { d.paras[p].f.grid = id } }
+}
+
+/// Puts the table read since paragraph `from` on one grid: rows get the same width and merged cells
+/// become one. A cell with `rs` 0 goes on from the one above, one with `cs` 0 from the one before it.
+@inline(never)
+pub fn fix_table(mut d: Doc, from: u64) {
+    let back: Vec<Para> = []
+    while d.paras.len() > from { back.push(d.paras.pop() catch { _ => break }) }
+    back.reverse()
+    if back.len() == 0 { return }
+    let read: Vec<Box> = []
+    let (rows, cols) = (1u64, 1u64)
+    for q in move back {
+        let f = q.f
+        rows = std.num.max(rows, f.row.to_u64() + 1)
+        cols = std.num.max(cols, (f.col + std.num.max(f.cs, 1)).to_u64())
+        let n = read.len()
+        if n > 0 && read[n - 1].f.same_cell(f) { read[n - 1].paras.push(move q) } else { read.push(Box { f, paras: [move q] }) }
+    }
+    cols = std.num.min(cols, 63)
+    // The cell covering each square, counted from 1.
+    let grid: Vec<u64> = Vec.filled(rows * cols, 0)
+    let keep: Vec<Box> = []
+    for q in move read {
+        let b = move q
+        let r = b.f.row.to_u64()
+        let c = std.num.min(b.f.col.to_u64(), cols - 1)
+        let at = r * cols + c
+        let up = if r > 0 && b.f.rs == 0 { grid[at - cols] } else { 0 }
+        let joins = up != 0 && keep[up - 1].f.col.to_u64() == c && keep[up - 1].f.cs == b.f.cs
+        if b.f.cs == 0 || joins {
+            for x in b.paras { if x.text.len() > 0 { d.lossy = true } }
+            if joins {
+                keep[up - 1].f.rs += 1
+                for k in 0..b.f.cs.to_u64() { grid[at + k] = up }
+            }
+            continue
+        }
+        if grid[at] != 0 {
+            let o = grid[at] - 1
+            keep[o].paras.append_move(move b.paras)
+            continue
+        }
+        b.f.col = c.to_u32()
+        b.f.rs = 1
+        b.f.cs = std.num.min(b.f.cs, (cols - c).to_u32())
+        for k in 0..b.f.cs.to_u64() { grid[at + k] = keep.len() + 1 }
+        keep.push(move b)
+    }
+    // A short row's last cell is widened; other holes get empty cells.
+    for r in 0..rows {
+        let c: u64 = 0
+        while c < cols {
+            if grid[r * cols + c] != 0 {
+                c += 1
+                continue
+            }
+            let e = c
+            while e < cols && grid[r * cols + e] == 0 { e += 1 }
+            let before = if c > 0 { grid[r * cols + c - 1] } else { 0 }
+            let n = keep.len() + 1
+            if e == cols && before != 0 && keep[before - 1].f.rs == 1 {
+                n = before
+                keep[n - 1].f.cs += (e - c).to_u32()
+            } else {
+                let f = PFmt { after: 0, space: 100, table: keep[0].f.table, row: r.to_u32(), col: c.to_u32(), cs: (e - c).to_u32() }
+                keep.push(Box { f, paras: [Para.empty(f, 0)] })
+            }
+            for k in c..e { grid[r * cols + k] = n }
+            c = e
+        }
+    }
+    // Rows no cell starts in are only gaps under merged cells, so they close up.
+    let place: Vec<u32> = [0]
+    for r in 0..rows {
+        let used = false
+        for c in 0..cols { if keep[grid[r * cols + c] - 1].f.row.to_u64() == r { used = true } }
+        place.push(place[r] + (if used { 1 } else { 0 }))
+    }
+    for r in 0..rows {
+        for c in 0..cols {
+            let n = grid[r * cols + c] - 1
+            let f = keep[n].f
+            if f.row.to_u64() != r || f.col.to_u64() != c { continue }
+            let row = place[r]
+            let rs = place[r + f.rs.to_u64()] - row
+            for q in std.mem.replace(mut keep[n].paras, []) {
+                let x = q.clone()
+                x.f = PFmt { row, rs, col: f.col, cs: f.cs, cols: cols.to_u32(), fill: f.fill, table: f.table, ..x.f }
+                d.paras.push(move x)
+            }
+        }
+    }
+}
+
+priv fn read_pic(mut b: Build, parts: Parts, z: Zip, id: str, w: u32, h: u32, s: Style) -> bool fails { BadPack } {
+    let target = parts.target(id)
+    let path = if target.starts_with("/") { target[1..] } else { "word/$target" }
+    if target == "" || !z.has(path) { return false }
+    let data = z.read(path)?
+    let kind = image_kind(data)
+    if kind == 0 { return false }
+    let px = image_size(data) ?? (100, 100)
+    let blob = b.d.add_blob(kind, move data)
+    b.put_pic(Pic { blob, w: if w > 0 { w } else { px.0 * 15 }, h: if h > 0 { h } else { px.1 * 15 } }, s)
+    true
+}

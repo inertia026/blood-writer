@@ -1,0 +1,509 @@
+namespace writer
+
+test "the logo goes into a program file once" {
+    assert with_logo(Vec.zeroed_u8(2048)) is .None
+    let f = Vec.zeroed_u8(1024)
+    // The least a Windows program header needs: one section and room for another.
+    for q in [(0u64, 0x5A4Du32), (60, 64), (64, 0x4550), (70, 1), (84, 240), (88, 0x20B), (121, 16), (149, 4), (337, 16), (341, 16)] {
+        f[q.0] = (q.1 & 255).to_u8()
+        if q.1 > 255 { f[q.0 + 1] = (q.1 >> 8).to_u8() }
+    }
+    let .Some(out) = with_logo(f) else { assert false; return }
+    assert out.len() % 512 == 0 && out[70] == 2
+    assert with_logo(out) is .None
+    let p = draw_logo(48)
+    assert p.px[0] == 0 && p.px[48 * 24 + 16] == 0xFFFFFFFF
+}
+
+/// A document using every feature the formats keep.
+priv fn sample() -> Doc {
+    let d = Doc.blank()
+    d.insert_plain(to16("Title here\nPlain {braces} \\ slash, é 漢 😀\ttab\nfirst\nsecond\nend"))
+    d.sel = Sel { a: Pos {}, b: Pos { p: 0, i: 10 } }
+    d.reformat(.Head(1))
+    d.reformat(.Align(CENTER))
+    d.sel = Sel { a: Pos { p: 1, i: 0 }, b: Pos { p: 1, i: 5 } }
+    d.toggle(BOLD)
+    d.toggle(UNDERLINE)
+    d.restyle(.Color(0xC00000))
+    d.restyle(.Hi(0xFFFF00))
+    let f = d.font_id("Times New Roman")
+    d.restyle(.Font(f))
+    d.restyle(.Size(28))
+    d.sel = Sel { a: Pos { p: 2, i: 0 }, b: Pos { p: 3, i: 1 } }
+    d.reformat(.List(2))
+    d.sel = caret_at(Pos { p: 3, i: 0 })
+    d.reformat(.Indent)
+    d.sel = caret_at(Pos { p: 4, i: 3 })
+    d.insert_table(2, 2)
+    d.type_text(to16("cell A"))
+    d.newline()
+    d.type_text(to16("more"))
+    d.next_cell(false)
+    d.type_text(to16("cell B"))
+    let e = d.end()
+    d.sel = caret_at(e)
+    let png: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 40, 0, 0, 0, 20, 8, 6]
+    let blob = d.add_blob(1, move png)
+    d.insert_pic(Pic { blob, w: 600, h: 300 })
+    d
+}
+
+priv fn same_look(a: Doc, b: Doc) {
+    assert a.paras.len() == b.paras.len()
+    for p in 0..a.paras.len() {
+        assert from16(a.paras[p].text) == from16(b.paras[p].text)
+        let x = a.paras[p].f
+        let y = b.paras[p].f
+        assert x.align == y.align && x.list == y.list && x.indent == y.indent && x.head == y.head && x.after == y.after && x.space == y.space
+        assert (x.table != 0) == (y.table != 0) && x.row == y.row && x.col == y.col && x.cols == y.cols
+        assert x.cs == y.cs && x.rs == y.rs && x.fill == y.fill && x.zone == y.zone && x.note == y.note
+        assert x.before == y.before && x.first == y.first && x.mark == y.mark && x.shade == y.shade
+        assert x.shift == y.shift && x.right == y.right && x.tall == y.tall && (x.grid != 0) == (y.grid != 0) && (x.tabs != 0) == (y.tabs != 0)
+        if x.grid != 0 { assert a.grids[x.grid.to_u64() - 1] == b.grids[y.grid.to_u64() - 1] }
+        if x.tabs != 0 { assert a.tabs[x.tabs.to_u64() - 1] == b.tabs[y.tabs.to_u64() - 1] }
+        assert x.border == y.border && x.brk == y.brk && x.toc == y.toc
+        if a.paras[p].text.len() == 0 { assert a.style(a.paras[p].end).size == b.style(b.paras[p].end).size }
+        for i in 0..a.paras[p].st.len() {
+            let s = a.style(a.paras[p].st[i])
+            let t = b.style(b.paras[p].st[i])
+            assert s.size == t.size && s.flags == t.flags && s.color == t.color && s.hi == t.hi
+            assert a.fonts[s.font.to_u64()] == b.fonts[t.font.to_u64()]
+            assert (s.pic != 0) == (t.pic != 0) && s.note == t.note && s.field == t.field && (s.link != 0) == (t.link != 0)
+            if s.link != 0 { assert a.links[s.link.to_u64() - 1] == b.links[t.link.to_u64() - 1] }
+            if s.pic != 0 {
+                let u = a.pics[s.pic.to_u64() - 1]
+                let v = b.pics[t.pic.to_u64() - 1]
+                assert u.w == v.w && u.h == v.h && a.blobs[u.blob.to_u64()].data == b.blobs[v.blob.to_u64()].data
+            }
+        }
+    }
+    assert a.page == b.page
+    assert b.next_note >= a.next_note
+}
+
+priv fn add(mut d: Doc, text: str, f: PFmt, s: Style) {
+    let id = d.style_id(s)
+    let t = to16(text)
+    d.paras.push(Para { st: Vec.filled(t.len(), id), text: move t, end: id, f })
+}
+
+/// Adds one object character to the last paragraph.
+priv fn add_obj(mut d: Doc, s: Style) {
+    let id = d.style_id(s)
+    let n = d.paras.len() - 1
+    d.paras[n].text.push(OBJ)
+    d.paras[n].st.push(id)
+}
+
+/// Text formatting, paragraph formatting and page parts the first sample lacks.
+priv fn rich() -> Doc {
+    let d = Doc.for_load()
+    let s = Style {}
+    let f = PFmt {}
+    add(mut d, "raised", f, Style { flags: SUPER })
+    add(mut d, "lowered", f, Style { flags: SUB | BOLD })
+    add(mut d, "twice", f, Style { flags: DOUBLE })
+    let url = d.link_id("https://example.com/a?b=1&c='2'")
+    add(mut d, "a link", f, Style { link: url, flags: UNDERLINE, color: 0x0563C1 })
+    add(mut d, "noted", f, s)
+    add_obj(mut d, Style { note: 1, flags: SUPER })
+    add_obj(mut d, Style { note: 2, flags: SUPER | BOLD })
+    for m in 0..6u32 { add(mut d, "bullet", PFmt { list: 1, mark: m, indent: m }, s) }
+    for m in 0..5u32 { add(mut d, "number", PFmt { list: 2, mark: m, indent: m % 2 }, s) }
+    add(mut d, "deep", PFmt { list: 2, indent: 10 }, s)
+    add(mut d, "spaced", PFmt { before: 240, first: 720, shade: 0xFFEEDD }, s)
+    add(mut d, "line", PFmt { border: 1 }, s)
+    add(mut d, "box", PFmt { border: 2, indent: 2, first: 720 }, s)
+    add(mut d, "new page", PFmt { brk: 1 }, s)
+    for h in 1..8u32 { add(mut d, "heading", PFmt { head: h, after: 80 }, head_look(h, s)) }
+    add(mut d, "Contents", PFmt { toc: 9, after: 120 }, head_look(1, s))
+    for t in 1..4u32 { add(mut d, "entry\t$t", PFmt { toc: t, indent: t - 1, after: 60 }, s) }
+    // Three columns: A covers two, B two rows, C a block of two by two.
+    let g = PFmt { after: 0, space: 100, table: 1, cols: 3 }
+    add(mut d, "A", PFmt { cs: 2, fill: 0xD9E2F3, ..g }, s)
+    add(mut d, "more A", PFmt { cs: 2, fill: 0xD9E2F3, ..g }, s)
+    add(mut d, "B", PFmt { col: 2, rs: 2, ..g }, s)
+    add(mut d, "C", PFmt { row: 1, cs: 2, rs: 2, ..g }, s)
+    add(mut d, "", PFmt { row: 2, col: 2, ..g }, Style { size: 40 })
+    add(mut d, "after", f, s)
+    d.next_table = 2
+    add(mut d, "Report\t", PFmt { zone: HEADER, align: RIGHT, border: 1 }, s)
+    add_obj(mut d, Style { field: 1, flags: BOLD })
+    add(mut d, "second line", PFmt { zone: HEADER }, Style { link: url })
+    add(mut d, "", PFmt { zone: FOOTER }, s)
+    add_obj(mut d, Style { field: 1 })
+    add_obj(mut d, Style { field: 2, size: 30 })
+    add(mut d, " first note", PFmt { zone: NOTE, note: 1, after: 0 }, Style { size: 20 })
+    add(mut d, "its end", PFmt { zone: NOTE, note: 1, after: 0, indent: 1 }, Style { size: 20 })
+    add(mut d, "", PFmt { zone: NOTE, note: 2, after: 0 }, Style { size: 20 })
+    d.next_note = 3
+    d.page.cols = 2
+    d.page.paper = 0xFFF8E1
+    d.page.border = true
+    d.page.plain = true
+    d
+}
+
+test "new features survive DOCX" {
+    let d = rich()
+    let back = read_docx(write_docx(d)?)?
+    same_look(d, back)
+    assert !back.lossy
+}
+
+test "new features survive RTF" {
+    let d = rich()
+    let back = read_rtf(write_rtf(d, d.paras))?
+    same_look(d, back)
+    assert !back.lossy
+}
+
+test "pictures in a header survive, and unmarked notes are left out" {
+    let d = rich()
+    let png: Vec<u8> = [0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 40, 0, 0, 0, 20, 8, 6]
+    let blob = d.add_blob(1, move png)
+    let id = d.pic_style(Pic { blob, w: 600, h: 300 }, Style {})
+    for p in 0..d.paras.len() {
+        if d.paras[p].f.zone == HEADER {
+            d.paras[p].text.push(OBJ)
+            d.paras[p].st.push(id)
+        }
+        // The first note's mark goes, so the second becomes the first.
+        if from16(d.paras[p].text).starts_with("noted") {
+            d.paras[p].text.truncate(5)
+            d.paras[p].st.truncate(5)
+            add_note_mark(mut d, p)
+        }
+    }
+    for b in [read_docx(write_docx(d)?)?, read_rtf(write_rtf(d, d.paras))?] {
+        let (notes, pics) = (0u64, 0u64)
+        for q in b.paras {
+            if q.f.zone == NOTE { notes += 1 }
+            for k in q.st { if q.f.zone == HEADER && b.style(k).pic != 0 { pics += 1 } }
+        }
+        assert notes == 1 && pics == 2 && b.next_note == 2
+    }
+}
+
+priv fn add_note_mark(mut d: Doc, p: u64) {
+    let id = d.style_id(Style { note: 2, flags: SUPER })
+    d.paras[p].text.push(OBJ)
+    d.paras[p].st.push(id)
+}
+
+test "the clipboard gets notes but no header or footer" {
+    let d = rich()
+    let part: Vec<Para> = []
+    for p in 0..d.body() { part.push(d.paras[p].clone()) }
+    let back = read_rtf(write_rtf(d, part))?
+    let seen: Vec<u32> = [0, 0, 0, 0]
+    for q in back.paras { seen[q.f.zone.to_u64()] += 1 }
+    assert seen[0].to_u64() == d.body() && seen[1] == 0 && seen[2] == 0 && seen[3] == 3 && back.page.cols == 1
+}
+
+/// A DOCX file with these parts besides the package's own.
+priv fn docx_of(parts: Vec<(str, str)>) -> Vec<u8> {
+    let z = Zipper.new()
+    for x in parts { z.put(x.0, std.bytes.of_str(x.1), true) }
+    z.finish()
+}
+
+test "DOCX written the way Word writes it" {
+    let w = "xmlns:w=\"w\" xmlns:r=\"r\""
+    let rel = "<Relationships><Relationship Id=\"rId4\" Target=\"header2.xml\"/><Relationship Id=\"rId5\" Target=\"https://example.org/\" TargetMode=\"External\"/><Relationship Id=\"rId6\" Target=\"file:///C:/x.exe\" TargetMode=\"External\"/></Relationships>"
+    let styles = "<w:styles $w><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"a\"><w:name w:val=\"Normal\"/><w:pPr><w:spacing w:before=\"40\" w:after=\"200\"/></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"b1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"a\"/><w:pPr><w:spacing w:before=\"480\"/><w:outlineLvl w:val=\"0\"/></w:pPr></w:style><w:style w:type=\"paragraph\" w:styleId=\"v2\"><w:name w:val=\"toc 2\"/></w:style></w:styles>"
+    let nums = "<w:numbering $w><w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"upperRoman\"/><w:lvlText w:val=\"%1.\"/></w:lvl><w:lvl w:ilvl=\"1\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{F0FC}\"/></w:lvl></w:abstractNum><w:num w:numId=\"3\"><w:abstractNumId w:val=\"7\"/></w:num></w:numbering>"
+    let field = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> CODE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>12</w:t></w:r><w:r><w:t>3</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+    let cell = "<w:p><w:r><w:t>TEXT</w:t></w:r></w:p></w:tc>"
+    let (page, visit, toc) = (field.replace("CODE", "PAGE  \\* MERGEFORMAT"), field.replace("CODE", "HYPERLINK &quot;https://example.com/x&quot; \\l &quot;top&quot;"), field.replace("CODE", "PAGEREF _Toc1 \\h"))
+    let head = "<w:hdr $w><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Page </w:t></w:r>$page</w:p></w:tc></w:tr></w:tbl></w:hdr>"
+    let notes = "<w:footnotes $w><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id=\"9\"><w:p><w:r><w:t>unused</w:t></w:r></w:p></w:footnote><w:footnote w:id=\"5\"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> The note.</w:t></w:r></w:p></w:footnote></w:footnotes>"
+    let body = "<w:p><w:pPr><w:pStyle w:val=\"b1\"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>Top</w:t></w:r><w:r><w:footnoteReference w:id=\"5\"/></w:r></w:p>"
+    body.push("<w:p>$visit<w:r><w:t> on</w:t><w:br w:type=\"page\"/><w:t>next</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"v2\"/></w:pPr><w:hyperlink w:anchor=\"_Toc1\"><w:r><w:t>Part</w:t></w:r><w:r><w:tab/></w:r>$toc</w:hyperlink></w:p>")
+    body.push("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"3\"/></w:numPr></w:pPr><w:hyperlink r:id=\"rId5\"><w:r><w:t>one</w:t></w:r></w:hyperlink></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val=\"1\"/><w:numId w:val=\"3\"/></w:numPr></w:pPr><w:r><w:t>two</w:t></w:r></w:p>")
+    // Rows: a wide cell and a tall one; two cells beside it; one short row.
+    body.push("<w:tbl><w:tr><w:tc><w:tcPr><w:tcW w:w=\"1\"/><w:gridSpan w:val=\"2\"/><w:shd w:val=\"clear\" w:fill=\"FF0000\"/></w:tcPr>$cell<w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr>$cell</w:tr><w:tr><w:tc>$cell<w:tc>$cell<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr><w:tr><w:tc>$cell</w:tr></w:tbl>")
+    body.push("<w:p/><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId4\"/><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:cols w:num=\"2\" w:space=\"720\"/><w:titlePg/></w:sectPr>")
+    let doc = "<w:document $w><w:body>$body</w:body></w:document>"
+    let d = read_docx(docx_of([("word/document.xml", doc), ("word/_rels/document.xml.rels", rel.clone()), ("word/styles.xml", styles), ("word/numbering.xml", nums), ("word/header2.xml", head), ("word/footnotes.xml", notes)]))?
+    let text: Vec<str> = []
+    for q in d.paras { text.push(from16(q.text).replace("\u{FFFC}", "#")) }
+    assert std.text.join(text, "|") == "Top#|123 on|next|Part\t123|one|two|TEXT|TEXT|TEXT|TEXT|TEXT||Page #|The note."
+    let f = d.paras[0].f
+    assert f.head == 1 && f.before == 480 && f.after == 200 && d.style(d.paras[0].st[0]).flags == 0
+    let visit_s = d.style(d.paras[1].st[0])
+    assert d.links[visit_s.link.to_u64() - 1] == "https://example.com/x#top" && visit_s.flags == BOLD && d.style(d.paras[1].st[3]).link == 0
+    assert d.paras[1].f.brk == 0 && d.paras[2].f.brk == 1 && d.paras[3].f.brk == 1 && d.paras[3].f.toc == 2
+    assert d.paras[4].f.list == 2 && d.paras[4].f.mark == 4 && d.paras[5].f.list == 1 && d.paras[5].f.mark == 4 && d.paras[5].f.indent == 1
+    assert d.links[d.style(d.paras[4].st[0]).link.to_u64() - 1] == "https://example.org/"
+    let (a, b, c, e) = (d.paras[6].f, d.paras[7].f, d.paras[9].f, d.paras[10].f)
+    assert a.cols == 3 && a.cs == 2 && a.fill == 0xFF0000 && b.col == 2 && b.rs == 2 && c.row == 1 && c.col == 1 && e.row == 2 && e.cs == 3
+    assert d.paras[12].f.zone == HEADER && d.paras[12].f.table == 0 && d.style(d.paras[12].st[5]).field == 1 && d.style(d.paras[12].st[5]).flags == BOLD
+    assert d.page.plain && d.page.cols == 2 && d.next_note == 2 && d.lossy
+    // Links to anything but the web are dropped.
+    let bad = read_docx(docx_of([("word/document.xml", "<w:document $w><w:body><w:p><w:hyperlink r:id=\"rId6\"><w:r><w:t>x</w:t></w:r></w:hyperlink></w:p></w:body></w:document>"), ("word/_rels/document.xml.rels", rel)]))?
+    assert bad.links.len() == 0 && bad.lossy && from16(bad.paras[0].text) == "x"
+}
+
+test "RTF written the way Word writes it" {
+    let src = r"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\colortbl;\red255\green0\blue0;}{\stylesheet{\ql \snext0 Normal;}{\s2\b \sbasedon0 \snext0 heading 2;}{\s31 toc 1;}}\sectd\titlepg\cols2{\header \pard\plain Page {\field{\*\fldinst {\b  PAGE   \\* MERGEFORMAT }}{\fldrslt {\b 1}{2}}}\par}{\headerf \pard first\par}"
+    src.push(r"\pard\plain \s2\sb200\outlinelevel1 Head{\super\chftn {\footnote \pard\plain {\super\chftn} Note{\i  it}}}\par\pard\plain see {\field{\*\fldinst {HYPERLINK \'22http://a.b/\'22}}{\fldrslt {\ul here}}} x{\sub 2}{\uldb d}\page new\par")
+    src.push(r"{\listtext\pard ii.\tab}\pard \fi-360\li720 two\par{\listtext v.\tab}five\par{\listtext o\tab}dot\par\pard\brdrt\brdrs\brdrl\brdrs\brdrb\brdrs\brdrr\brdrs\cbpat1\fi300 boxed\par")
+    // The second row's cells meet the first row's at different places.
+    src.push(r"\trowd\trleft-108\clvmgf\clcbpat1\cellx1000\cellx3000\pard\intbl a\cell b\cell\row\trowd\trleft-108\clvmrg\cellx1000\cellx2000\cellx3000\pard\intbl\cell c\par d\cell e\cell\row\pard end\par}")
+    let d = read_rtf(src)?
+    let text: Vec<str> = []
+    for q in d.paras { text.push(from16(q.text).replace("\u{FFFC}", "#")) }
+    assert std.text.join(text, "|") == "Head#|see here x2d|new|two|five|dot|boxed|a|b|c|d|e|end|Page #|Note it"
+    assert d.paras[0].f.head == 2 && d.paras[0].f.before == 200 && d.style(d.paras[0].st[4]).note == 1
+    assert d.links == ["http://a.b/"] && d.style(d.paras[1].st[4]).link == 1 && d.style(d.paras[1].st[9]).link == 0
+    assert d.style(d.paras[1].st[10]).flags == SUB && d.style(d.paras[1].st[11]).flags == DOUBLE && d.paras[2].f.brk == 1
+    assert d.paras[3].f.mark == 3 && d.paras[4].f.mark == 3 && d.paras[5].f.list == 1 && d.paras[5].f.mark == 1
+    assert d.paras[6].f.border == 2 && d.paras[6].f.shade == 0xFF0000 && d.paras[6].f.first == 300
+    let (a, b, c, e) = (d.paras[7].f, d.paras[8].f, d.paras[9].f, d.paras[11].f)
+    assert a.cols == 3 && a.rs == 2 && a.fill == 0xFF0000 && b.cs == 2 && b.col == 1 && c.row == 1 && c.col == 1 && e.col == 2 && e.cs == 1
+    assert d.paras[13].f.zone == HEADER && d.style(d.paras[13].st[5]).field == 1 && d.style(d.paras[13].st[5]).flags == BOLD
+    assert d.page.plain && d.page.cols == 2 && d.lossy
+}
+
+test "RTF round trip keeps everything" {
+    let d = sample()
+    let back = read_rtf(write_rtf(d, d.paras))?
+    same_look(d, back)
+    assert !back.lossy
+}
+
+test "RTF from other programs" {
+    let src = r"{\rtf1\ansi\deff0{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f5 Courier New;}}{\colortbl;\red255\green0\blue0;}{\stylesheet{\s0 Normal;}}{\*\generator Riched20;}\pard\f0\fs20 Hi \b bold\b0  \cf1 red\cf0\par{\listtext\f3\'b7\tab}\li720 item\par\pard caf\'e9 \u8364?5\f5 x\par}"
+    let d = read_rtf(src)?
+    assert from16(plain_text(d.paras)) == "Hi bold red\r\nitem\r\ncafé €5x"
+    assert d.style(d.paras[0].st[3]).flags == BOLD && d.style(d.paras[0].st[9]).color == 0xFF0000
+    assert d.paras[1].f.list == 1 && d.paras[2].f.list == 0
+}
+
+test "broken RTF never crashes" {
+    let d = sample()
+    let whole = write_rtf(d, d.paras)
+    let n: u64 = 6
+    while n < whole.len() {
+        let r = try read_rtf(whole.view_of()[..n])
+        assert r.is_ok()
+        n += 37
+    }
+    let e = rich()
+    let more = write_rtf(e, e.paras)
+    for k in 6..more.len() { if k % 5 == 0 { assert (try read_rtf(more.view_of()[..k])).is_ok() } }
+    assert (try read_rtf(b"hello")).is_err()
+}
+
+test "text files decode by encoding" {
+    assert from16(decode_text(b"caf\xc3\xa9")) == "café"
+    assert from16(decode_text(b"caf\xe9")) == "café"
+    assert from16(decode_text(b"\xff\xfeh\x00i\x00")) == "hi"
+    let d = read_txt(b"one\r\ntwo\n")
+    assert d.paras.len() == 3 && std.text.from_utf8_lossy(write_txt(d)) == "one\r\ntwo\r\n"
+}
+
+test "image sizes come from the header" {
+    let jpg: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xC0, 0, 17, 8, 0, 50, 0, 80, 3, 1, 2, 3]
+    assert image_size(jpg) == .Some((80, 50))
+}
+
+test "DOCX round trip keeps everything" {
+    let d = sample()
+    let back = read_docx(write_docx(d)?)?
+    same_look(d, back)
+    assert !back.lossy
+}
+
+test "damaged DOCX files are refused, not crashed on" {
+    let whole = write_docx(sample())?
+    for n in 0..40u64 {
+        let cut = whole.len() * n / 40
+        assert (try read_docx(whole.view_of()[..cut])).is_err()
+    }
+}
+
+test "nonsense inside a DOCX never crashes" {
+    let w = "xmlns:w=\"w\" xmlns:r=\"r\""
+    let bodies = [
+        "<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"4000000000\"/><w:vMerge/></w:tcPr></w:tc><w:tc><w:tcPr><w:gridSpan w:val=\"-3\"/></w:tcPr><w:p/></w:tc></w:tr><w:tr><w:trPr><w:gridBefore w:val=\"99999999999\"/></w:trPr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+        "<w:tbl/><w:tbl><w:tr/><w:tr><w:tc/></w:tr></w:tbl><w:r><w:t>loose</w:t></w:r>"
+        "<w:p><w:r><w:fldChar w:fldCharType=\"end\"/><w:fldChar w:fldCharType=\"separate\"/><w:fldChar w:fldCharType=\"begin\"/><w:instrText>HYPERLINK \\l</w:instrText><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
+        "<w:p><w:r><w:footnoteReference/><w:footnoteReference w:id=\"1\"/><w:endnoteReference w:id=\"1\"/><w:br w:type=\"page\"/></w:r></w:p>"
+        "<w:p><w:pPr><w:ind w:left=\"99999999999999\" w:firstLine=\"1e30\"/><w:spacing w:before=\"nan\" w:line=\"1e12\"/></w:pPr></w:p><w:sectPr><w:cols w:num=\"0\"/><w:pgSz/><w:headerReference/></w:sectPr>"
+    ]
+    for b in bodies {
+        let d = read_docx(docx_of([("word/document.xml", "<w:document $w><w:body>$b</w:body></w:document>")]))?
+        assert d.paras.len() > 0
+        // Whatever was made of it can be written again.
+        assert read_docx(write_docx(d)?)?.paras.len() == d.paras.len()
+        assert read_rtf(write_rtf(d, d.paras))?.paras.len() == d.paras.len()
+    }
+}
+
+/// Bytes no packer can shorten much.
+priv fn noise(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let v: u64 = 12345
+    for _ in 0..n {
+        v = (v * 1103515245 + 12345) % 2147483648
+        out.push((v >> 16 & 255).to_u8())
+    }
+    out
+}
+
+/// Text that repeats itself, near and far.
+priv fn wordy(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let k: u64 = 0
+    while out.len() < n {
+        let m = k * k % 977
+        out.push_str("<w:r>line $k has $m</w:r>")
+        k += 1
+    }
+    out
+}
+
+test "packed data unpacks to the same bytes" {
+    let all: Vec<Vec<u8>> = [[], [7], [1, 2, 3], std.bytes.of_str("abcabcabcabcabcabc"), Vec.filled(300, 9), Vec.filled(200000, 0), noise(1000), noise(150000), wordy(5000), wordy(1200000)]
+    for d in all {
+        let p = deflate(d)
+        assert unpack(p, 0, d.len())? == d
+        assert unpack_zlib(pack_zlib(d), d.len())? == d
+        if d.len() > 0 { assert (try unpack(p, 0, d.len() - 1)).is_err() }
+    }
+    assert deflate(wordy(1200000)).len() < 400000
+    // Stored, and with the fixed codes, as other packers write short data.
+    assert unpack([1, 2, 0, 253, 255, 'h', 'i'], 0, 9)? == [104, 105]
+    assert unpack([0x4B, 0x4C, 0x04, 0x02, 0x00], 0, 99)?.len() > 0
+}
+
+test "archives keep their files" {
+    let z = Zipper.new()
+    z.put("a.txt", b"hello hello hello", true)
+    z.put("dir/b", noise(70000), false)
+    z.put("empty", b"", true)
+    let whole = z.finish()
+    let r = Zip.open(whole)?
+    assert r.read("a.txt")? == std.bytes.of_str("hello hello hello") && r.read("dir/b")? == noise(70000) && r.read("empty")?.len() == 0
+    assert r.has("empty") && !r.has("a") && (try r.read("a")).is_err()
+    for k in 0..50u64 { assert (try Zip.open(whole.view_of()[..whole.len() * k / 50])).is_err() }
+}
+
+test "damaged packed data and XML end cleanly" {
+    let p = deflate(wordy(3000))
+    for k in 0..p.len() {
+        assert (try unpack(p.view_of()[..k], 0, 100000)).is_err()
+        let q = p.clone()
+        q[k] = q[k] ^ 0x55
+        let _ = try unpack(q, 0, 100000)
+    }
+    let docx = write_docx(rich())?
+    for k in 0..docx.len() / 7 {
+        let q = docx.clone()
+        q[k * 7] = q[k * 7] ^ 0x15
+        let _ = try read_docx(q)
+    }
+    for t in ["<", "<a", "<a>", "</a>", "<a></b>", "<a b='></a>", "<!--", "<a><![CDATA[x</a>", "<?x"] {
+        let x = Xml.of(std.bytes.of_str(t))
+        let bad = false
+        loop {
+            let b = x.next() catch { _ => {
+                bad = true
+                break
+            } }
+            if b is .None { break }
+        }
+        assert bad
+    }
+}
+
+test "column widths, row heights, indents, tabs and margins survive DOCX and RTF" {
+    let d = Doc.for_load()
+    let s = Style {}
+    d.page = Page { left: 900, right: 1500, top: 1700, bottom: 1300, head: 400, foot: 600, ..Page {} }
+    let tabs = list_no(mut d.tabs, [4000i32, 18001, 24002])
+    add(mut d, "a\tb\tc", PFmt { tabs, indent: 1, shift: 100, right: 700, first: -300 }, s)
+    add(mut d, "out", PFmt { shift: -500, first: 250 }, s)
+    add(mut d, "item", PFmt { list: 1, indent: 1, shift: 90 }, s)
+    let grid = list_no(mut d.grids, [-200i32, 1500, 4000, 2222])
+    for r in 0..2u32 { for c in 0..3u32 { add(mut d, "x", PFmt { after: 0, space: 100, table: 1, row: r, col: c, cols: 3, grid, tall: if r == 1 { 800 } else { 0 } }, s) } }
+    add(mut d, "end", PFmt {}, s)
+    d.finish_load()
+    same_look(d, read_docx(write_docx(d))?)
+    same_look(d, read_rtf(write_rtf(d, d.paras))?)
+}
+
+test "sideways pages survive saving" {
+    let d = mixed_doc()
+    d.page.top = 1700
+    let at = d.open_zone(FOOTER, 0)
+    d.sel = caret_at(Pos { p: at, i: 0 })
+    d.type_text(to16("Foot"))
+    d.finish_load()
+    for kind in 0..2u32 {
+        let b = if kind == 0 { read_docx(write_docx(d)?)? } else { read_rtf(write_rtf(d, d.paras))? }
+        assert !b.lossy && b.page == d.page && b.more == d.more && b.paras.len() == d.paras.len()
+        for p in 0..d.paras.len() {
+            let (x, y) = (b.paras[p].f, d.paras[p].f)
+            assert x.sect == y.sect && x.brk == 0 && x.zone == y.zone && (x.table == 0) == (y.table == 0) && b.paras[p].text == d.paras[p].text
+        }
+    }
+}
+
+test "parts of a DOCX with their own pages" {
+    let w = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""
+    let tall = "<w:pgSz w:w=\"11906\" w:h=\"16838\"/>"
+    let wide = "<w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/>"
+    let body = "<w:p><w:r><w:t>one</w:t></w:r></w:p>"
+    // An empty line that only ends a part, a table straight after it, then a part on the same page.
+    body.push("<w:p><w:pPr><w:sectPr>$tall</w:sectPr></w:pPr></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>")
+    body.push("<w:p><w:pPr><w:sectPr>$wide</w:sectPr></w:pPr><w:r><w:t>three</w:t></w:r></w:p><w:p><w:pPr><w:sectPr>$tall</w:sectPr></w:pPr><w:r><w:t>four</w:t></w:r></w:p>")
+    body.push("<w:p><w:pPr><w:sectPr>$tall</w:sectPr></w:pPr><w:r><w:t>five</w:t></w:r></w:p><w:p><w:r><w:t>six</w:t></w:r></w:p><w:sectPr><w:type w:val=\"continuous\"/>$tall</w:sectPr>")
+    let d = read_docx(docx_of([("word/document.xml", "<w:document $w><w:body>$body</w:body></w:document>")]))?
+    let got: Vec<str> = []
+    for q in d.paras {
+        let (s, b, t) = (from16(q.text), q.f.brk, d.sheet(q.f.sect).w)
+        got.push("$s $b $t")
+    }
+    assert std.text.join(got, "|") == "one 0 11906|two 0 16838|three 0 16838|four 0 11906|five 1 11906|six 0 11906"
+}
+
+test "each part keeps its own header and footer" {
+    provide { Measure.Fixed } {
+        let d = mixed_doc()
+        // The sideways pages and the last ones share a footer; the first pages, moved to settings of
+        // their own, have another and a header nothing else has.
+        let k = d.sect_of(Page { left: 1300, head_no: 2, foot_no: 3, ..d.page })
+        for p in 0..30u64 { d.paras[p].f.sect = k }
+        for x in [(FOOTER, 0u32, "shared"), (FOOTER, 3u32, "first"), (HEADER, 2u32, "top")] {
+            let at = d.open_zone(x.0, x.1)
+            d.sel = caret_at(Pos { p: at, i: 0 })
+            d.type_text(to16(x.2))
+        }
+        assert d.part_nos(FOOTER).len() == 2 && d.part_nos(HEADER).len() == 2
+        for kind in 0..2u32 {
+            let b = if kind == 0 { read_docx(write_docx(d)?)? } else { read_rtf(write_rtf(d, d.paras))? }
+            let l = Layout.new()
+            l.update(mut b)
+            assert !b.lossy && l.pages >= 4
+            for n in 0..l.pages {
+                let g = b.sheet(l.sheet(n).sect)
+                let low = b.part_span(FOOTER, g.foot_no)
+                let up = b.part_span(HEADER, g.head_no)
+                assert low.1 == low.0 + 1
+                let first = b.paras[0].f.sect == l.sheet(n).sect
+                assert from16(b.paras[low.0].text) == (if first { "first" } else { "shared" })
+                assert (if up.0 < up.1 { from16(b.paras[up.0].text) } else { "" }) == (if first { "top" } else { "" })
+                // A click goes to the footer that page shows.
+                let s = l.sheet(n)
+                assert l.hit(b, FOOTER, s.x + 2000, s.y + l.band(n).1 + 200).p == low.0 && l.part_page == n
+            }
+            // Saving again adds nothing.
+            let c = if kind == 0 { read_docx(write_docx(b)?)? } else { read_rtf(write_rtf(b, b.paras))? }
+            assert c.paras.len() == b.paras.len() && c.more == b.more && c.page == b.page
+        }
+    }
+}

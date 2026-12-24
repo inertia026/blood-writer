@@ -1,0 +1,464 @@
+/// Drawing the document: one routine serves the screen, the printer and PDF files.
+namespace writer
+
+/// Where drawing goes: `sc` pixels (or points, for a PDF) per twip, with the document's origin at
+/// `ox`, `oy`. A `clean` view leaves out the caret, selection and other marks for the writer's eyes.
+@derive(Copy)
+pub struct View {
+    sc: f64
+    ox: f64
+    oy: f64
+    clean: bool = false
+    pdf: bool = false
+}
+
+priv fn View.x(v: View, t: i32) -> f64 { v.ox + t.to_f64() * v.sc }
+priv fn View.y(v: View, t: i32) -> f64 { v.oy + t.to_f64() * v.sc }
+
+/// Fills a box given in twips.
+@inline(never)
+priv fn App.box(mut a: App, v: View, l: i32, t: i32, r: i32, b: i32, colour: u32) {
+    if v.pdf { a.pdf.fill(v.x(l), v.y(t), (r - l).to_f64() * v.sc, (b - t).to_f64() * v.sc, colour) } else { a.cv.fill(Rect { l: near(v.x(l)), t: near(v.y(t)), r: near(v.x(r)), b: near(v.y(b)) }, colour) }
+}
+
+/// A line `w` twips thick, never thinner than a pixel, from `l`, `t` across (`len` twips) or down.
+@inline(never)
+priv fn App.stroke(mut a: App, v: View, l: i32, t: i32, len: i32, w: i32, down: bool, colour: u32) {
+    if v.pdf {
+        a.box(v, l, t, if down { l + w } else { l + len }, if down { t + len } else { t + w }, colour)
+        return
+    }
+    let th = std.num.max(near(w.to_f64() * v.sc), 1)
+    let x = near(v.x(l))
+    let y = near(v.y(t))
+    a.cv.fill(if down { Rect { l: x, t: y, r: x + th, b: near(v.y(t + len)) } } else { Rect { l: x, t: y, r: near(v.x(l + len)), b: y + th } }, colour)
+}
+
+@inline(never)
+priv fn App.outline(mut a: App, v: View, l: i32, t: i32, r: i32, b: i32, w: i32, colour: u32) {
+    a.stroke(v, l, t, r - l, w, false, colour)
+    a.stroke(v, l, b, r - l + w, w, false, colour)
+    a.stroke(v, l, t, b - t, w, true, colour)
+    a.stroke(v, r, t, b - t, w, true, colour)
+}
+
+/// A character with its pen at `x` twips and its foot at `y` twips; `px` is the size in pixels.
+priv fn App.letter(mut a: App, v: View, face: u64, c: u32, px: f64, x: i32, y: i32, colour: u32) needs { Measure } {
+    if v.pdf {
+        let g = a.l.fonts.pick(face, c)
+        let fake = a.l.fonts.faces[face].fake
+        a.pdf.glyph(a.l.fonts.files, g.0, g.1, c, px, fake, v.x(x), v.y(y), colour)
+    } else { a.l.fonts.put(mut a.cv, face, c, px, v.x(x), near(v.y(y)), colour, !v.clean) }
+}
+
+/// Automatic text is black, or white on dark paper.
+priv fn App.shown(a: App, colour: u32) -> u32 { if colour == 0 && is_dark(a.d.page.paper) { 0xF2F2F2 } else { colour } }
+
+/// The background around the pages, and the pages themselves.
+pub fn App.draw_desk(mut a: App) needs { Win, Measure } {
+    let t = a.theme()
+    let desk = if a.desk == NO_COLOR { t.desk } else { a.desk }
+    let area = Rect { l: a.left() + a.rule(), t: a.rule(), r: a.w, b: a.bottom() }
+    a.cv.clip = Rect { l: 0, t: 0, r: a.w, b: a.h }
+    a.cv.fill(area, desk)
+    let old = a.cv.limit(area)
+    let o = a.origin()
+    let sc = a.scale()
+    let y0 = ((area.t - o.1).to_f64() / sc).to_i32()
+    let y1 = ((area.b - o.1).to_f64() / sc).to_i32()
+    for g in 0..a.l.pages {
+        let s = a.l.sheet(g)
+        let p = a.d.sheet(s.sect)
+        let (left, top) = (o.0 + near(s.x.to_f64() * sc), o.1 + near(s.y.to_f64() * sc))
+        let q = Rect { l: left, t: top, r: left + near(p.w.to_f64() * sc), b: top + near(p.h.to_f64() * sc) }
+        if q.b < -a.px(20) || q.t > area.b + a.px(20) { continue }
+        a.cv.shadow(Rect { t: q.t + a.px(2), ..q }, a.px(2), a.px(10), if is_dark(desk) { 150 } else { 60 })
+        a.cv.fill(q, a.d.page.paper)
+    }
+    let v = View { sc, ox: o.0.to_f64(), oy: o.1.to_f64() }
+    a.pic_box = Rect {}
+    a.draw_pages(v, y0, y1)
+    let zone = a.d.paras[a.d.sel.b.p].f.zone
+    a.tag = Rect {}
+    if zone == HEADER || zone == FOOTER {
+        // Marks off the part being edited.
+        let s = a.l.sheet(a.l.part_page)
+        let g = a.d.sheet(s.sect)
+        let band = a.l.band(a.l.part_page)
+        let y = s.y + (if zone == HEADER { band.0 - 40 } else { band.1 + 40 })
+        a.stroke(v, s.x, y, g.w.to_i32(), 8, false, t.accent)
+        // The label hangs off the outer side of the header or footer, clear of its text.
+        let ty = if zone == HEADER { near(v.y(s.y + g.head.to_i32())) - a.px(23) } else { near(v.y(s.y + g.h.to_i32() - g.foot.to_i32())) + a.px(3) }
+        let right = near(v.x(s.x + g.w.to_i32())) - a.px(6)
+        let tag = Rect { l: right - a.px(324), t: ty, r: right, b: ty + a.px(20) }
+        a.tag = tag
+        let name = if zone == HEADER { "Header" } else { "Footer" }
+        let where = if a.d.part_nos(zone).len() > 1 { "pages like this" } else { "every page" }
+        a.cv.round(tag, a.px(5), t.accent, t.accent2)
+        a.label(Rect { l: tag.l + a.px(8), ..tag }, 11, true, 0, "$name on $where  ·  drag to move  ·  Esc to finish", 0xFFFFFF)
+    }
+    a.draw_caret(v)
+    let th = a.thumb()
+    if th.1 > 0 {
+        let grip = mix(desk, if is_dark(desk) { 0xFFFFFF } else { 0 }, if a.drag == Drag.Scroll { 130 } else { 70 })
+        a.cv.round(Rect { l: a.w - a.px(11), t: th.0 + 2, r: a.w - a.px(4), b: th.0 + th.1 - 2 }, a.px(4), grip, grip)
+    }
+    a.cv.clip = old
+}
+
+priv fn App.draw_caret(mut a: App, v: View) needs { Win, Measure } {
+    if !a.caret_on || a.typing_in is .Some(_) || !a.d.sel.is_empty() || a.dialog.ask != Ask.None { return }
+    let c = a.l.caret(a.d, a.d.sel.b)
+    let x = near(v.x(c.0))
+    let ink = if is_dark(a.d.page.paper) { 0xFFFFFF } else { 0x101010 }
+    a.cv.fill(Rect { l: x, t: near(v.y(c.1)), r: x + std.num.max(a.px(1), 1) + (if a.dpi > 120 { 1 } else { 0 }), b: near(v.y(c.1 + c.2)) }, ink)
+}
+
+/// Draws everything on the pages between `y0` and `y1`.
+pub fn App.draw_pages(mut a: App, v: View, y0: i32, y1: i32) needs { Win, Measure } {
+    let grey: u32 = if is_dark(a.d.page.paper) { 0x8A8F9C } else { 0x9AA0AC }
+    for i in 0..a.l.cells.len() {
+        let b = a.l.cells[i]
+        if b.y + b.h < y0 || b.y > y1 { continue }
+        let fill = a.d.paras[b.p0].f.fill
+        if fill != NO_COLOR { a.box(v, b.x, b.y, b.x + b.w, b.y + b.h, fill) }
+        a.outline(v, b.x, b.y, b.x + b.w, b.y + b.h, 10, grey)
+    }
+    for i in 0..a.l.rules.len() {
+        let r = a.l.rules[i]
+        if r.1 >= y0 && r.1 <= y1 { a.stroke(v, r.0, r.1, 2880, 10, false, grey) }
+    }
+    for g in a.l.page_at(y0)..a.l.page_at(y1) + 1 {
+        let s = a.l.sheet(g)
+        let q = a.d.sheet(s.sect)
+        if q.border { a.outline(v, s.x + 400, s.y + 400, s.x + q.w.to_i32() - 400, s.y + q.h.to_i32() - 400, 20, a.shown(0x404A5C)) }
+        if g == 0 && q.plain && v.clean { continue }
+        a.l.show_parts(a.d, g)
+        for z in [HEADER, FOOTER] {
+            let k = a.d.part_span(z, q.part(z))
+            for p in k.0..k.1 { a.draw_para(v, p, s.y, y0, y1) }
+        }
+    }
+    a.l.show_parts(a.d, a.l.part_page)
+    for p in 0..a.d.paras.len() {
+        let z = a.d.paras[p].f.zone
+        if z == BODY || z == NOTE { a.draw_para(v, p, 0, y0, y1) }
+    }
+}
+
+/// Draws a paragraph's lines, moved down `dy`.
+priv fn App.draw_para(mut a: App, v: View, p: u64, dy: i32, y0: i32, y1: i32) needs { Win, Measure } {
+    let count = a.l.pl[p].lines.len()
+    if count == 0 { return }
+    let first = a.l.pl[p].lines[0]
+    let last = a.l.pl[p].lines[count - 1]
+    if last.y + last.h + dy < y0 && first.y + dy < y0 || first.y + dy > y1 && last.y + dy > y1 { return }
+    let f = a.d.paras[p].f
+    let room = a.l.pl[p].w
+    if f.shade != NO_COLOR || f.border != 0 {
+        // One box for each run of lines that stay together on a page or column.
+        let k: u64 = 0
+        while k < count {
+            let a0 = a.l.pl[p].lines[k]
+            let j = k
+            while j + 1 < count && a.l.pl[p].lines[j + 1].cx == a0.cx && a.l.pl[p].lines[j + 1].y == a.l.pl[p].lines[j].y + a.l.pl[p].lines[j].h { j += 1 }
+            let l = a.l.pl[p].x + a0.cx + f.indent.to_i32() * 360 + f.shift + std.num.min(f.lead(), 0) - 80
+            let r = a.l.pl[p].x + a0.cx + room - f.right + 80
+            let t = a0.y + dy
+            let b = a.l.pl[p].lines[j].y + a.l.pl[p].lines[j].h + dy
+            // Neighbours of the same kind join up.
+            let up = p > 0 && k == 0 && a.d.paras[p - 1].f.shade == f.shade && a.d.paras[p - 1].f.border == f.border && a.d.paras[p - 1].f.same_zone(f)
+            let top = if up { t } else { t - 30 }
+            if f.shade != NO_COLOR { a.box(v, l, top, r, b + 30, f.shade) }
+            let ink = a.shown(0x5B6475)
+            if f.border == 2 { a.outline(v, l, top, r, b + 30, 10, ink) }
+            if f.border == 1 && j + 1 == count { a.stroke(v, a.l.pl[p].x + a0.cx, b + 20, room - f.right, 14, false, ink) }
+            k = j + 1
+        }
+    }
+    let lo = a.d.sel.lo()
+    let hi = a.d.sel.hi()
+    let sel = !v.clean && !a.d.sel.is_empty() && p >= lo.p && p <= hi.p
+    // Header and footer selections show on the page being edited.
+    if dy != a.l.part_y(f.zone) { sel = false }
+    let pick = mix(a.d.page.paper, a.theme().accent, 80)
+    for k in 0..count {
+        let ln = a.l.pl[p].lines[k]
+        let y = ln.y + dy
+        if y + ln.h < y0 || y > y1 { continue }
+        let xs = a.l.xs(a.d, p, k)
+        let i = ln.s
+        while i < ln.e {
+            let id = a.d.paras[p].st[i]
+            let j = i
+            while j < ln.e && a.d.paras[p].st[j] == id { j += 1 }
+            let s = a.d.style(id)
+            if s.hi != NO_COLOR && s.pic == 0 { a.box(v, xs[i - ln.s], y, xs[j - ln.s], y + ln.h, s.hi) }
+            i = j
+        }
+        if sel {
+            let s0 = if p == lo.p { std.num.clamp(lo.i, ln.s, ln.e) } else { ln.s }
+            let s1 = if p == hi.p { std.num.clamp(hi.i, ln.s, ln.e) } else { ln.e }
+            let tail: i32 = if p < hi.p && k + 1 == count { 90 } else { 0 }
+            if s1 > s0 || tail > 0 { a.box(v, xs[s0 - ln.s], y, xs[s1 - ln.s] + tail, y + ln.h, pick) }
+        }
+        let page = a.l.page_at(y) + 1
+        if k == 0 && (f.list != 0 || f.zone == NOTE) { a.draw_marker(v, p, y + ln.asc, page, ln.cx) }
+        a.draw_line(v, p, k, dy, page, xs)
+        if !v.clean && a.spell_on {
+            for b in 0..a.l.pl[p].bad.len() {
+                let w = a.l.pl[p].bad[b]
+                let s0 = std.num.max(w.s, ln.s)
+                let s1 = std.num.min(w.e, ln.e)
+                // The word being typed is left alone until the caret leaves it.
+                let typing = a.d.sel.is_empty() && lo.p == p && lo.i == w.e
+                if s0 < s1 && !typing { a.wave(near(v.x(xs[s0 - ln.s])), near(v.x(xs[s1 - ln.s])), near(v.y(y + ln.asc)) + a.px(3)) }
+            }
+        }
+    }
+}
+
+priv fn App.draw_line(mut a: App, v: View, p: u64, k: u64, dy: i32, page: i32, xs: Vec<i32>) needs { Win, Measure } {
+    let ln = a.l.pl[p].lines[k]
+    let base = ln.y + ln.asc + dy
+    let count = a.l.pl[p].lines.len()
+    let i = ln.s
+    while i < ln.e {
+        let id = a.d.paras[p].st[i]
+        let j = i
+        while j < ln.e && a.d.paras[p].st[j] == id { j += 1 }
+        let s = a.d.style(id)
+        let face = a.l.fonts.face(a.d.fonts[s.font.to_u64()], s.flags & (BOLD | ITALIC))
+        let px = s.drawn().to_f64() * 10.0 * v.sc
+        let y = base - s.lift()
+        let ink = a.shown(s.color)
+        if s.link != 0 && s.color == 0 { ink = if is_dark(a.d.page.paper) { 0x8AB4FF } else { 0x1D4ED8 } }
+        let q = i
+        while q < j {
+            let c = a.d.paras[p].text[q]
+            let x = xs[q - ln.s]
+            if c == OBJ && s.pic != 0 { a.draw_picture(v, p, q, x, base) } else if c == OBJ {
+                let pen = x
+                for u in scalars(a.l.stand_in(s, page)) {
+                    a.letter(v, face, u, px, pen, y, ink)
+                    pen += near(a.l.fonts.advance(face, u) * s.drawn().to_f64() * 10.0)
+                }
+            } else if c == 9 {
+                if a.d.paras[p].f.toc != 0 && a.d.paras[p].f.toc != 9 {
+                    // Dots lead to the page number.
+                    let dot = near(a.l.fonts.advance(face, '.') * s.size.to_f64() * 10.0) + 30
+                    let at = (x / dot + 2) * dot
+                    while at + dot < xs[q + 1 - ln.s] {
+                        a.letter(v, face, '.', px, at, y, a.shown(0x8892A6))
+                        at += dot
+                    }
+                }
+                if a.marks && !v.clean { a.letter(v, face, 0x2192, px * 0.8, x + 60, y, 0x8FB3FF) }
+            } else if c > 32 && !is_low(c) {
+                let u = scalar_at(a.d.paras[p].text, q).0
+                a.letter(v, face, u, px, x, y, ink)
+            } else if c == 32 && a.marks && !v.clean { a.letter(v, face, 0xB7, px, (x + xs[q + 1 - ln.s]) / 2 - 30, y, 0x8FB3FF) }
+            q += 1
+        }
+        let em = s.size.to_i32() * 10
+        let (x0, x1) = (xs[i - ln.s], xs[j - ln.s])
+        let w = em / 18
+        if s.pic == 0 && (s.flags & UNDERLINE != 0 || s.link != 0) { a.stroke(v, x0, base + em / 9, x1 - x0, w, false, ink) }
+        if s.pic == 0 && s.flags & DOUBLE != 0 {
+            a.stroke(v, x0, base + em / 12, x1 - x0, w * 2 / 3, false, ink)
+            a.stroke(v, x0, base + em / 12 + w * 2, x1 - x0, w * 2 / 3, false, ink)
+        }
+        if s.pic == 0 && s.flags & STRIKE != 0 { a.stroke(v, x0, y - em * 26 / 100, x1 - x0, w, false, ink) }
+        if v.pdf && s.link != 0 {
+            let url = a.d.links[s.link.to_u64() - 1].clone()
+            a.pdf.link(v.x(x0), v.y(ln.y + dy), (x1 - x0).to_f64() * v.sc, ln.h.to_f64() * v.sc, url)
+        }
+        i = j
+    }
+    if a.marks && !v.clean && k + 1 == count {
+        let s = a.d.style(a.d.paras[p].end)
+        let face = a.l.fonts.face("Segoe UI", 0)
+        a.letter(v, face, 0xB6, s.size.to_f64() * 8.0 * v.sc, xs[ln.e - ln.s] + 30, base, 0x8FB3FF)
+    }
+}
+
+/// A bullet, list number or footnote number, left of the text.
+priv fn App.draw_marker(mut a: App, v: View, p: u64, base: i32, page: i32, cx: i32) needs { Measure } {
+    let f = a.d.paras[p].f
+    let id = if a.d.paras[p].st.len() > 0 { a.d.paras[p].st[0] } else { a.d.paras[p].end }
+    let s = a.d.style(id)
+    let left = a.l.pl[p].x + cx + f.left()
+    let y = base
+    let size = s.drawn().to_f64() * 10.0
+    let t = ""
+    if f.zone == NOTE && f.list == 0 {
+        if p > 0 && a.d.paras[p - 1].f.same_zone(f) { return }
+        t = a.l.stand_in(Style { note: f.note, ..s }, page)
+        y -= s.size.to_i32() * 34 / 10
+        size = size * 0.65
+        left -= 220
+    } else {
+        t = if f.list == 1 { BULLETS[std.num.min(f.mark, 5).to_u64()].clone() } else { list_number(a.l.pl[p].num, f.mark) }
+        left -= 360
+    }
+    let face = a.l.fonts.face(a.d.fonts[s.font.to_u64()], s.flags & BOLD)
+    for u in scalars(t) {
+        a.letter(v, face, u, size * v.sc, left, y, a.shown(s.color))
+        left += near(a.l.fonts.advance(face, u) * size)
+    }
+}
+
+priv fn App.draw_picture(mut a: App, v: View, p: u64, i: u64, x: i32, base: i32) needs { Win, Measure } {
+    let id = a.d.paras[p].st[i]
+    let z = a.d.pic_size(id, a.d.paras[p].f.inner(a.l.pl[p].w), a.d.paras[p].f.sect)
+    let blob = a.d.pics[a.d.style(id).pic.to_u64() - 1].blob.to_u64()
+    a.decode(blob)
+    if v.pdf {
+        if a.pics[blob].w > 0 { a.pdf.picture(blob, a.d.blobs[blob].kind, a.d.blobs[blob].data, a.pics[blob], v.x(x), v.y(base - z.1), z.0.to_f64() * v.sc, z.1.to_f64() * v.sc) }
+        return
+    }
+    let q = Rect { l: near(v.x(x)), t: near(v.y(base - z.1)), r: near(v.x(x + z.0)), b: near(v.y(base)) }
+    let (w, h) = (q.w(), q.h())
+    if w < 1 || h < 1 { return }
+    if a.pics[blob].w == 0 {
+        a.cv.fill(q, 0xE8EAF0)
+        a.cv.frame(q, 1, 0x9AA0AC)
+        return
+    }
+    let k: u64 = 0
+    while k < a.sized.len() && !(a.sized[k].0 == blob && a.sized[k].1.w == w && a.sized[k].1.h == h) { k += 1 }
+    if k == a.sized.len() {
+        if k > 12 { a.sized = [] }
+        k = a.sized.len()
+        a.sized.push((blob, a.pics[blob].sized(w, h)))
+    }
+    a.cv.picture(q.l, q.t, a.sized[k].1)
+    if !v.clean && a.d.picked_pic() == .Some(Pos { p, i }) {
+        a.pic_box = q
+        let ink = a.theme().accent
+        let b = if a.drag == Drag.Picture { Rect { r: q.l + a.pic_drag_w, b: q.t + a.pic_drag_w * h / w, ..q } } else { q }
+        a.cv.frame(b.pad(-2), 2, ink)
+        let g = a.px(6)
+        a.cv.round(Rect { l: b.r - g, t: b.b - g, r: b.r + g, b: b.b + g }, g, 0xFFFFFF, 0xFFFFFF)
+        a.cv.ring(Rect { l: b.r - g, t: b.b - g, r: b.r + g, b: b.b + g }, g, 2.0, ink)
+    }
+}
+
+/// The red squiggle under a misspelled word.
+priv fn App.wave(mut a: App, x0: i32, x1: i32, y: i32) {
+    let q = std.num.max(a.px(2), 2)
+    for x in x0..x1 {
+        let at = (x - x0) % (q * 2)
+        let up = if at < q { at } else { 2 * q - at }
+        a.cv.tint(Rect { l: x, t: y - up, r: x + 1, b: y - up + 1 + q / 3 }, 0xE5303A, 230)
+    }
+}
+
+// ---- Paper and PDF ---------------------------------------------------------------------------
+
+/// Pages `first` to `last`, counted from 1, as a PDF file.
+pub fn App.make_pdf(mut a: App, first: i32, last: i32) -> Vec<u8> needs { Win, Measure } {
+    a.l.update(mut a.d)
+    a.pdf = Pdf.new(1.0, 1.0)
+    for g in first - 1..last {
+        let s = a.l.sheet(g)
+        let q = a.d.sheet(s.sect)
+        let (w, h) = (q.w.to_i32(), q.h.to_i32())
+        a.pdf.w = w.to_f64() / 20.0
+        a.pdf.h = h.to_f64() / 20.0
+        let v = View { sc: 0.05, ox: -s.x.to_f64() * 0.05, oy: -s.y.to_f64() * 0.05, clean: true, pdf: true }
+        if q.paper != 0xFFFFFF { a.box(v, s.x, s.y, s.x + w, s.y + h, q.paper) }
+        a.draw_pages(v, s.y, s.y + h)
+        a.pdf.end_page()
+    }
+    let out = a.pdf.finish(a.l.fonts.files)
+    a.pdf = Pdf.new(1.0, 1.0)
+    out
+}
+
+/// The installed printers, the usual one first.
+pub fn printer_names() -> Vec<str> needs { Win } {
+    let out: Vec<str> = []
+    let name: Vec<u16> = Vec.filled(260, 0)
+    let n: u32 = 260
+    if Win.main_printer(mut name.view_of_mut(), mut n) != 0 { out.push(from16(name)) }
+    let buf = Vec.zeroed_u8(65536)
+    let need: u32 = 0
+    let count: u32 = 0
+    // Level 4 entries are a name pointer, a server pointer and a number: 24 bytes each.
+    if Win.printers(6, 0, 4, mut buf.view_of_mut(), 65536, mut need, mut count) != 0 {
+        for i in 0..count.to_u64() {
+            let at: u64 = 0
+            for k in 0..8u64 { at = at + (buf[i * 24 + k].to_u64() << (k * 8)) }
+            let s = from16(read16(at, 260))
+            if s != "" && !out.contains(s) { out.push(s) }
+        }
+    }
+    out
+}
+
+/// Asks the printer for paper that suits the page. Field flags are at byte 72, the direction at 76
+/// and the paper size at 78.
+@inline(never)
+priv fn Page.ask_paper(g: Page, mut mode: Vec<u8>) {
+    mode[72] = mode[72] | 1
+    mode[76] = if g.w > g.h { 2 } else { 1 }
+    mode[77] = 0
+    let short = std.num.min(g.w, g.h)
+    let long = std.num.max(g.w, g.h)
+    let paper: u8 = if short == 12240 && long == 15840 { 1 } else if short == 12240 { 5 } else if short == 11906 { 9 } else if short == 8391 { 11 } else if short == 16838 { 8 } else { 0 }
+    if paper != 0 {
+        mode[72] = mode[72] | 2
+        mode[78] = paper
+        mode[79] = 0
+    }
+}
+
+/// Prints pages `first` to `last` on a printer.
+pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: i32) -> bool needs { Win, Measure } {
+    let who = wide(printer)
+    let none = Vec.zeroed_u8(1)
+    let size = Win.printer_setup(0, 0, who, mut none.view_of_mut(), 0, 0)
+    if size <= 0 || size > 100000 { return false }
+    let mode = Vec.zeroed_u8(size.to_u64())
+    let _ = Win.printer_setup(0, 0, who, mut mode.view_of_mut(), 0, 2)
+    let now = a.d.sheet(a.l.sheet(first - 1).sect)
+    now.ask_paper(mut mode)
+    let dc = Win.printer_dc(wide("WINSPOOL"), who, 0, mode)
+    if dc == 0 { return false }
+    let name = keep16(wide(APP))
+    let ok = Win.start_doc(dc, DocInfo { name }) > 0
+    // Pages are drawn at up to 300 dots an inch and enlarged by the printer beyond that.
+    let dots = Win.caps(dc, 88).to_f64()
+    let sc = std.f64.min(dots, 300.0) / 1440.0
+    let grow = dots / 1440.0
+    let screen = std.mem.replace(mut a.cv, Canvas.new(1, 1))
+    for _ in 0..copies {
+        for g in first - 1..last {
+            let s = a.l.sheet(g)
+            let q = a.d.sheet(s.sect)
+            let w = near(q.w.to_f64() * sc)
+            let h = near(q.h.to_f64() * sc)
+            if ok && q != now {
+                now = q
+                q.ask_paper(mut mode)
+                ok = Win.reset_dc(dc, mode) != 0
+            }
+            if ok && (a.cv.w != w || a.cv.h != h) { a.cv = Canvas.new(w, h) }
+            if !ok || Win.start_page(dc) <= 0 {
+                ok = false
+                break
+            }
+            a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, q.paper)
+            a.draw_pages(View { sc, ox: -s.x.to_f64() * sc, oy: -s.y.to_f64() * sc, clean: true }, s.y, s.y + q.h.to_i32())
+            let _ = Win.print_pixels(dc, -Win.caps(dc, 112), -Win.caps(dc, 113), near(q.w.to_f64() * grow), near(q.h.to_f64() * grow), 0, 0, w, h, a.cv.px, BitmapInfo { w, h: -h }, 0, 0x00CC0020)
+            let _ = Win.end_page(dc)
+        }
+    }
+    a.cv = move screen
+    if ok { ok = Win.end_doc(dc) > 0 } else { let _ = Win.abort_doc(dc) }
+    let _ = Win.delete_dc(dc)
+    free_mem(name)
+    a.l.fonts.forget()
+    ok
+}

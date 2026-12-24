@@ -1,0 +1,1026 @@
+/// Breaking paragraphs into lines and lines into pages. All distances are twips (1/1440 inch), so
+/// the same layout serves the screen at any zoom and the printer.
+namespace writer
+
+pub const PAGE_GAP: i32 = 300
+pub const CELL_PAD: i32 = 100
+priv const TAB: i32 = 720
+priv const STEP: i32 = 360
+
+priv struct Face {
+    font: u32
+    size: u32
+    flags: u32
+    /// Its number in `fonts`.
+    id: u64
+    asc: i32
+    desc: i32
+    /// 256 blocks of 256 widths, each filled when first needed.
+    blocks: Vec<Vec<i32>>
+}
+
+/// `y` is the line's absolute top, counting pages stacked with gaps. `gap` is the extra space a
+/// justified line shares between its `spaces` spaces.
+@derive(Copy)
+pub struct Line {
+    s: u64
+    e: u64
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+    asc: i32 = 0
+    gap: i32 = 0
+    spaces: i32 = 0
+    /// Left edge of the text column the line fell into, from the paragraph's `x`.
+    cx: i32 = 0
+}
+
+/// A misspelled range.
+@derive(Copy)
+pub struct Bad {
+    s: u64
+    e: u64
+}
+
+pub struct PLay {
+    ok: bool = false
+    w: i32 = 0
+    lines: Vec<Line>
+    /// Absolute left edge of the text area.
+    x: i32 = 0
+    num: u32 = 0
+    spelled: bool = false
+    bad: Vec<Bad>
+    /// Footnote marks: the line each is on and the note's number.
+    notes: Vec<(u64, u32)>
+    /// The notes marked anywhere in the text, known before it is broken into lines.
+    marks: Vec<u32>
+    /// Holds a page number or page count.
+    fields: bool = false
+}
+
+/// One table cell: the paragraphs from `p0` to `p1` in a box.
+@derive(Copy)
+pub struct CellBox {
+    p0: u64
+    p1: u64
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32
+}
+
+pub struct Layout {
+    fonts: Fonts
+    pl: Vec<PLay>
+    cells: Vec<CellBox>
+    /// Footnotes in the order their marks appear.
+    order: Vec<u32>
+    /// Where the line above each group of footnotes goes.
+    rules: Vec<(i32, i32)>
+    /// For each kind of page settings, the tops of the text and of the footer area within a page.
+    bands: Vec<(i32, i32)>
+    /// Where each page is and the width of the widest.
+    sheets: Vec<Sheet>
+    widest: i32 = 12240
+    /// The page settings the header and footer are laid out for now, from the page's own top.
+    fitted: u32 = 0
+    /// The page whose header or footer is being edited.
+    part_page: i32 = 0
+    faces: Vec<Face>
+    /// Face index plus one for each document style.
+    by_style: Vec<u32>
+    pages: i32 = 1
+    /// The page settings of the last update.
+    setups: Vec<Page>
+}
+
+/// One page: its top left corner among the stacked pages and its settings' number.
+@derive(Copy)
+pub struct Sheet {
+    x: i32 = 0
+    y: i32 = 0
+    sect: u32 = 0
+}
+
+pub fn Layout.new() -> Layout { Layout { fonts: Fonts.new(), pl: [], cells: [], order: [], rules: [], faces: [], by_style: [], bands: [], sheets: [], setups: [] } }
+
+priv fn PLay.fresh() -> PLay { PLay { lines: [], bad: [], notes: [], marks: [] } }
+
+priv fn Layout.face(mut l: Layout, d: Doc, style: u16) -> u64 needs { Measure } {
+    let k = style.to_u64()
+    while l.by_style.len() <= k { l.by_style.push(0) }
+    if l.by_style[k] != 0 { return l.by_style[k].to_u64() - 1 }
+    let s = d.style(style)
+    let bi = s.flags & (BOLD | ITALIC)
+    s.size = s.drawn()
+    let f: u64 = 0
+    while f < l.faces.len() && !(l.faces[f].font == s.font && l.faces[f].size == s.size && l.faces[f].flags == bi) { f += 1 }
+    if f == l.faces.len() {
+        let u = l.fonts.face(d.fonts[s.font.to_u64()], bi)
+        let v = l.fonts.vertical(u)
+        let em = s.size.to_f64() * 10.0
+        let blocks: Vec<Vec<i32>> = Vec.with_capacity(256)
+        for _ in 0..256u64 { blocks.push([]) }
+        l.faces.push(Face { font: s.font, size: s.size, flags: bi, id: u, asc: near(v.0 * em), desc: near(v.1 * em), blocks: move blocks })
+    }
+    l.by_style[k] = f.to_u32() + 1
+    f
+}
+
+/// The size characters are drawn at; raised and lowered ones are smaller.
+pub fn Style.drawn(s: Style) -> u32 { if s.flags & (SUPER | SUB) != 0 { std.num.max(s.size * 13 / 20, 2) } else { s.size } }
+
+/// How far above the line characters sit, in twips.
+pub fn Style.lift(s: Style) -> i32 {
+    if s.flags & SUPER != 0 { s.size.to_i32() * 34 / 10 } else if s.flags & SUB != 0 { -(s.size.to_i32() * 14 / 10) } else { 0 }
+}
+
+/// The text a footnote mark or page field shows; `page` counts from 1.
+pub fn Layout.stand_in(l: Layout, s: Style, page: i32) -> str {
+    if s.note != 0 {
+        for i in 0..l.order.len() {
+            if l.order[i] == s.note {
+                let n = i + 1
+                return "$n"
+            }
+        }
+        return "*"
+    }
+    let pages = l.pages
+    if s.field == 1 { "$page" } else { "$pages" }
+}
+
+/// Width of character `c` in `face`.
+priv fn Layout.char_w(mut l: Layout, d: Doc, face: u64, c: u16) -> i32 needs { Measure } {
+    if c >= 0xD800 && c <= 0xDFFF {
+        return if c < 0xDC00 { l.faces[face].size.to_i32() * 13 } else { 0 }
+    }
+    if c == 0x200D || (c >= 0xFE00 && c <= 0xFE0F) { return 0 }
+    let b = (c >> 8).to_u64()
+    if l.faces[face].blocks[b].len() == 0 {
+        let out: Vec<i32> = Vec.filled(256, 0)
+        let id = l.faces[face].id
+        let em = l.faces[face].size.to_f64() * 10.0
+        for i in 0..256u64 { out[i] = near(l.fonts.advance(id, (b * 256 + i).to_u32()) * em) }
+        l.faces[face].blocks[b] = move out
+    }
+    l.faces[face].blocks[b][(c & 255).to_u64()]
+}
+
+/// A picture's size, shrunk to fit `room`.
+pub fn Doc.pic_size(d: Doc, style: u16, room: i32, sect: u32) -> (i32, i32) {
+    let s = d.style(style)
+    if s.pic == 0 { return (0, 0) }
+    let p = d.pics[s.pic.to_u64() - 1]
+    let g = d.sheet(sect)
+    let tall = std.num.max(g.h.to_i64() - g.top.to_i64() - g.bottom.to_i64() - 400, 400)
+    let w = p.w.to_i64()
+    let h = p.h.to_i64()
+    if w > room.to_i64() {
+        h = std.num.max(h * room.to_i64() / w, 1)
+        w = room.to_i64()
+    }
+    if h > tall {
+        w = std.num.max(w * tall / h, 1)
+        h = tall
+    }
+    (w.to_i32(), h.to_i32())
+}
+
+/// The left offset of a paragraph's text inside its column.
+pub fn PFmt.left(f: PFmt) -> i32 { f.indent.to_i32() * STEP + f.shift + (if f.list != 0 { STEP } else if f.zone == NOTE { 220 } else { 0 }) }
+
+/// Files may hold cells past the last column; those sit at the table's end.
+priv fn edge_no(edges: Vec<i32>, k: u32) -> i32 { edges[std.num.min(k.to_u64(), edges.len() - 1)] }
+
+/// Extra indent of the first line, negative when it hangs out; list items have none.
+pub fn PFmt.lead(f: PFmt) -> i32 { if f.list != 0 || f.zone == NOTE { 0 } else { f.first } }
+
+/// Width left for text in a column `w` wide.
+pub fn PFmt.inner(f: PFmt, w: i32) -> i32 { std.num.max(w - f.left() - f.right, 200) }
+
+/// Width of unit `i` when it starts `x` twips into a line that itself starts `from` twips into the
+/// column.
+priv fn Layout.unit_w(mut l: Layout, d: Doc, p: u64, i: u64, x: i32, room: i32, from: i32) -> i32 needs { Measure } {
+    let c = d.paras[p].text[i]
+    if c == 9 {
+        if d.paras[p].f.toc == 0 || d.paras[p].f.toc == 9 {
+            let at = x + from
+            let f = d.paras[p].f
+            // The next stop set by hand, the edge a first line hangs out from, or the next even one.
+            let best: i32 = 0x7FFFFFFF
+            let side: i32 = 0
+            if f.tabs != 0 && f.tabs.to_u64() <= d.tabs.len() {
+                for t in d.tabs[f.tabs.to_u64() - 1] {
+                    if t >> 2 > at + 10 && t >> 2 < best {
+                        best = t >> 2
+                        side = t & 3
+                    }
+                }
+            }
+            if f.lead() < 0 && at + 10 < f.left() && f.left() <= best {
+                best = f.left()
+                side = 0
+            }
+            if best != 0x7FFFFFFF && side == 0 { return best - at }
+            if best != 0x7FFFFFFF {
+                // The text up to the next tab is centred on the stop or ends at it.
+                let rest: i32 = 0
+                let k = i + 1
+                while k < d.paras[p].text.len() && d.paras[p].text[k] != 9 && rest < room {
+                    rest += l.unit_w(d, p, k, 0, room, 0)
+                    k += 1
+                }
+                return std.num.max(std.num.min(best, f.left() + room) - at - (if side == 1 { rest / 2 } else { rest }), 60)
+            }
+            return TAB - ((at % TAB) + TAB) % TAB
+        }
+        // In a table of contents the page number goes to the right edge.
+        let rest: i32 = 0
+        for k in i + 1..d.paras[p].text.len() { if d.paras[p].text[k] != 9 { rest += l.unit_w(d, p, k, 0, room, 0) } }
+        return std.num.max(room - x - rest, 100)
+    }
+    let id = d.paras[p].st[i]
+    let f = l.face(d, id)
+    if c == OBJ {
+        let s = d.style(id)
+        if s.pic != 0 { return d.pic_size(id, room, d.paras[p].f.sect).0 }
+        if s.note == 0 && s.field == 0 { return 0 }
+        let w: i32 = 0
+        // Page numbers get room for the longest one.
+        for u in to16(l.stand_in(s, l.pages)) { w += l.char_w(d, f, u) }
+        return w
+    }
+    l.char_w(d, f, c)
+}
+
+priv fn wide_script(c: u16) -> bool { (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xFF00 && c <= 0xFF60) }
+
+/// Breaks paragraph `p` into lines for a column `w` wide.
+priv fn Layout.break_para(mut l: Layout, d: Doc, p: u64, w: i32) needs { Measure } {
+    let n = d.paras[p].text.len()
+    let f = d.paras[p].f
+    let room = f.inner(w)
+    let lines: Vec<Line> = []
+    let s: u64 = 0
+    let i: u64 = 0
+    let x: i32 = 0
+    // The last place the line may end, and the width of the ink up to there.
+    let brk: u64 = 0
+    let brk_ink: i32 = 0
+    let ink: i32 = 0
+    while i < n {
+        let c = d.paras[p].text[i]
+        let cw = l.unit_w(d, p, i, x, room, f.left() + (if s == 0 { f.lead() } else { 0 }))
+        let space = c == 32 || c == 9
+        if x + cw > room - (if s == 0 { f.lead() } else { 0 }) && !(c == 32) && i > s {
+            let e = if brk > s { brk } else { i }
+            lines.push(Line { s, e, w: if brk > s { brk_ink } else { ink } })
+            s = e
+            i = e
+            x = 0
+            ink = 0
+            brk = e
+            brk_ink = 0
+            continue
+        }
+        if wide_script(c) && i > s {
+            brk = i
+            brk_ink = ink
+        }
+        x += cw
+        if !space { ink = x }
+        i += 1
+        if space || c == '-' || c == 0x2014 || c == 0x2013 || wide_script(c) || c == OBJ {
+            brk = i
+            brk_ink = ink
+        }
+    }
+    lines.push(Line { s, e: n, w: ink })
+    let count = lines.len()
+    l.pl[p].notes = []
+    l.pl[p].fields = false
+    for k in 0..count {
+        let a: i32 = 0
+        let b: i32 = 0
+        let pic: i32 = 0
+        let last: u32 = 0xFFFFFFFF
+        let spaces: i32 = 0
+        let ln = lines[k]
+        let stop = ln.e
+        while stop > ln.s && d.paras[p].text[stop - 1] == 32 { stop -= 1 }
+        for j in ln.s..ln.e {
+            let id = d.paras[p].st[j]
+            if d.paras[p].text[j] == 32 && j < stop { spaces += 1 }
+            let s = d.style(id)
+            if s.field != 0 { l.pl[p].fields = true }
+            if s.note != 0 && d.paras[p].text[j] == OBJ { l.pl[p].notes.push((k, s.note)) }
+            if d.paras[p].text[j] == OBJ && s.pic != 0 {
+                pic = std.num.max(pic, d.pic_size(id, room, d.paras[p].f.sect).1)
+            } else if id.to_u32() != last {
+                last = id.to_u32()
+                let face = l.face(d, id)
+                a = std.num.max(a, l.faces[face].asc + std.num.max(s.lift(), 0))
+                b = std.num.max(b, l.faces[face].desc - std.num.min(s.lift(), 0))
+            }
+        }
+        if a == 0 && pic == 0 {
+            let face = l.face(d, if ln.s < n { d.paras[p].st[ln.s] } else if n > 0 { d.paras[p].st[n - 1] } else { d.paras[p].end })
+            a = l.faces[face].asc
+            b = l.faces[face].desc
+        }
+        // Extra line spacing goes above the text, and pictures are not stretched by it.
+        let extra = (a + b) * (f.space.to_i32() - 100) / 100
+        ln.asc = std.num.max(a + std.num.max(extra, 0), pic)
+        ln.h = ln.asc + std.num.max(b, 30)
+        let lead = if k == 0 { f.lead() } else { 0 }
+        let free = std.num.max(room - lead - ln.w, 0)
+        ln.spaces = spaces
+        ln.x = lead + (if f.align == CENTER { free / 2 } else if f.align == RIGHT { free } else { 0 })
+        ln.gap = if f.align == JUSTIFY && k + 1 < count && spaces > 0 { free } else { 0 }
+        lines[k] = ln
+    }
+    l.pl[p].lines = move lines
+    l.pl[p].w = w
+    l.pl[p].ok = true
+}
+
+priv fn Layout.ensure(mut l: Layout, d: Doc, p: u64, w: i32) needs { Measure } {
+    if !l.pl[p].ok || l.pl[p].w != w { l.break_para(d, p, w) }
+}
+
+priv fn PLay.height(p: PLay) -> i32 {
+    let h: i32 = 0
+    for ln in p.lines { h += ln.h }
+    h
+}
+
+/// Drops everything measured, after opening a file or changing the page.
+pub fn Layout.reset(mut l: Layout, d: Doc) {
+    l.pl = []
+    l.by_style = []
+    l.faces = []
+    for _ in 0..d.paras.len() { l.pl.push(PLay.fresh()) }
+}
+
+/// Brings the layout up to date with the document's edits.
+pub fn Layout.update(mut l: Layout, mut d: Doc) needs { Measure } {
+    let changes = std.mem.replace(mut d.changes, [])
+    let setups: Vec<Page> = [d.page]
+    for g in d.more { setups.push(g) }
+    if l.setups != setups {
+        // Lines whose width stays are kept; pictures may fit differently.
+        l.setups = move setups
+        if d.pics.len() > 0 { for p in 0..l.pl.len() { l.pl[p].ok = false } }
+    }
+    if l.pl.len() == 0 {
+        l.reset(d)
+        changes = []
+    }
+    for c in changes {
+        if c.del == c.ins {
+            for i in c.at..c.at + c.ins {
+                l.pl[i].ok = false
+                l.pl[i].spelled = false
+            }
+        } else {
+            let fresh: Vec<PLay> = []
+            for _ in 0..c.ins { fresh.push(PLay.fresh()) }
+            let _ = splice<PLay>(mut l.pl, c.at, c.del, move fresh)
+        }
+    }
+    if l.pl.len() != d.paras.len() { l.reset(d) }
+    l.number_notes(d)
+    let was = l.pages
+    l.place(d)
+    for _ in 0..3u32 {
+        if l.pages == was { break }
+        was = l.pages
+        // Where the page count shows, lines are measured again.
+        for p in 0..d.paras.len() { if l.pl[p].fields { l.pl[p].ok = false } }
+        l.place(d)
+    }
+}
+
+/// Numbers the footnotes by where their marks stand, and re-measures the marks if that changed.
+priv fn Layout.number_notes(mut l: Layout, d: Doc) {
+    let order: Vec<u32> = []
+    let seen: Vec<bool> = Vec.filled(d.next_note.to_u64(), false)
+    let n = d.body()
+    for p in 0..n {
+        // Only paragraphs that changed are searched.
+        if !l.pl[p].ok {
+            l.pl[p].marks = []
+            for i in 0..d.paras[p].text.len() {
+                if d.paras[p].text[i] != OBJ { continue }
+                let id = d.style(d.paras[p].st[i]).note
+                if id != 0 { l.pl[p].marks.push(id) }
+            }
+        }
+        for id in l.pl[p].marks {
+            // Marks pasted from elsewhere may have numbers past this document's own.
+            let k = id.to_u64()
+            if k < seen.len() {
+                if !seen[k] { order.push(id) }
+                seen[k] = true
+            } else if !order.contains(id) { order.push(id) }
+        }
+    }
+    if order != l.order {
+        l.order = move order
+        for p in 0..n { if l.pl[p].marks.len() > 0 { l.pl[p].ok = false } }
+    }
+}
+
+/// Where the next line goes while pages are filled.
+priv struct Flow {
+    page: i32 = 0
+    col: i32 = 0
+    y: i32 = 0
+    /// Bottom of the last line or row.
+    ink: i32 = 0
+    /// Height kept at the foot of the column for the footnote lines in `queue`.
+    foot: i32 = 0
+    /// Footnote lines still to be placed: paragraph, line and height with the space below.
+    queue: Vec<(u64, u64, i32)>
+    /// For each footnote number, whether its mark was met yet.
+    seen: Vec<bool>
+    /// First and one-past-last paragraph of each footnote number.
+    spans: Vec<(u64, u64)>
+    cols: i32
+    col_w: i32
+    left: i32
+    top: i32
+    room: i32
+    /// The page being filled: its settings' number, corner and height.
+    sect: u32 = 0
+    sx: i32 = 0
+    sy: i32 = 0
+    h: i32 = 0
+}
+
+priv const COL_GAP: i32 = 480
+priv const NOTE_GAP: i32 = 160
+/// Where paragraphs nothing refers to are kept, far off every page.
+priv const NOWHERE: i32 = -100000000
+
+priv fn Flow.x(f: Flow) -> i32 { f.left + f.col * (f.col_w + COL_GAP) }
+priv fn Flow.at(f: Flow) -> i32 { f.sy + f.top + f.y }
+
+/// Lays out one part of the page as a block at `y` and returns its height.
+@inline(never)
+priv fn Layout.block(mut l: Layout, d: Doc, a: u64, b: u64, x: i32, y: i32, w: i32) -> i32 needs { Measure } {
+    let nums: Vec<u32> = Vec.filled(16, 0)
+    let at = y
+    for p in a..b {
+        l.ensure(d, p, w)
+        l.pl[p].x = x
+        l.number(p, d.paras[p].f, mut nums)
+        if p > a { at += d.paras[p].f.before.to_i32() }
+        for k in 0..l.pl[p].lines.len() {
+            l.pl[p].lines[k].y = at
+            l.pl[p].lines[k].cx = 0
+            at += l.pl[p].lines[k].h
+        }
+        at += d.paras[p].f.after.to_i32()
+    }
+    at - y
+}
+
+/// Lines of the footnotes `ids`, which have not been met before, with their heights.
+priv fn Layout.note_lines(mut l: Layout, d: Doc, f: Flow, ids: Vec<u32>) -> Vec<(u64, u64, i32)> needs { Measure } {
+    let out: Vec<(u64, u64, i32)> = []
+    for id in ids {
+        let s = f.spans[id.to_u64()]
+        let _ = l.block(d, s.0, s.1, f.left, NOWHERE, f.col_w)
+        for p in s.0..s.1 {
+            for k in 0..l.pl[p].lines.len() { out.push((p, k, l.pl[p].lines[k].h)) }
+            let n = out.len()
+            out[n - 1].2 += d.paras[p].f.after.to_i32() + (if p + 1 < s.1 { d.paras[p + 1].f.before.to_i32() } else { 40 })
+        }
+    }
+    out
+}
+
+/// Height to keep for the waiting footnote lines and `more`. Long notes leave room for some text
+/// and go on in the next column.
+priv fn Flow.foot_with(f: Flow, more: Vec<(u64, u64, i32)>) -> i32 {
+    let h: i32 = 0
+    for q in f.queue { h += q.2 }
+    for q in more { h += q.2 }
+    if h == 0 { 0 } else { std.num.min(h + NOTE_GAP, f.room * 2 / 3) }
+}
+
+/// Moves to the next column if `h` more does not fit above the footnotes, then takes in `more`.
+@inline(never)
+priv fn Layout.make_room(mut l: Layout, mut f: Flow, h: i32, move more: Vec<(u64, u64, i32)>, ids: Vec<u32>) {
+    let foot = if more.len() > 0 { f.foot_with(more) } else { f.foot }
+    if f.y > 0 && f.y + h + foot > f.room {
+        l.end_column(mut f)
+        l.next(mut f)
+        foot = f.foot_with(more)
+    }
+    f.foot = foot
+    f.queue.append_move(move more)
+    for id in ids { f.seen[id.to_u64()] = true }
+}
+
+/// Puts the waiting footnote lines at the bottom of the column. What does not fit keeps waiting.
+@inline(never)
+priv fn Layout.end_column(mut l: Layout, mut f: Flow) {
+    if f.queue.len() > 0 {
+        let y = std.num.max(f.room - f.foot, f.ink)
+        if f.ink == 0 {
+            // With no text above, notes may fill the whole column.
+            let all: i32 = NOTE_GAP
+            for q in f.queue { all += q.2 }
+            y = std.num.max(f.room - all, 0)
+        }
+        let base = f.sy + f.top
+        let rule = base + y + NOTE_GAP / 2
+        y += NOTE_GAP
+        let done: u64 = 0
+        for q in f.queue {
+            let h = l.pl[q.0].lines[q.1].h
+            if y + h > f.room && (done > 0 || f.ink > 0) { break }
+            l.pl[q.0].lines[q.1].y = base + y
+            l.pl[q.0].lines[q.1].cx = f.x() - f.left
+            y += q.2
+            done += 1
+        }
+        if done > 0 { l.rules.push((f.x(), rule)) }
+        f.queue.drop_front(done)
+    }
+    f.foot = f.foot_with([])
+    f.ink = 0
+    f.y = 0
+}
+
+priv fn Layout.next(mut l: Layout, mut f: Flow) {
+    f.col += 1
+    if f.col >= f.cols { l.turn(mut f) }
+}
+
+/// Goes to the next page.
+@inline(never)
+priv fn Layout.turn(mut l: Layout, mut f: Flow) {
+    f.col = 0
+    if l.sheets.len() > 0 { f.sy += f.h + PAGE_GAP }
+    f.page = l.sheets.len().to_i32()
+    l.sheets.push(Sheet { x: f.sx, y: f.sy, sect: f.sect })
+}
+
+/// Ends the pages before a change of settings, with all their footnotes.
+priv fn Layout.flush(mut l: Layout, mut f: Flow) {
+    l.end_column(mut f)
+    while f.queue.len() > 0 {
+        l.next(mut f)
+        l.end_column(mut f)
+    }
+}
+
+/// Starts a page with the settings `sect`.
+@inline(never)
+priv fn Layout.enter(mut l: Layout, d: Doc, mut f: Flow, sect: u32) needs { Measure } {
+    let g = d.sheet(sect)
+    l.fit_parts(d, sect)
+    let band = l.bands[sect.to_u64()]
+    f.sect = sect
+    f.sx = (l.widest - g.w.to_i32()) / 2
+    l.turn(mut f)
+    f.h = g.h.to_i32()
+    f.cols = std.num.clamp(g.cols.to_i32(), 1, 3)
+    f.col_w = (g.room() - COL_GAP * (f.cols - 1)) / f.cols
+    f.left = f.sx + g.left.to_i32()
+    f.top = band.0
+    f.room = std.num.max(band.1 - band.0, 1000)
+}
+
+/// Lays out the header and footer for the page settings `sect`. A tall one pushes the text in.
+@inline(never)
+priv fn Layout.fit_parts(mut l: Layout, d: Doc, sect: u32) needs { Measure } {
+    let g = d.sheet(sect)
+    let up = d.part_span(HEADER, g.head_no)
+    let low = d.part_span(FOOTER, g.foot_no)
+    let x = (l.widest - g.w.to_i32()) / 2 + g.left.to_i32()
+    let (page_h, head, foot) = (g.h.to_i32(), g.head.to_i32(), g.foot.to_i32())
+    let top = g.top.to_i32()
+    let bottom = page_h - g.bottom.to_i32()
+    if up.1 > up.0 { top = std.num.max(top, head + l.block(d, up.0, up.1, x, head, g.room()) + 120) }
+    if low.1 > low.0 {
+        let h = l.block(d, low.0, low.1, x, NOWHERE, g.room())
+        let _ = l.block(d, low.0, low.1, x, page_h - foot - h, g.room())
+        bottom = std.num.min(bottom, page_h - foot - h - 120)
+    }
+    while l.bands.len() <= sect.to_u64() { l.bands.push((0, 0)) }
+    l.bands[sect.to_u64()] = (top, bottom)
+    l.fitted = sect
+}
+
+/// Makes the header and footer ready for page `n`, counted from 0.
+pub fn Layout.show_parts(mut l: Layout, d: Doc, n: i32) needs { Measure } {
+    let sect = l.sheet(n).sect
+    if sect != l.fitted { l.fit_parts(d, sect) }
+}
+
+/// Page `n`, counted from 0.
+@inline(never)
+pub fn Layout.sheet(l: Layout, n: i32) -> Sheet { if l.sheets.len() == 0 { Sheet {} } else { l.sheets[std.num.clamp(n, 0, l.sheets.len().to_i32() - 1).to_u64()] } }
+
+/// Tops of the text and of the footer area within page `n`.
+@inline(never)
+pub fn Layout.band(l: Layout, n: i32) -> (i32, i32) {
+    let k = l.sheet(n).sect.to_u64()
+    if k < l.bands.len() { l.bands[k] } else { (0, 0) }
+}
+
+/// The page, counted from 0, that the height `y` falls on.
+@inline(never)
+pub fn Layout.page_at(l: Layout, y: i32) -> i32 {
+    let lo: u64 = 0
+    let hi = l.sheets.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if l.sheets[mid].y <= y { lo = mid } else { hi = mid }
+    }
+    lo.to_i32()
+}
+
+/// The first and last paragraph of the pages the selection touches. A table is never cut.
+pub fn Layout.span(l: Layout, d: Doc) -> (u64, u64) {
+    let n = d.body()
+    let (lo, hi) = (d.sel.lo(), d.sel.hi())
+    // A selection that ends before a paragraph's first letter does not reach its page.
+    if hi.i == 0 && hi.p > lo.p { hi = Pos { p: hi.p - 1, i: d.paras[hi.p - 1].text.len() } }
+    let body = hi.p < n
+    let (from, to) = if body { (l.page_at(l.pl[lo.p].lines[l.line_of(lo)].y), l.page_at(l.pl[hi.p].lines[l.line_of(hi)].y)) } else { (l.part_page, l.part_page) }
+    let b = n - 1
+    while b > 0 && l.page_at(l.pl[b].lines[0].y) > to { b -= 1 }
+    let a = b
+    while a > 0 && l.page_at(l.pl[a - 1].lines[0].y) >= from { a -= 1 }
+    if body { a = std.num.min(a, lo.p) }
+    while a > 0 && d.paras[a].f.table != 0 && d.paras[a - 1].f.table == d.paras[a].f.table { a -= 1 }
+    while b + 1 < n && d.paras[b].f.table != 0 && d.paras[b + 1].f.table == d.paras[b].f.table { b += 1 }
+    (a, b)
+}
+
+/// Assigns every line and table cell its page position.
+priv fn Layout.place(mut l: Layout, d: Doc) needs { Measure } {
+    let n = d.body()
+    l.cells = []
+    l.rules = []
+    l.sheets = []
+    l.bands = []
+    let widest: u32 = 0
+    for p in 0..n { widest = std.num.max(widest, d.sheet(d.paras[p].f.sect).w) }
+    l.widest = widest.to_i32()
+    let notes = n
+    while notes < d.paras.len() && d.paras[notes].f.zone != NOTE { notes += 1 }
+    let most = d.next_note
+    for id in l.order { most = std.num.max(most, id + 1) }
+    for p in notes..d.paras.len() { most = std.num.max(most, d.paras[p].f.note + 1) }
+    let spans: Vec<(u64, u64)> = Vec.filled(most.to_u64(), (0u64, 0u64))
+    for p in notes..d.paras.len() {
+        let id = d.paras[p].f.note.to_u64()
+        spans[id] = (if spans[id].1 == 0 { p } else { spans[id].0 }, p + 1)
+    }
+    let f = Flow { queue: [], seen: Vec.filled(spans.len(), false), spans: move spans, cols: 1, col_w: 0, left: 0, top: 0, room: 0 }
+    // Headers and footers no page shows are measured too.
+    for p in n..notes { l.ensure(d, p, d.page.room()) }
+    l.enter(d, mut f, d.paras[0].f.sect)
+    // Notes nothing refers to stay out of sight.
+    for k in 0..f.spans.len() {
+        let s = f.spans[k]
+        let _ = l.block(d, s.0, s.1, f.left, NOWHERE, f.col_w)
+    }
+    let nums: Vec<u32> = Vec.filled(16, 0)
+    let p: u64 = 0
+    while p < n {
+        let g = d.paras[p].f
+        let fresh = g.sect != f.sect
+        if fresh {
+            l.flush(mut f)
+            l.enter(d, mut f, g.sect)
+        }
+        if g.table != 0 {
+            p = l.place_rows(d, p, n, mut f, mut nums)
+            continue
+        }
+        l.ensure(d, p, f.col_w)
+        l.number(p, g, mut nums)
+        if g.brk != 0 && p > 0 && !fresh {
+            l.end_column(mut f)
+            l.turn(mut f)
+        }
+        if f.y > 0 { f.y += g.before.to_i32() }
+        l.pl[p].x = f.left
+        let some = l.pl[p].notes.len() > 0
+        for k in 0..l.pl[p].lines.len() {
+            let h = l.pl[p].lines[k].h
+            let ids: Vec<u32> = []
+            if some { for x in l.pl[p].notes { if x.0 == k && !f.seen[x.1.to_u64()] && !ids.contains(x.1) { ids.push(x.1) } } }
+            let more = l.note_lines(d, f, ids)
+            l.make_room(mut f, h, move more, ids)
+            l.pl[p].lines[k].y = f.at()
+            l.pl[p].lines[k].cx = f.x() - f.left
+            f.y += h
+            f.ink = f.y
+        }
+        f.y += g.after.to_i32()
+        p += 1
+    }
+    l.flush(mut f)
+    l.pages = f.page + 1
+    l.part_page = std.num.min(l.part_page, f.page)
+    // The header or footer being edited is on a page that shows it.
+    let at = d.paras[std.num.min(d.sel.b.p, d.paras.len() - 1)].f
+    if at.zone == HEADER || at.zone == FOOTER {
+        let k: i32 = 0
+        if d.sheet(l.sheet(l.part_page).sect).part(at.zone) != at.sect {
+            while k + 1 < l.pages && d.sheet(l.sheet(k).sect).part(at.zone) != at.sect { k += 1 }
+            l.part_page = k
+        }
+    }
+    l.show_parts(d, l.part_page)
+}
+
+/// Places the table rows from paragraph `p` that merged cells tie together, and returns the
+/// paragraph after them.
+priv fn Layout.place_rows(mut l: Layout, d: Doc, p: u64, n: u64, mut f: Flow, mut nums: Vec<u32>) -> u64 needs { Measure } {
+    let t = d.paras[p].f
+    let edges = d.edges(t, f.col_w)
+    let stop = t.row + 1
+    let boxes: Vec<CellBox> = []
+    let ids: Vec<u32> = []
+    let q = p
+    while q < n && d.paras[q].f.table == t.table && d.paras[q].f.row >= t.row && d.paras[q].f.row < stop {
+        let g = d.paras[q].f
+        stop = std.num.max(stop, g.row + g.rs)
+        let w = std.num.max(edge_no(edges, g.col + g.cs) - edge_no(edges, g.col), 2 * CELL_PAD + 100)
+        let from = q
+        let h: i32 = 60
+        while q < n && d.paras[q].f.same_cell(g) {
+            l.ensure(d, q, w - 2 * CELL_PAD)
+            h += l.pl[q].height() + d.paras[q].f.after.to_i32() + (if q > from { d.paras[q].f.before.to_i32() } else { 0 })
+            for x in l.pl[q].notes { if !f.seen[x.1.to_u64()] && !ids.contains(x.1) { ids.push(x.1) } }
+            q += 1
+        }
+        boxes.push(CellBox { p0: from, p1: q, w, h })
+    }
+    let rows: Vec<i32> = Vec.filled((stop - t.row).to_u64(), 0)
+    for b in boxes {
+        let g = d.paras[b.p0].f
+        let r = (g.row - t.row).to_u64()
+        if g.rs == 1 { rows[r] = std.num.max(rows[r], std.num.max(b.h, g.tall.to_i32())) }
+    }
+    for b in boxes {
+        // A tall merged cell stretches the last row it covers.
+        let g = d.paras[b.p0].f
+        let r = (g.row - t.row).to_u64()
+        let sum: i32 = 0
+        for k in r..r + g.rs.to_u64() { sum += rows[k] }
+        if sum < b.h { rows[r + g.rs.to_u64() - 1] += b.h - sum }
+    }
+    let step = f.h + PAGE_GAP
+    let total: i32 = 0
+    for h in rows { total += h }
+    let more = l.note_lines(d, f, ids)
+    l.make_room(mut f, total, move more, ids)
+    // Rows taller than a page run on over the next ones, line by line.
+    let tall = f.y + total > f.room
+    let tops: Vec<i32> = [f.at()]
+    for k in 0..rows.len() { tops.push(tops[k] + (if tall { 0 } else { rows[k] })) }
+    for i in 0..boxes.len() {
+        let g = d.paras[boxes[i].p0].f
+        let r = (g.row - t.row).to_u64()
+        for k in 1..r + 1 { tops[k] = std.num.max(tops[k], tops[k - 1]) }
+        boxes[i].x = f.x() + edge_no(edges, g.col)
+        boxes[i].y = tops[r]
+        let cy = tops[r] + 30
+        for k in boxes[i].p0..boxes[i].p1 {
+            l.pl[k].x = boxes[i].x + CELL_PAD
+            l.number(k, d.paras[k].f, mut nums)
+            if k > boxes[i].p0 { cy += d.paras[k].f.before.to_i32() }
+            for m in 0..l.pl[k].lines.len() {
+                let h = l.pl[k].lines[m].h
+                let down = (cy - f.sy - f.top) % step
+                if tall && down > 0 && down + h > f.room { cy += step - down }
+                l.pl[k].lines[m].y = cy
+                l.pl[k].lines[m].cx = 0
+                cy += h
+            }
+            cy += d.paras[k].f.after.to_i32()
+        }
+        let e = r + g.rs.to_u64()
+        if tall { tops[e] = std.num.max(tops[e], cy + 30) }
+    }
+    for k in 1..tops.len() { tops[k] = std.num.max(tops[k], tops[k - 1]) }
+    for b in boxes {
+        let g = d.paras[b.p0].f
+        let r = (g.row - t.row).to_u64()
+        l.cells.push(CellBox { h: tops[r + g.rs.to_u64()] - tops[r], ..b })
+    }
+    if tall {
+        let end = tops[rows.len()] - f.sy - f.top
+        for _ in 0..end / step { l.turn(mut f) }
+        f.y = end % step
+    } else { f.y += total }
+    f.ink = f.y
+    q
+}
+
+/// Counts numbered lists; a paragraph outside any list restarts them.
+priv fn Layout.number(mut l: Layout, p: u64, f: PFmt, mut nums: Vec<u32>) {
+    let lv = std.num.min(f.indent.to_u64(), 15)
+    if f.list == 2 {
+        nums[lv] += 1
+        l.pl[p].num = nums[lv]
+        for k in lv + 1..16 { nums[k] = 0 }
+    } else if f.list == 0 {
+        for k in 0..16u64 { nums[k] = 0 }
+        l.pl[p].num = 0
+    } else {
+        l.pl[p].num = 0
+    }
+}
+
+/// The left edge of each unit in a line and of its end, as absolute positions.
+pub fn Layout.xs(mut l: Layout, d: Doc, p: u64, k: u64) -> Vec<i32> needs { Measure } {
+    let ln = l.pl[p].lines[k]
+    let left = d.paras[p].f.left()
+    let room = d.paras[p].f.inner(l.pl[p].w)
+    let from = left + (if k == 0 { d.paras[p].f.lead() } else { 0 })
+    let base = l.pl[p].x + left + ln.x + ln.cx
+    let out: Vec<i32> = Vec.with_capacity(ln.e - ln.s + 1)
+    let x: i32 = 0
+    let seen: i32 = 0
+    for i in ln.s..ln.e {
+        let extra = if ln.gap > 0 { ln.gap * std.num.min(seen, ln.spaces) / ln.spaces } else { 0 }
+        out.push(base + x + extra)
+        x += l.unit_w(d, p, i, x, room, from)
+        if d.paras[p].text[i] == 32 { seen += 1 }
+    }
+    let extra = if ln.gap > 0 { ln.gap * std.num.min(seen, ln.spaces) / ln.spaces } else { 0 }
+    out.push(base + x + extra)
+    out
+}
+
+/// The line holding `at`; a position at a wrap belongs to the lower line.
+pub fn Layout.line_of(l: Layout, at: Pos) -> u64 {
+    let n = l.pl[at.p].lines.len()
+    for k in 0..n {
+        if at.i < l.pl[at.p].lines[k].e { return k }
+    }
+    if n > 0 { n - 1 } else { 0 }
+}
+
+/// How far down the header or footer being edited is from where it was laid out.
+pub fn Layout.part_y(l: Layout, zone: u32) -> i32 { if zone == HEADER || zone == FOOTER { l.sheet(l.part_page).y } else { 0 } }
+
+/// Caret left, top and height.
+pub fn Layout.caret(mut l: Layout, d: Doc, at: Pos) -> (i32, i32, i32) needs { Measure } {
+    let k = l.line_of(at)
+    let ln = l.pl[at.p].lines[k]
+    let xs = l.xs(d, at.p, k)
+    let j = std.num.min(at.i - ln.s, xs.len() - 1)
+    (xs[j], ln.y + l.part_y(d.paras[at.p].f.zone), ln.h)
+}
+
+/// The position in line `k` closest to `x`.
+pub fn Layout.pos_in_line(mut l: Layout, d: Doc, p: u64, k: u64, x: i32) -> Pos needs { Measure } {
+    let ln = l.pl[p].lines[k]
+    let xs = l.xs(d, p, k)
+    let j: u64 = 0
+    while j + 1 < xs.len() && x >= (xs[j] + xs[j + 1]) / 2 { j += 1 }
+    let i = ln.s + j
+    // The end of a wrapped line would show on the next one, so stay before its last character.
+    if k + 1 < l.pl[p].lines.len() && i >= ln.e && ln.e > ln.s { i = ln.e - 1 }
+    while i > ln.s && i < d.paras[p].text.len() && is_low(d.paras[p].text[i]) { i -= 1 }
+    Pos { p, i }
+}
+
+/// What part of the page an absolute point is in.
+pub fn Layout.zone_at(l: Layout, d: Doc, y: i32) -> u32 {
+    let n = l.page_at(y)
+    let s = l.sheet(n)
+    let band = l.band(n)
+    if y - s.y < band.0 { return HEADER }
+    if y - s.y > band.1 && y - s.y < d.sheet(s.sect).h.to_i32() { return FOOTER }
+    for p in d.body()..d.paras.len() {
+        if d.paras[p].f.zone != NOTE { continue }
+        for ln in l.pl[p].lines { if y >= ln.y && y < ln.y + ln.h { return NOTE } }
+    }
+    BODY
+}
+
+/// The position in `zone` nearest an absolute point.
+pub fn Layout.hit(mut l: Layout, d: Doc, zone: u32, x: i32, y: i32) -> Pos needs { Measure } {
+    let n = d.body()
+    if zone != BODY {
+        let (a, b) = (n, d.paras.len())
+        if zone == NOTE {
+            while a < b && d.paras[a].f.zone != zone { a += 1 }
+        } else {
+            let no = l.page_at(y)
+            let s = d.part_span(zone, d.sheet(l.sheet(no).sect).part(zone))
+            a = s.0
+            b = s.1
+            if a < b {
+                l.part_page = no
+                l.show_parts(d, no)
+            }
+        }
+        if a == b { return l.hit(d, BODY, x, y) }
+        let to = if zone == NOTE { y } else { y - l.sheet(l.part_page).y }
+        return l.hit_paras(d, a, b, x, to)
+    }
+    // The space above the text counts as its first line.
+    let no = l.page_at(y)
+    let s = l.sheet(no)
+    let top = s.y + l.band(no).0
+    if y >= 0 && y < top { return l.hit(d, BODY, x, top) }
+    let g = d.sheet(s.sect)
+    let best: Option<u64> = .None
+    let off: i32 = 1000000
+    let cols = std.num.clamp(g.cols.to_i32(), 1, 3)
+    let margin = s.x + g.left.to_i32()
+    let pitch = (g.room() + COL_GAP) / cols
+    let col = std.num.clamp((x - margin) / pitch, 0, cols - 1)
+    for r in 0..l.cells.len() {
+        let b = l.cells[r]
+        if y < b.y || y >= b.y + b.h || std.num.clamp((b.x - margin) / pitch, 0, cols - 1) != col { continue }
+        let away = if x < b.x { b.x - x } else if x >= b.x + b.w { x - b.x - b.w + 1 } else { 0 }
+        if away < off {
+            off = away
+            best = .Some(r)
+        }
+    }
+    if best is .Some(r) {
+        let b = l.cells[r]
+        return l.hit_paras(d, b.p0, b.p1, x, y)
+    }
+    l.hit_paras(d, 0, n, x, y)
+}
+
+/// How far into the document a point is, reading column by column.
+priv fn Layout.reading_order(l: Layout, d: Doc, x: i32, y: i32, one: bool) -> i32 {
+    let v = std.num.max(y, 0)
+    let n = l.page_at(v)
+    let s = l.sheet(n)
+    let g = d.sheet(s.sect)
+    let cols = if one { 1 } else { std.num.clamp(g.cols.to_i32(), 1, 3) }
+    let col = std.num.clamp((x - s.x - g.left.to_i32()) * cols / (g.room() + COL_GAP), 0, cols - 1)
+    // No page is taller than 60000.
+    (n * 3 + col) * 60000 + v - s.y
+}
+
+/// The last line at or above `y` among the paragraphs `a..e`, in the text column under `x`.
+priv fn Layout.hit_paras(mut l: Layout, d: Doc, a: u64, e: u64, x: i32, y: i32) -> Pos needs { Measure } {
+    let f = d.paras[a].f
+    let one = f.table != 0 && f.same_cell(d.paras[e - 1].f)
+    if f.zone == HEADER || f.zone == FOOTER { one = true }
+    let to = l.reading_order(d, x, y, one)
+    let best: i32 = -1
+    let top: i32 = 0
+    let at: Option<(u64, u64)> = .None
+    for p in a..e {
+        for k in 0..l.pl[p].lines.len() {
+            let ln = l.pl[p].lines[k]
+            if ln.y < NOWHERE / 2 { continue }
+            let v = l.reading_order(d, l.pl[p].x + ln.cx, ln.y, one)
+            // Above everything: the first line.
+            if (v <= to && v >= best) || (best < 0 && (at is .None || v < top)) {
+                at = .Some((p, k))
+                top = v
+                if v <= to { best = v }
+            }
+        }
+    }
+    let .Some(s) = at else { return l.hit(d, BODY, x, y) }
+    l.pos_in_line(d, s.0, s.1, x)
+}
+
+/// The position one line up or down from `at`, aiming for `x`.
+pub fn Layout.vertical(mut l: Layout, d: Doc, at: Pos, x: i32, down: bool) -> Pos needs { Measure } {
+    let k = l.line_of(at)
+    if down && k + 1 < l.pl[at.p].lines.len() { return l.pos_in_line(d, at.p, k + 1, x) }
+    if !down && k > 0 { return l.pos_in_line(d, at.p, k - 1, x) }
+    let f = d.paras[at.p].f
+    let q = at.p
+    loop {
+        if (down && q + 1 >= d.paras.len()) || (!down && q == 0) { return at }
+        q = if down { q + 1 } else { q - 1 }
+        let g = d.paras[q].f
+        if !g.same_zone(f) { return at }
+        // Within a table, up and down stay in the column.
+        if g.table == 0 || g.same_cell(f) || (g.table == f.table && g.col <= f.col && g.col + g.cs > f.col && g.row != f.row) { break }
+        if g.table != f.table && g.table != 0 {
+            let y = l.pl[q].lines[if down { 0 } else { l.pl[q].lines.len() - 1 }].y
+            return l.hit(d, BODY, x, y)
+        }
+    }
+    let last = l.pl[q].lines.len() - 1
+    l.pos_in_line(d, q, if down { 0 } else { last }, x)
+}

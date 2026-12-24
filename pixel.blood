@@ -1,0 +1,329 @@
+/// Drawing into memory: rectangles, rounded shapes, gradients, shadows, pictures and coverage masks.
+/// Colours are 0xRRGGBB. Everything the app shows is made here; Windows only copies the result.
+namespace writer
+
+@repr(C) @derive(Copy)
+pub struct Rect { l: i32 = 0, t: i32 = 0, r: i32 = 0, b: i32 = 0 }
+
+pub fn Rect.has(q: Rect, x: i32, y: i32) -> bool { x >= q.l && x < q.r && y >= q.t && y < q.b }
+pub fn Rect.w(q: Rect) -> i32 { q.r - q.l }
+pub fn Rect.h(q: Rect) -> i32 { q.b - q.t }
+pub fn Rect.pad(q: Rect, n: i32) -> Rect { Rect { l: q.l + n, t: q.t + n, r: q.r - n, b: q.b - n } }
+
+pub struct Canvas {
+    w: i32 = 0
+    h: i32 = 0
+    px: Vec<u32>
+    /// Nothing outside this is touched.
+    clip: Rect = Rect {}
+}
+
+pub fn Canvas.new(w: i32, h: i32) -> Canvas {
+    Canvas { w, h, px: Vec.filled(w.to_u64() * h.to_u64(), 0xFFFFFF), clip: Rect { l: 0, t: 0, r: w, b: h } }
+}
+
+/// `s` over `d`, with `a` from 0 to 256.
+@inline
+pub fn mix(d: u32, s: u32, a: u32) -> u32 {
+    let k = 256 - a
+    ((((s & 0xFF00FF) * a + (d & 0xFF00FF) * k) >> 8) & 0xFF00FF) | ((((s & 0xFF00) * a + (d & 0xFF00) * k) >> 8) & 0xFF00)
+}
+
+/// Whether white text reads better than black on `c`.
+pub fn is_dark(c: u32) -> bool { ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255) < 1280 }
+
+/// Limits drawing to `q` as well, returning the old limit to put back.
+pub fn Canvas.limit(mut c: Canvas, q: Rect) -> Rect {
+    let old = c.clip
+    let l = std.num.max(old.l, q.l)
+    let t = std.num.max(old.t, q.t)
+    c.clip = Rect { l, t, r: std.num.max(std.num.min(old.r, q.r), l), b: std.num.max(std.num.min(old.b, q.b), t) }
+    old
+}
+
+priv fn Canvas.inside(c: Canvas, q: Rect) -> Rect {
+    Rect { l: std.num.max(c.clip.l, q.l), t: std.num.max(c.clip.t, q.t), r: std.num.min(c.clip.r, q.r), b: std.num.min(c.clip.b, q.b) }
+}
+
+pub fn Canvas.fill(mut c: Canvas, q: Rect, colour: u32) {
+    let z = c.inside(q)
+    if z.l >= z.r { return }
+    for y in z.t..z.b {
+        let at = (y * c.w).to_u64()
+        std.slice.fill(mut c.px.slice_mut(at + z.l.to_u64(), at + z.r.to_u64()), colour)
+    }
+}
+
+/// A see-through fill; `a` runs from 0 to 256.
+pub fn Canvas.tint(mut c: Canvas, q: Rect, colour: u32, a: u32) {
+    let z = c.inside(q)
+    if z.l >= z.r { return }
+    for y in z.t..z.b {
+        let at = (y * c.w).to_u64()
+        for i in at + z.l.to_u64()..at + z.r.to_u64() { c.px[i] = mix(c.px[i], colour, a) }
+    }
+}
+
+pub fn Canvas.frame(mut c: Canvas, q: Rect, w: i32, colour: u32) {
+    c.fill(Rect { b: q.t + w, ..q }, colour)
+    c.fill(Rect { t: q.b - w, ..q }, colour)
+    c.fill(Rect { r: q.l + w, ..q }, colour)
+    c.fill(Rect { l: q.r - w, ..q }, colour)
+}
+
+/// How far a point is outside a rounded rectangle; negative inside.
+@inline
+pub fn away(x: f64, y: f64, hw: f64, hh: f64, r: f64) -> f64 {
+    let ax = (if x < 0.0 { -x } else { x }) - hw + r
+    let ay = (if y < 0.0 { -y } else { y }) - hh + r
+    if ax > 0.0 && ay > 0.0 { (ax * ax + ay * ay).sqrt() - r } else if ax > ay { ax - r } else { ay - r }
+}
+
+/// A rounded rectangle, shading from `c0` at the top left to `c1` at the bottom right.
+@inline(never)
+pub fn Canvas.round(mut c: Canvas, q: Rect, r: i32, c0: u32, c1: u32) {
+    let z = c.inside(q)
+    let (w, h) = (q.w(), q.h())
+    if z.l >= z.r || z.t >= z.b { return }
+    let rad = std.num.min(r, std.num.min(w, h) / 2)
+    let span = std.num.max(w + h, 1)
+    let (hw, hh) = (w.to_f64() / 2.0, h.to_f64() / 2.0)
+    for y in z.t..z.b {
+        let row = (y * c.w).to_u64()
+        let dy = y - q.t
+        let edge = dy < rad || dy >= h - rad
+        for x in z.l..z.r {
+            let dx = x - q.l
+            let i = row + x.to_u64()
+            let col = if c0 == c1 { c0 } else { mix(c0, c1, ((dx + dy) * 256 / span).to_u32()) }
+            if edge && (dx < rad || dx >= w - rad) {
+                let d = 0.5 - away(dx.to_f64() + 0.5 - hw, dy.to_f64() + 0.5 - hh, hw, hh, rad.to_f64())
+                if d <= 0.0 { continue }
+                c.px[i] = if d >= 1.0 { col } else { mix(c.px[i], col, (d * 256.0).to_u32()) }
+            } else { c.px[i] = col }
+        }
+    }
+}
+
+/// The outline of a rounded rectangle.
+@inline(never)
+pub fn Canvas.ring(mut c: Canvas, q: Rect, r: i32, w: f64, colour: u32) {
+    let z = c.inside(q)
+    if z.l >= z.r || z.t >= z.b { return }
+    let (hw, hh) = (q.w().to_f64() / 2.0, q.h().to_f64() / 2.0)
+    let deep = r + w.to_i32() + 1
+    for y in z.t..z.b {
+        let row = (y * c.w).to_u64()
+        let middle = y >= q.t + deep && y < q.b - deep
+        let x = z.l
+        while x < z.r {
+            if middle && x == q.l + deep && q.r - deep > x { x = q.r - deep }
+            if x >= z.r { break }
+            let d = away((x - q.l).to_f64() + 0.5 - hw, (y - q.t).to_f64() + 0.5 - hh, hw, hh, r.to_f64())
+            let k = std.f64.min(0.5 - d, d + w + 0.5)
+            if k > 0.0 {
+                let i = row + x.to_u64()
+                c.px[i] = mix(c.px[i], colour, (std.f64.min(k, 1.0) * 256.0).to_u32())
+            }
+            x += 1
+        }
+    }
+}
+
+/// A soft shadow around `q`, `size` pixels wide and at most `dark` out of 256.
+@inline(never)
+pub fn Canvas.shadow(mut c: Canvas, q: Rect, r: i32, size: i32, dark: u32) {
+    let z = c.inside(q.pad(-size))
+    if z.l >= z.r || z.t >= z.b { return }
+    let (hw, hh) = (q.w().to_f64() / 2.0, q.h().to_f64() / 2.0)
+    for y in z.t..z.b {
+        let row = (y * c.w).to_u64()
+        let middle = y >= q.t + r && y < q.b - r
+        let x = z.l
+        while x < z.r {
+            if middle && x == q.l && q.r > x { x = q.r }
+            if x >= z.r { break }
+            let d = away((x - q.l).to_f64() + 0.5 - hw, (y - q.t).to_f64() + 0.5 - hh, hw, hh, r.to_f64())
+            if d < size.to_f64() {
+                let k = 1.0 - std.f64.max(d, 0.0) / size.to_f64()
+                let i = row + x.to_u64()
+                c.px[i] = mix(c.px[i], 0, (k * k * dark.to_f64()).to_u32())
+            }
+            x += 1
+        }
+    }
+}
+
+/// Paints `colour` through a mask of coverage bytes whose top left corner is at `x`, `y`.
+pub fn Canvas.stamp(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, mask: [u8], colour: u32) {
+    let z = c.inside(Rect { l: x, t: y, r: x + w, b: y + h })
+    if z.l >= z.r { return }
+    for r in z.t..z.b {
+        let m = ((r - y) * w + z.l - x).to_u64()
+        let i = (r * c.w + z.l).to_u64()
+        for k in 0..(z.r - z.l).to_u64() {
+            let a = mask[m + k].to_u32()
+            if a != 0 { c.px[i + k] = if a == 255 { colour } else { mix(c.px[i + k], colour, a + (a >> 7)) } }
+        }
+    }
+}
+
+/// A decoded picture: pixels with opacity in the top byte.
+pub struct Picture {
+    w: i32 = 0
+    h: i32 = 0
+    px: Vec<u32>
+}
+
+/// The picture resized to `w` by `h`: averaged when shrinking, blended when growing.
+pub fn Picture.sized(p: Picture, w: i32, h: i32) -> Picture {
+    let out: Vec<u32> = Vec.with_capacity(w.to_u64() * h.to_u64())
+    let (fx, fy) = (p.w.to_f64() / w.to_f64(), p.h.to_f64() / h.to_f64())
+    let shrink = fx > 1.0 || fy > 1.0
+    for y in 0..h {
+        for x in 0..w {
+            if shrink {
+                let x0 = (x.to_f64() * fx).to_i32()
+                let y0 = (y.to_f64() * fy).to_i32()
+                let x1 = std.num.clamp(((x + 1).to_f64() * fx).to_i32(), x0 + 1, std.num.max(p.w, x0 + 1))
+                let y1 = std.num.clamp(((y + 1).to_f64() * fy).to_i32(), y0 + 1, std.num.max(p.h, y0 + 1))
+                // Very large pictures are sampled rather than read in full.
+                let sx = (x1 - x0 + 5) / 6
+                let sy = (y1 - y0 + 5) / 6
+                let (a, r, g, b, n) = (0u32, 0u32, 0u32, 0u32, 0u32)
+                let v = y0
+                while v < std.num.min(y1, p.h) {
+                    let u = x0
+                    while u < std.num.min(x1, p.w) {
+                        let q = p.px[(v * p.w + u).to_u64()]
+                        a += q >> 24
+                        r += (q >> 16) & 255
+                        g += (q >> 8) & 255
+                        b += q & 255
+                        n += 1
+                        u += sx
+                    }
+                    v += sy
+                }
+                n = std.num.max(n, 1)
+                out.push((a / n) << 24 | (r / n) << 16 | (g / n) << 8 | (b / n))
+            } else {
+                let u = std.f64.max((x.to_f64() + 0.5) * fx - 0.5, 0.0)
+                let v = std.f64.max((y.to_f64() + 0.5) * fy - 0.5, 0.0)
+                let (iu, iv) = (u.to_i32(), v.to_i32())
+                let (u1, v1) = (std.num.min(iu + 1, p.w - 1), std.num.min(iv + 1, p.h - 1))
+                let ku = ((u - iu.to_f64()) * 256.0).to_u32()
+                let kv = ((v - iv.to_f64()) * 256.0).to_u32()
+                let a = p.px[(iv * p.w + iu).to_u64()]
+                let top = mix(a, p.px[(iv * p.w + u1).to_u64()], ku)
+                let low = mix(p.px[(v1 * p.w + iu).to_u64()], p.px[(v1 * p.w + u1).to_u64()], ku)
+                out.push((a & 0xFF000000) | mix(top, low, kv))
+            }
+        }
+    }
+    Picture { w, h, px: move out }
+}
+
+pub fn Canvas.picture(mut c: Canvas, x: i32, y: i32, p: Picture) {
+    let z = c.inside(Rect { l: x, t: y, r: x + p.w, b: y + p.h })
+    if z.l >= z.r { return }
+    for r in z.t..z.b {
+        let m = ((r - y) * p.w + z.l - x).to_u64()
+        let i = (r * c.w + z.l).to_u64()
+        for k in 0..(z.r - z.l).to_u64() {
+            let q = p.px[m + k]
+            let a = q >> 24
+            c.px[i + k] = if a == 255 { q & 0xFFFFFF } else { mix(c.px[i + k], q & 0xFFFFFF, a + (a >> 7)) }
+        }
+    }
+}
+
+// ---- Filled outlines -------------------------------------------------------------------------
+
+/// Collects an outline's edges as signed areas; summing along each row gives exact coverage.
+pub struct Area {
+    w: i32
+    h: i32
+    acc: Vec<f32>
+}
+
+pub fn Area.new(w: i32, h: i32) -> Area { Area { w, h, acc: Vec.filled((w * h + 4).to_u64(), 0.0f32) } }
+
+pub fn Area.line(mut m: Area, ax: f64, ay: f64, bx: f64, by: f64) {
+    if ay == by { return }
+    let dir = if ay < by { 1.0 } else { -1.0 }
+    let (x0, y0, x1, y1) = if ay < by { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+    let slope = (x1 - x0) / (y1 - y0)
+    let x = x0
+    if y0 < 0.0 { x -= y0 * slope }
+    let first = std.f64.max(y0, 0.0).to_i32()
+    let last = std.num.min((y1 + 0.999999).to_i32(), m.h)
+    for y in first..last {
+        let dy = std.f64.min((y + 1).to_f64(), y1) - std.f64.max(y.to_f64(), y0)
+        if dy <= 0.0 { continue }
+        let next = x + slope * dy
+        let d = dy * dir
+        let (l, r) = if x < next { (x, next) } else { (next, x) }
+        x = next
+        let row = (y * m.w).to_u64()
+        let li = std.num.clamp(l.to_i32(), 0, m.w - 1)
+        let lf = std.f64.clamp(l, 0.0, (m.w - 1).to_f64())
+        let rf = std.f64.clamp(r, 0.0, (m.w - 1).to_f64())
+        let ri = rf.to_i32() + (if rf > rf.to_i32().to_f64() { 1 } else { 0 })
+        let at = row + li.to_u64()
+        if ri <= li + 1 {
+            let mid = (lf + rf) / 2.0 - li.to_f64()
+            m.acc[at] = m.acc[at] + (d - d * mid).to_f32()
+            m.acc[at + 1] = m.acc[at + 1] + (d * mid).to_f32()
+        } else {
+            let s = 1.0 / (rf - lf)
+            let x0f = lf - li.to_f64()
+            let a0 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f)
+            let x1f = rf - ri.to_f64() + 1.0
+            let am = 0.5 * s * x1f * x1f
+            m.acc[at] = m.acc[at] + (d * a0).to_f32()
+            if ri == li + 2 { m.acc[at + 1] = m.acc[at + 1] + (d * (1.0 - a0 - am)).to_f32() } else {
+                let a1 = s * (1.5 - x0f)
+                m.acc[at + 1] = m.acc[at + 1] + (d * (a1 - a0)).to_f32()
+                for k in li + 2..ri - 1 { m.acc[row + k.to_u64()] = m.acc[row + k.to_u64()] + (d * s).to_f32() }
+                let a2 = a1 + (ri - li - 3).to_f64() * s
+                m.acc[row + ri.to_u64() - 1] = m.acc[row + ri.to_u64() - 1] + (d * (1.0 - a2 - am)).to_f32()
+            }
+            m.acc[row + ri.to_u64()] = m.acc[row + ri.to_u64()] + (d * am).to_f32()
+        }
+    }
+}
+
+pub fn Area.curve(mut m: Area, ax: f64, ay: f64, cx: f64, cy: f64, bx: f64, by: f64) {
+    let dx = ax - 2.0 * cx + bx
+    let dy = ay - 2.0 * cy + by
+    let n = std.num.clamp(((dx * dx + dy * dy).sqrt().sqrt() * 1.2).to_i32() + 1, 1, 24)
+    let (px, py) = (ax, ay)
+    for i in 1..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let x = u * u * ax + 2.0 * u * t * cx + t * t * bx
+        let y = u * u * ay + 2.0 * u * t * cy + t * t * by
+        m.line(px, py, x, y)
+        px = x
+        py = y
+    }
+}
+
+/// The coverage mask, with `boost` thickening light edges a little.
+pub fn Area.mask(m: Area, boost: f64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8((m.w * m.h).to_u64())
+    for y in 0..m.h {
+        let sum: f64 = 0.0
+        let row = (y * m.w).to_u64()
+        for x in 0..m.w.to_u64() {
+            sum += m.acc[row + x].to_f64()
+            let a = std.f64.min(if sum < 0.0 { -sum } else { sum }, 1.0)
+            out.push(((a + a * (1.0 - a) * boost) * 255.0 + 0.5).to_u8())
+        }
+    }
+    out
+}
+
+/// The nearest whole number.
+pub fn near(v: f64) -> i32 { if v < 0.0 { (v - 0.5).to_i32() } else { (v + 0.5).to_i32() } }

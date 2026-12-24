@@ -1,0 +1,304 @@
+namespace writer
+
+/// Types one character at a time with corrections on, as the app does.
+priv fn auto(mut d: Doc, s: str) {
+    for c in to16(s) {
+        d.type_text([c])
+        d.correct(c)
+    }
+}
+
+priv fn fixed_up(s: str) -> str {
+    let d = Doc.blank()
+    auto(mut d, s)
+    from16(d.paras[0].text)
+}
+
+priv fn cased(s: str, how: Case) -> str {
+    let d = Doc.blank()
+    d.insert_plain(to16(s))
+    d.sel = Sel { a: Pos {}, b: d.end() }
+    d.change_case(how)
+    from16(plain_text(d.paras))
+}
+
+test "changing case" {
+    assert cased("the CAT. it's über", .Sentence) == "The cat. It's über"
+    assert cased("the CAT. it's über", .Title) == "The Cat. It's Über"
+    assert cased("abc ДЕ ω", .Upper) == "ABC ДЕ Ω" && cased("ABC ДЕ Ω", .Lower) == "abc де ω"
+    assert cased("aB1", .Toggle) == "Ab1"
+    let d = Doc.blank()
+    d.type_text(to16("one two"))
+    d.sel = caret_at(Pos { p: 0, i: 5 })
+    d.change_case(.Upper)
+    assert from16(d.paras[0].text) == "one TWO" && d.sel.b.i == 5 && d.sel.is_empty()
+    assert d.undo_step() && from16(d.paras[0].text) == "one two"
+}
+
+test "every letter comes back from its capital" {
+    for c in 0..0xFFFFu32 {
+        let u = c.to_u16()
+        let low = fold(u)
+        // The Turkish dotted I has no partner of its own, and 0x3A2 is no letter.
+        if low != u && c != 0x130 && c != 0x3A2 { assert raise(low) == u }
+    }
+    assert cased("ŁÓDŹ Ňı", .Lower) == "łódź ňı" && cased("łódź ňı", .Upper) == "ŁÓDŹ ŇI"
+}
+
+test "sorting paragraphs" {
+    let d = Doc.blank()
+    d.insert_plain(to16("pear\nApple\n\nfig\napple pie"))
+    d.sel = Sel { a: Pos {}, b: d.end() }
+    assert d.sort_paras()
+    assert from16(plain_text(d.paras)) == "\r\nApple\r\napple pie\r\nfig\r\npear"
+    assert d.undo_step() && from16(d.paras[0].text) == "pear"
+    d.sel = caret_at(Pos {})
+    assert !d.sort_paras()
+    d.insert_table(2, 1)
+    d.sel = Sel { a: Pos { p: 1, i: 0 }, b: Pos { p: 2, i: 0 } }
+    assert !d.sort_paras()
+}
+
+test "corrections while typing" {
+    assert fixed_up("teh cat ") == "The cat "
+    assert fixed_up("Hi. i dont know. ok, Teh end") == "Hi. I don’t know. Ok, The end"
+    assert fixed_up("\"Hi\" (\"yo\") it's 'so'") == "“Hi” (“yo”) it’s ‘so’"
+    assert fixed_up("\"'Hi") == "“‘Hi"
+    assert fixed_up("A (c) b -- c --> d ... 1/2 ") == "A © b — c → d … ½ "
+    // Short forms, sites and words in capitals are left alone.
+    assert fixed_up("i.e. this, e.g. that, etc. more Mr. smith ") == "i.e. this, e.g. that, etc. more Mr. smith "
+    assert fixed_up("Go www.foo.com now TEH ") == "Go www.foo.com now TEH "
+    let d = Doc.blank()
+    auto(mut d, "Go teh")
+    d.type_text(to16(" "))
+    d.correct(' ')
+    assert from16(d.paras[0].text) == "Go the " && d.sel.b.i == 7
+    assert d.undo_step() && from16(d.paras[0].text) == "Go teh "
+}
+
+test "lists start by themselves" {
+    let d = Doc.blank()
+    auto(mut d, "* one")
+    assert d.paras[0].f.list == 1 && from16(d.paras[0].text) == "one"
+    d.newline()
+    d.newline()
+    auto(mut d, "1. two")
+    assert d.paras[1].f.list == 2 && from16(d.paras[1].text) == "two"
+    let e = Doc.blank()
+    auto(mut e, "- ")
+    assert e.paras[0].f.list == 1 && e.undo_step()
+    assert e.paras[0].f.list == 0 && from16(e.paras[0].text) == "- "
+}
+
+test "code is never corrected" {
+    let d = Doc.blank()
+    d.reformat(.Head(7))
+    auto(mut d, "teh \"x\" -- ")
+    assert from16(d.paras[0].text) == "teh \"x\" -- "
+}
+
+test "contents are made, replaced and undone" {
+    let d = Doc.blank()
+    d.insert_plain(to16("first\nsecond"))
+    d.sel = caret_at(Pos { p: 1, i: 0 })
+    d.set_contents([(1, to16("A"), 1), (3, to16("B"), 12)])
+    assert from16(plain_text(d.paras)) == "first\r\nContents\r\nA\t1\r\nB\t12\r\nsecond"
+    assert d.paras[3].f.indent == 2 && d.sel.b.p == 4
+    d.sel = caret_at(Pos {})
+    d.set_contents([(1, to16("C"), 2)])
+    assert from16(plain_text(d.paras)) == "first\r\nContents\r\nC\t2\r\nsecond"
+    // Joined to the text after it, the contents end the document; the refreshed ones do not.
+    d.sel = caret_at(Pos { p: 3, i: 0 })
+    d.backspace(false)
+    d.set_contents([])
+    assert d.paras[d.end().p].f.toc == 0 && d.sel.b == d.end()
+    while d.undo_step() {}
+    assert d.paras.len() == 1
+}
+
+test "characters, words and list numbers" {
+    let d = Doc.blank()
+    d.insert_plain(to16("ab c\n\n😀"))
+    assert d.counts() == (5, 4, 2) && d.word_count() == 3
+    assert list_number(3, 0) == "3." && list_number(1, 1) == "a)" && list_number(28, 2) == "BB."
+    assert list_number(14, 3) == "xiv." && list_number(1999, 4) == "MCMXCIX."
+}
+
+// ---- Spelling --------------------------------------------------------------------------------
+
+priv fn small_speller() -> Speller {
+    let words: Vec<Vec<u8>> = []
+    for w in ["can't", "cat", "colour", "happy", "hello", "make", "receive", "tax", "the", "word"] { words.push(std.bytes.of_str(w)) }
+    let s = Speller.new(to_words(pack_words(words, [0, 1, 3, 56, 0, 13, 7, 1, 0, 1])))
+    while !s.prepare(3) {}
+    s
+}
+
+priv fn wrong(s: Speller, t: str) -> str {
+    let out = ""
+    let u = to16(t)
+    for b in s.check(u) {
+        let w = from16(u.view_of()[b.s..b.e])
+        out.push("$w ")
+    }
+    out
+}
+
+test "packed words unpack the same" {
+    let u = Unpacker.new(from_words(to_words(pack_words([std.bytes.of_str("a"), std.bytes.of_str("o'clock"), std.bytes.of_str("zebra")], [0, 63, 5]))))
+    let len: u64 = 0
+    let ends: Vec<u8> = []
+    let got = ""
+    loop {
+        let e = u.next(mut len)
+        if len == 0 { break }
+        ends.push(e)
+        got.push(std.text.from_utf8_lossy(u.word.view_of()[0..len]))
+        got.push(" ")
+    }
+    assert got == "a o'clock zebra " && ends == [0, 63, 5]
+}
+
+test "endings, capitals and punctuation" {
+    let s = small_speller()
+    assert wrong(s, "The cats, coloured; happier happily happiness taxes making maker receives received!") == ""
+    assert wrong(s, "Cat's cats' can't can’t 'hello' “hello” ‘hello’ hello-word") == ""
+    assert wrong(s, "teh catt Hapy makeing 'helo'") == "teh catt Hapy makeing helo "
+    assert wrong(s, "NASA x2y www.foo.com me@foo.com iPhone Привет") == ""
+}
+
+test "suggestions put the likeliest word first" {
+    let s = small_speller()
+    assert s.suggest(to16("teh"))[0] == "the" && s.suggest(to16("Recieve"))[0] == "Receive" && s.suggest(to16("helllo"))[0] == "hello"
+    assert s.suggest(to16("hapyp"))[0] == "happy" && s.suggest(to16("cant"))[0] == "can't"
+    assert s.suggest(to16("x")).len() == 0 && s.suggest(to16("zzzzzzzz")).len() == 0
+}
+
+test "learned words are right from then on" {
+    let s = Speller.new([])
+    for i in 0..300u32 {
+        let a = 97 + (i % 26).to_u16()
+        let b = 97 + (i / 26).to_u16()
+        s.learn([a, b, 'q'])
+    }
+    assert s.good(to16("abq")) && !s.good(to16("abx"))
+}
+
+test "the real word list" {
+    let s = Speller.new(DICT)
+    while !s.prepare(5000) {}
+    assert wrong(s, "The quick brown fox jumps over lazy dogs, although it shouldn't have been running so quickly.") == ""
+    assert wrong(s, "I beleive seperate definately") == "beleive seperate definately "
+    assert s.suggest(to16("seperate"))[0] == "separate"
+}
+
+// ---- Fonts and PDF ---------------------------------------------------------------------------
+
+priv fn words16(v: [u16]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in v { out.push_u16_be(x) }
+    out
+}
+
+/// A tiny font, 1000 units tall: A is a square, B the same square 50 units to the right.
+priv fn tiny_font() -> Vec<u8> {
+    let head: Vec<u16> = Vec.filled(27, 0)
+    head[9] = 1000
+    head[25] = 1
+    let hhea: Vec<u16> = Vec.filled(18, 0)
+    hhea[2] = 900
+    hhea[3] = 0xFF38
+    hhea[17] = 3
+    let square: Vec<u16> = [1, 100, 0, 600, 500, 3, 0, 0x0101, 0x0101, 100, 500, 0, 0xFE0C, 0, 0, 500, 0, 0]
+    let pair: Vec<u16> = [0xFFFF, 150, 0, 650, 500, 3, 1, 50, 0, 0]
+    square.append_copy(pair)
+    let tables: Vec<(u32, Vec<u8>)> = [
+        (0x636D6170, words16([0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 66, 0xFFFF, 0, 65, 0xFFFF, 0xFFC0, 1, 0, 0]))
+        (0x6670676D, [0, 0])
+        (0x676C7966, words16(square))
+        (0x68656164, words16(head))
+        (0x68686561, words16(hhea))
+        (0x686D7478, words16([500, 0, 700, 0, 800, 0]))
+        (0x6C6F6361, words16([0, 0, 0, 0, 0, 36, 0, 56]))
+        (0x6D617870, words16([1, 0, 3, 0]))
+        (0x70726570, [0, 0])
+    ]
+    let out = words16([1, 0, 9, 0, 0, 0])
+    let at: u32 = 12 + 9 * 16
+    for t in tables {
+        out.push_u32_be(t.0)
+        out.push_u32_be(0)
+        out.push_u32_be(at)
+        out.push_u32_be(t.1.len().to_u32())
+        at += t.1.len().to_u32()
+    }
+    for t in tables { out.push_bytes(t.1) }
+    out
+}
+
+layer Measure.Tiny: Measure {
+    fn scan() -> Vec<FontName> { [] }
+    fn read(path: str) -> Vec<u8> { if path.ends_with("calibri.ttf") { tiny_font() } else { [] } }
+}
+
+test "a font file is read, measured and drawn" {
+    provide { Measure.Tiny } {
+        let f = Fonts.new()
+        let face = f.face("Calibri", 0)
+        assert !f.files[0].fixed && f.vertical(face) == (0.9, 0.2)
+        assert f.files[0].glyph_of('A') == 1 && f.files[0].glyph_of('B') == 2 && f.files[0].glyph_of('C') == 0
+        assert f.advance(face, 'A') == 0.7 && f.advance(face, 'B') == 0.8
+        let a = f.glyph(face, 'A', 100.0, 0, false)
+        let b = f.glyph(face, 'B', 100.0, 0, false)
+        assert f.glyph(face, 'A', 100.0, 0, false) == a
+        // Both squares are 50 pixels wide and tall, five pixels apart.
+        for g in [a, b] {
+            let solid: u64 = 0
+            for m in f.glyphs[g].mask { if m > 200 { solid += 1 } }
+            assert solid >= 2400 && solid <= 2600
+        }
+        assert f.glyphs[b].x - f.glyphs[a].x == 5 && f.glyphs[a].y == f.glyphs[b].y
+    }
+}
+
+test "text measures with the real widths of its font" {
+    provide { Measure.Tiny } {
+        let d = Doc.blank()
+        d.insert_plain(to16("AB"))
+        let l = Layout.new()
+        l.update(mut d)
+        assert l.xs(d, 0, 0) == [1440, 1440 + 154, 1440 + 154 + 176]
+        assert l.pl[0].lines[0].h == 198 + 44 + 19
+    }
+}
+
+test "files that are not fonts are refused" {
+    assert FontFile.open([]) is .None && FontFile.open(Vec.filled(4000, 7)) is .None && FontFile.open(Vec.filled(4000, 0)) is .None
+}
+
+test "a PDF's index points at its objects" {
+    let files: Vec<FontFile> = []
+    if FontFile.open(tiny_font()) is .Some(f) { files.push(f) }
+    let p = Pdf.new(612.0, 792.0)
+    for c in [65u32, 66, 65] { p.glyph(files, 0, files[0].glyph_of(c), c, 11.0, BOLD, 72.0, 72.0, 0xFF0000) }
+    p.fill(10.0, 10.0, 50.5, 0.25, 0)
+    p.link(72.0, 72.0, 40.0, 12.0, "https://example.com/a(b)")
+    p.end_page()
+    p.end_page()
+    let b = p.finish(files)
+    let s = std.text.from_utf8_lossy(b)
+    assert s.starts_with("%PDF-1.5") && s.ends_with("%%EOF\n") && s.contains("/Count 2") && s.contains("/URI(https://example.com/ab)")
+    // Compressed parts are not text, so offsets are looked up in the bytes.
+    let tail: u64 = b.len()
+    while std.text.from_utf8_lossy(b.view_of()[tail - 9..tail]) != "startxref" { tail -= 1 }
+    let at = std.num.parse_u64(std.text.from_utf8_lossy(b.view_of()[tail + 1..b.len() - 7]))?
+    let index = std.text.from_utf8_lossy(b.view_of()[at..tail - 9]).lines()
+    assert index[0] == "xref"
+    for i in 3..index.len() {
+        if !index[i].ends_with(" 00000 n ") { break }
+        let from = std.num.parse_u64(index[i][0..10].clone())?
+        let n = i - 2
+        let want = "$n 0 obj"
+        assert std.text.from_utf8_lossy(b.view_of()[from..from + want.len()]) == want
+    }
+}

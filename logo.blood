@@ -1,0 +1,215 @@
+/// The Blood Writer logo: a drop of blood that is also the nib of a pen. Also
+/// `with_logo`, which stores it inside a finished program file, where Windows looks for it.
+namespace writer
+
+priv fn Area.half_drop(mut m: Area, s: f64, side: f64) {
+    m.curve((0.5 + 0.0 * side) * s, 0.12 * s, (0.5 + 0.04 * side) * s, 0.26 * s, (0.5 + 0.145 * side) * s, 0.40 * s)
+    m.curve((0.5 + 0.145 * side) * s, 0.40 * s, (0.5 + 0.25 * side) * s, 0.53 * s, (0.5 + 0.25 * side) * s, 0.61 * s)
+    m.curve((0.5 + 0.25 * side) * s, 0.61 * s, (0.5 + 0.25 * side) * s, 0.7136 * s, (0.5 + 0.1768 * side) * s, 0.7868 * s)
+    m.curve((0.5 + 0.1768 * side) * s, 0.7868 * s, (0.5 + 0.1036 * side) * s, 0.86 * s, (0.5 + 0.0 * side) * s, 0.86 * s)
+    m.line((0.5 + 0.0 * side) * s, 0.86 * s, (0.5 + 0.0 * side) * s, 0.12 * s)
+}
+
+/// The logo at any size, clear outside its tile.
+pub fn draw_logo(size: i32) -> Picture {
+    let s = size.to_f64()
+    let c = Canvas.new(size, size)
+    let q = Rect { l: 0, t: 0, r: size, b: size }
+    // Drawn square here; the corners are cut by the opacity below, so no light edge shows.
+    c.round(q, 0, 0xFF4058, 0x6D28D9)
+    // The slit and the hole of the nib.
+    let cut = Area.new(size, size)
+    let r = std.f64.max(0.058 * s, 1.1)
+    for k in 0..32u32 {
+        let a = k.to_f64() * 0.19634954
+        let b = (k + 1).to_f64() * 0.19634954
+        cut.line(0.5 * s + r * a.cos(), 0.6 * s + r * a.sin(), 0.5 * s + r * b.cos(), 0.6 * s + r * b.sin())
+    }
+    let hole = cut.mask(0.0)
+    let half = if size < 24 { 0.0 } else { std.f64.max(0.012 * s, 0.6) }
+    for side in [-1.0f64, 1.0] {
+        let m = Area.new(size, size)
+        m.half_drop(s, side)
+        let mask = m.mask(0.0)
+        for y in 0..size {
+            for x in 0..size {
+                let i = (y * size + x).to_u64()
+                let gone = hole[i].to_f64() / 255.0
+                if y.to_f64() < 0.58 * s {
+                    let d = x.to_f64() + 0.5 - 0.5 * s
+                    gone = std.f64.max(gone, std.f64.clamp(half + 0.5 - (if d < 0.0 { -d } else { d }), 0.0, 1.0))
+                }
+                mask[i] = (mask[i].to_f64() * (1.0 - gone) + 0.5).to_u8()
+            }
+        }
+        c.stamp(0, 0, size, size, mask, if side < 0.0 { 0xFFFFFF } else { 0xFFC4D6 })
+    }
+    let shape = Canvas.new(size, size)
+    shape.fill(q, 0)
+    shape.round(q, near(0.23 * s), 0xFFFFFF, 0xFFFFFF)
+    for i in 0..c.px.len() {
+        let a = shape.px[i] & 255
+        c.px[i] = if a == 0 { 0 } else { c.px[i] | a << 24 }
+    }
+    Picture { w: size, h: size, px: move c.px }
+}
+
+// ---- Storing it in the program file ------------------------------------------------------------
+
+/// Something kept in a program file for Windows to find: its kind, number and language, where it is
+/// once loaded, and how long it is.
+struct Kept { kind: u32, id: u32, lang: u32, at: u32, len: u32 }
+
+priv fn set_two(mut d: Vec<u8>, i: u64, v: u32) {
+    d[i] = (v & 255).to_u8()
+    d[i + 1] = (v >> 8 & 255).to_u8()
+}
+priv fn set_four(mut d: Vec<u8>, i: u64, v: u32) {
+    set_two(mut d, i, v & 0xFFFF)
+    set_two(mut d, i + 2, v >> 16)
+}
+priv fn add_two(mut d: Vec<u8>, v: u32) {
+    d.push((v & 255).to_u8())
+    d.push((v >> 8 & 255).to_u8())
+}
+priv fn add_four(mut d: Vec<u8>, v: u32) {
+    add_two(mut d, v & 0xFFFF)
+    add_two(mut d, v >> 16)
+}
+
+/// The program file with the logo added, or `None` if it is not one this understands or already
+/// has a logo.
+pub fn with_logo(file: [u8]) -> Option<Vec<u8>> {
+    if file.len() < 1024 || two_le(file, 0) != 0x5A4D { return .None }
+    let pe = four_le(file, 60).to_u64()
+    if pe > 512 || four_le(file, pe) != 0x4550 || two_le(file, pe + 24) != 0x20B { return .None }
+    let count = two_le(file, pe + 6).to_u64()
+    let table = pe + 24 + two_le(file, pe + 20).to_u64()
+    let end = table + count * 40
+    let start = four_le(file, pe + 24 + 128)
+    let page = four_le(file, pe + 24 + 32)
+    if count == 0 || end + 40 > four_le(file, pe + 24 + 60).to_u64() || file.len() % 512 != 0 { return .None }
+    // What the compiler stored already: three levels of lists, by kind, number and language.
+    let kept: Vec<Kept> = []
+    let shift: u32 = 0
+    for k in 0..count {
+        let t = table + k * 40
+        if start == 0 || four_le(file, t + 12) != start { continue }
+        let base = four_le(file, t + 20).to_u64()
+        let size = four_le(file, t + 16).to_u64()
+        if base + size > file.len() || start < base.to_u32() { return .None }
+        shift = start - base.to_u32()
+        let d = file[base..base + size]
+        for i in 0..two_le(d, 14).to_u64() {
+            let kind = four_le(d, 16 + i * 8)
+            if kind == 3 || kind == 14 { return .None }
+            let l2 = (four_le(d, 20 + i * 8) & 0x7FFFFFFF).to_u64()
+            for j in 0..two_le(d, l2 + 14).to_u64() {
+                let l3 = (four_le(d, l2 + 20 + j * 8) & 0x7FFFFFFF).to_u64()
+                for n in 0..two_le(d, l3 + 14).to_u64() {
+                    let e = four_le(d, l3 + 20 + n * 8).to_u64()
+                    kept.push(Kept { kind, id: four_le(d, l2 + 16 + j * 8), lang: four_le(d, l3 + 16 + n * 8), at: four_le(d, e), len: four_le(d, e + 4) })
+                }
+            }
+        }
+    }
+    // The pictures, then the list of them.
+    let last = end - 40
+    let home = (four_le(file, last + 12) + four_le(file, last + 8) + page - 1) / page * page
+    // Windows makes the sizes between from the largest.
+    let sizes: [i32; 5] = [16, 24, 32, 48, 256]
+    let list: Vec<Kept> = []
+    let blob: Vec<u8> = []
+    let group: Vec<u8> = []
+    for v in [0u32, 1, sizes.len().to_u32()] { add_two(mut group, v) }
+    let id: u32 = 1
+    for s in sizes {
+        let png = write_png(draw_logo(s))
+        list.push(Kept { kind: 3, id, lang: 1033, at: blob.len().to_u32(), len: png.len().to_u32() })
+        let side = (s & 255).to_u8()
+        group.push_bytes([side, side, 0, 0])
+        add_two(mut group, 1)
+        add_two(mut group, 32)
+        add_four(mut group, png.len().to_u32())
+        add_two(mut group, id)
+        blob.push_bytes(png)
+        while blob.len() % 8 != 0 { blob.push(0) }
+        id += 1
+    }
+    list.push(Kept { kind: 14, id: 1, lang: 1033, at: blob.len().to_u32(), len: group.len().to_u32() })
+    blob.push_bytes(group)
+    while blob.len() % 8 != 0 { blob.push(0) }
+    // Windows wants everything it looks up inside the one section, so what was there moves in too.
+    for k in kept {
+        let from = (k.at - shift).to_u64()
+        if k.at < shift || from + k.len.to_u64() > file.len() { return .None }
+        list.push(Kept { at: blob.len().to_u32(), ..k })
+        blob.push_bytes(file[from..from + k.len.to_u64()])
+        while blob.len() % 8 != 0 { blob.push(0) }
+    }
+    // Every entry has one language, so the lists come out as: kinds, numbers, languages, places.
+    let kinds: Vec<u32> = []
+    for k in list { if kinds.len() == 0 || kinds[kinds.len() - 1] != k.kind { kinds.push(k.kind) } }
+    let n = list.len().to_u32()
+    let g = kinds.len().to_u32()
+    let l2 = 16 + g * 8
+    let l3 = l2 + g * 16 + n * 8
+    let l4 = l3 + n * 24
+    let pics = (l4 + n * 16 + 7) / 8 * 8
+    let o: Vec<u8> = []
+    for v in [0u32, 0, 0] { add_four(mut o, v) }
+    add_four(mut o, g << 16)
+    let before: u32 = 0
+    for i in 0..g {
+        let kind = kinds[i.to_u64()]
+        add_four(mut o, kind)
+        add_four(mut o, 0x80000000 + l2 + i * 16 + before * 8)
+        for k in list { if k.kind == kind { before += 1 } }
+    }
+    let i: u32 = 0
+    for kind in kinds {
+        let many: u32 = 0
+        for k in list { if k.kind == kind { many += 1 } }
+        for v in [0u32, 0, 0] { add_four(mut o, v) }
+        add_four(mut o, many << 16)
+        for k in list {
+            if k.kind != kind { continue }
+            add_four(mut o, k.id)
+            add_four(mut o, 0x80000000 + l3 + i * 24)
+            i += 1
+        }
+    }
+    for k in 0..n {
+        for v in [0u32, 0, 0] { add_four(mut o, v) }
+        add_four(mut o, 1 << 16)
+        add_four(mut o, list[k.to_u64()].lang)
+        add_four(mut o, l4 + k * 16)
+    }
+    for k in 0..list.len() {
+        add_four(mut o, home + pics + list[k].at)
+        add_four(mut o, list[k].len)
+        add_four(mut o, 0)
+        add_four(mut o, 0)
+    }
+    while o.len().to_u32() < pics { o.push(0) }
+    o.push_bytes(blob)
+    let size = o.len().to_u32()
+    while o.len() % 512 != 0 { o.push(0) }
+    // One more section, and the header told about it.
+    let out: Vec<u8> = file.to_vec()
+    for k in 0..40u64 { out[end + k] = 0 }
+    for k in 0..5u64 { out[end + k] = ".logo".byte(k) }
+    set_four(mut out, end + 8, size)
+    set_four(mut out, end + 12, home)
+    set_four(mut out, end + 16, o.len().to_u32())
+    set_four(mut out, end + 20, file.len().to_u32())
+    set_four(mut out, end + 36, 0x40000040)
+    set_two(mut out, pe + 6, count.to_u32() + 1)
+    set_four(mut out, pe + 24 + 8, four_le(file, pe + 24 + 8) + o.len().to_u32())
+    set_four(mut out, pe + 24 + 56, (home + size + page - 1) / page * page)
+    set_four(mut out, pe + 24 + 64, 0)
+    set_four(mut out, pe + 24 + 128, home)
+    set_four(mut out, pe + 24 + 132, size)
+    out.push_bytes(o)
+    .Some(move out)
+}

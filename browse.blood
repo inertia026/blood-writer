@@ -1,0 +1,182 @@
+/// The window for choosing files, and the questions the app asks.
+namespace writer
+
+/// Shows a message with buttons; the first button is the usual answer.
+@inline(never)
+pub fn App.tell(mut a: App, title: str, text: str, buttons: Vec<(u32, str)>) needs { Win } {
+    a.dialog = Dialog { ask: .Say, title: title.clone(), text: text.clone(), buttons: buttons.clone() }
+    a.menu_open = false
+    a.hover = 0
+    a.repaint()
+}
+
+@inline(never)
+pub fn App.warn(mut a: App, title: str, text: str) needs { Win } { a.tell(title, text, [(C_CANCEL, "OK")]) }
+
+@inline(never)
+pub fn App.close_dialog(mut a: App) needs { Win } {
+    a.dialog = Dialog.none()
+    a.typing_in = .None
+    a.hover = 0
+    a.repaint()
+}
+
+priv fn there(path: str) -> bool needs { Win } { Win.attributes(wide(path)) != 0xFFFFFFFF }
+
+/// Opens the file window. `saving` asks for a name as well.
+@inline(never)
+pub fn App.browse(mut a: App, title: str, saving: bool, picture: bool) needs { Win, std.sys.Fs, std.sys.Env } {
+    a.saving = saving
+    a.for_picture = picture
+    let home = std.sys.Env.var("USERPROFILE") ?? "C:\\"
+    if a.places.len() == 0 {
+        for n in ["Desktop", "Documents", "Pictures", "Downloads"] {
+            // Some computers keep these folders inside OneDrive.
+            let cloud = "$home\\OneDrive\\$n"
+            let plain = "$home\\$n"
+            if there(cloud) { a.places.push((n.clone(), cloud)) } else if there(plain) { a.places.push((n.clone(), plain)) }
+        }
+        a.places.push(("Home", home.clone()))
+        for c in 'C'..'Z' + 1u8 {
+            let letter = from16([c.to_u16()])
+            let root = "$letter:\\"
+            if there(root) { a.places.push(("Drive $letter:", root)) }
+        }
+    }
+    a.dialog = Dialog { ask: .Files, title: title.clone(), buttons: [(C_FILE_OK, if saving { "Save" } else { "Open" }), (C_CANCEL, "Cancel")] }
+    a.menu_open = false
+    if a.folder == "" { a.folder = if a.path != "" { folder_of(a.path) } else if a.places.len() > 1 { a.places[1].1.clone() } else { home } }
+    if saving { a.type_into(F_NAME) } else { a.typing_in = .None }
+    a.list_folder()
+}
+
+pub fn folder_of(path: str) -> str {
+    let cut: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' || path.byte(i) == '/' { cut = i } }
+    if cut < 3 { cut = std.num.min(3, path.len()) }
+    path[..cut].clone()
+}
+
+pub fn base_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' || path.byte(i) == '/' { from = i + 1 } }
+    path[from..].clone()
+}
+
+/// A file name's ending in small letters, without the dot.
+pub fn ending(path: str) -> str {
+    let from = path.len()
+    for i in 0..path.len() { if path.byte(i) == '.' { from = i + 1 } else if path.byte(i) == '\\' { from = path.len() } }
+    let out: Vec<u16> = []
+    for i in from..path.len() { out.push(lower_byte(path.byte(i)).to_u16()) }
+    from16(out)
+}
+
+@inline(never)
+pub fn App.list_folder(mut a: App) needs { Win, std.sys.Fs } {
+    let dirs: Vec<(str, bool)> = []
+    let files: Vec<(str, bool)> = []
+    for e in folder_names(a.folder) {
+        if e.1 & 2 != 0 || e.0.starts_with(".") || e.0.starts_with("$$") || e.0.starts_with("~") { continue }
+        if e.1 & 16 != 0 { dirs.push((e.0.clone(), true)) } else {
+            let x = ending(e.0)
+            let ok = if a.for_picture { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" } else if a.pdf_out && a.saving { x == "pdf" } else { x == "docx" || x == "rtf" || x == "txt" || x == "md" || x == "log" }
+            if ok { files.push((e.0.clone(), false)) }
+        }
+    }
+    by_name(mut dirs)
+    by_name(mut files)
+    dirs.append_move(move files)
+    a.files = move dirs
+    a.file_top = 0
+    a.file_at = -1
+    a.repaint()
+}
+
+priv fn by_name(mut v: Vec<(str, bool)>) {
+    let names: Vec<str> = []
+    for x in v { names.push(to_lower(x.0)) }
+    let out: Vec<(str, bool)> = []
+    for i in name_order(names) { out.push(v[i].clone()) }
+    v = move out
+}
+
+priv fn to_lower(s: str) -> str {
+    let v: Vec<u16> = []
+    for c in to16(s) { v.push(fold(c)) }
+    from16(v)
+}
+
+@inline(never)
+pub fn App.go_folder(mut a: App, path: str) needs { Win, std.sys.Fs } {
+    a.folder = path.clone()
+    a.list_folder()
+}
+
+/// A row in the file window was clicked: folders open, a file is chosen, and chosen again opens.
+pub fn App.click_file(mut a: App, k: u64, twice: bool) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
+    if k >= a.files.len() { return }
+    let name = a.files[k].0.clone()
+    if a.files[k].1 {
+        let dir = a.folder.clone()
+        a.go_folder(if dir.ends_with("\\") { "$dir$name" } else { "$dir\\$name" })
+        return
+    }
+    if a.saving { a.fields[F_NAME.to_u64()] = Input.of(name) }
+    a.file_at = k.to_i32()
+    if twice { a.file_ok() } else { a.repaint() }
+}
+
+/// The file window's main button.
+pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
+    let dir = a.folder.clone()
+    let slash = if dir.ends_with("\\") { "" } else { "\\" }
+    if !a.saving {
+        if a.file_at < 0 || a.file_at.to_u64() >= a.files.len() { return }
+        let name = a.files[a.file_at.to_u64()].0.clone()
+        let path = "$dir$slash$name"
+        let picture = a.for_picture
+        let part = a.insert_file
+        a.close_dialog()
+        if picture { a.picture_from(path) } else if part { a.insert_from(path) } else { a.open_path(path) }
+        return
+    }
+    let name = from16(a.fields[F_NAME.to_u64()].t)
+    if name == "" { return }
+    if name.len() > 3 && name.byte(1) == ':' && name.byte(2) == '\\' {
+        // A whole path was typed or pasted.
+        a.folder = folder_of(name)
+        a.fields[F_NAME.to_u64()] = Input.of(base_name(name))
+        a.file_ok()
+        return
+    }
+    for c in to16(name) {
+        if c < 32 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+            a.note = "A file name cannot contain / \\ : * ? \" < > |"
+            a.dialog.title = "That name has a character Windows does not allow"
+            a.repaint()
+            return
+        }
+    }
+    let x = ending(name)
+    let want: str = if a.pdf_out { "pdf" } else { ["docx", "rtf", "txt"][a.save_kind.to_u64()] }
+    if x != want && !(want == "txt" && (x == "md" || x == "log")) {
+        // A name typed with another known ending wins over the buttons.
+        if !a.pdf_out && (x == "docx" || x == "rtf" || x == "txt") { a.save_kind = if x == "docx" { 0 } else if x == "rtf" { 1 } else { 2 } } else { name.push(".$want") }
+    }
+    a.save_path = "$dir$slash$name"
+    if there(a.save_path) && a.save_path != a.path {
+        a.tell("Replace this file?", "$name is already in this folder. Saving will replace what is in it.", [(C_SAVE_NOW, "Replace"), (C_BACK, "Go back")])
+        return
+    }
+    a.save_checked()
+}
+
+/// Warns before a plain text file drops formatting, then writes.
+pub fn App.save_checked(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
+    if !a.pdf_out && a.save_kind == 2 && a.format != Format.Txt && a.has_formatting() {
+        a.tell("Save only the words?", "A plain text file cannot keep formatting, tables or pictures. Choose DOCX to keep them.", [(C_WRITE, "Save words only"), (C_BACK, "Go back")])
+        return
+    }
+    a.write_file()
+}

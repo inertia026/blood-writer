@@ -1,0 +1,597 @@
+namespace writer
+
+/// With the fixed measure an 11 point character is 110 twips wide, so an 85-character line fills
+/// the 9360 twips between Letter margins.
+priv fn laid(s: str) -> (Doc, Layout) needs { Measure } {
+    let d = Doc.blank()
+    d.insert_plain(to16(s))
+    let l = Layout.new()
+    l.update(mut d)
+    (move d, move l)
+}
+
+priv fn repeat(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+test "words wrap at spaces and long words are cut" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("abcd ", 20))
+        assert l.pl[0].lines.len() == 2 && l.pl[0].lines[0].e == 85
+        let (d2, l2) = laid(repeat("x", 100))
+        assert l2.pl[0].lines.len() == 2 && l2.pl[0].lines[0].e == 85
+        assert d.paras.len() == 1 && d2.paras.len() == 1
+    }
+}
+
+test "right, centre and justified lines reach the margin" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("abc ", 40))
+        d.reformat(.Align(JUSTIFY))
+        l.update(mut d)
+        let xs = l.xs(d, 0, 0)
+        let ln = l.pl[0].lines[0]
+        assert ln.gap > 0
+        assert xs[ln.e - ln.s - 1] == 1440 + 9360
+        d.reformat(.Align(RIGHT))
+        l.update(mut d)
+        let last = l.pl[0].lines.len() - 1
+        assert l.pl[0].lines[last].x + l.pl[0].lines[last].w == 9360
+    }
+}
+
+test "text flows onto new pages" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("line\n", 120))
+        assert l.pages == 4
+        let bottom = d.page.h.to_i32() - d.page.bottom.to_i32()
+        for p in l.pl {
+            for ln in p.lines {
+                let y = ln.y % (d.page.h.to_i32() + PAGE_GAP)
+                assert y >= 1440 && y + ln.h <= bottom
+            }
+        }
+    }
+}
+
+test "clicking on a character returns it" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("abcd efg ", 30))
+        for i in 0..d.paras[0].text.len() {
+            let c = l.caret(d, Pos { p: 0, i })
+            let h = l.hit(d, BODY, c.0 + 10, c.1 + 20)
+            assert h.i == i
+        }
+    }
+}
+
+test "table cells sit side by side and rows share a height" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid("before")
+        d.insert_table(2, 2)
+        d.insert_plain(to16("a\nb\nc"))
+        l.update(mut d)
+        assert l.cells.len() == 4
+        let c = l.cells[0]
+        assert l.pl[1].x < l.pl[4].x && l.pl[1].lines[0].y == l.pl[4].lines[0].y
+        assert l.cells[2].y == c.y + c.h
+        let h = l.hit(d, BODY, l.pl[4].x + 50, l.pl[4].lines[0].y + 5)
+        assert h.p == 4
+        let down = l.vertical(d, Pos { p: 4, i: 0 }, l.pl[4].x, true)
+        assert d.paras[down.p].f.row == 1 && d.paras[down.p].f.col == 1
+    }
+}
+
+test "edits only re-measure what changed, and match a full layout" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("some words here\n", 50))
+        d.sel = caret_at(Pos { p: 10, i: 4 })
+        d.newline()
+        d.type_text(to16(repeat("longer text ", 20)))
+        l.update(mut d)
+        let whole = Layout.new()
+        whole.update(mut d)
+        assert l.pl.len() == whole.pl.len()
+        for p in 0..l.pl.len() {
+            assert l.pl[p].lines.len() == whole.pl[p].lines.len()
+            assert l.pl[p].lines[0].y == whole.pl[p].lines[0].y
+        }
+    }
+}
+
+test "numbered lists count and restart" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid("a\nb\nc\nd")
+        d.sel = Sel { a: Pos {}, b: Pos { p: 3, i: 1 } }
+        d.reformat(.List(2))
+        d.sel = caret_at(Pos { p: 2, i: 0 })
+        d.reformat(.List(2))
+        l.update(mut d)
+        assert l.pl[0].num == 1 && l.pl[1].num == 2 && l.pl[2].num == 0 && l.pl[3].num == 1
+    }
+}
+
+/// Checks a finished layout: lines on their pages, nothing overlapping, and notes nothing refers
+/// to out of sight.
+priv fn check_layout(d: Doc, l: Layout) {
+    let step = d.page.h.to_i32() + PAGE_GAP
+    let rects: Vec<(i32, i32, i32, i32)> = []
+    for p in 0..d.paras.len() {
+        let z = d.paras[p].f.zone
+        if z != BODY && z != NOTE { continue }
+        let hidden = z == NOTE && !l.order.contains(d.paras[p].f.note)
+        for ln in l.pl[p].lines {
+            assert (ln.y < 0) == hidden
+            if hidden { continue }
+            assert ln.y % step >= l.band(0).0 && ln.y % step + ln.h <= l.band(0).1
+            assert ln.y / step < l.pages
+            let x = l.pl[p].x + ln.cx
+            rects.push((x, ln.y, x + l.pl[p].w, ln.y + ln.h))
+        }
+    }
+    for i in 0..rects.len() {
+        for j in 0..i {
+            let a = rects[i]
+            let b = rects[j]
+            assert a.0 >= b.2 || b.0 >= a.2 || a.1 >= b.3 || b.1 >= a.3
+        }
+    }
+}
+
+/// Clicking where the caret stands gives the same position back.
+priv fn check_hits(d: Doc, mut l: Layout) needs { Measure } {
+    for p in 0..d.paras.len() {
+        let z = d.paras[p].f.zone
+        if l.pl[p].lines[0].y < 0 { continue }
+        for i in 0..d.paras[p].text.len() + 1 {
+            if i < d.paras[p].text.len() && is_low(d.paras[p].text[i]) { continue }
+            let c = l.caret(d, Pos { p, i })
+            // Spaces at the end of a line may hang out of a table cell.
+            if d.paras[p].f.table != 0 && c.0 >= l.pl[p].x + l.pl[p].w + CELL_PAD { continue }
+            assert l.hit(d, z, c.0, c.1) == Pos { p, i }
+        }
+    }
+}
+
+priv fn check_equal(d: Doc, l: Layout, m: Layout) {
+    assert l.pages == m.pages && l.cells.len() == m.cells.len() && l.order == m.order && l.rules == m.rules
+    for p in 0..d.paras.len() {
+        assert l.pl[p].lines.len() == m.pl[p].lines.len() && l.pl[p].x == m.pl[p].x && l.pl[p].num == m.pl[p].num
+        for k in 0..l.pl[p].lines.len() {
+            let a = l.pl[p].lines[k]
+            let b = m.pl[p].lines[k]
+            assert a.s == b.s && a.e == b.e && a.x == b.x && a.y == b.y && a.h == b.h && a.cx == b.cx
+        }
+    }
+}
+
+test "random documents lay out cleanly, the same after edits as from new" {
+    provide { Measure.Fixed } {
+        for s in 1..25u64 {
+            let seed = s * 104729
+            let d = Doc.blank()
+            d.page.cols = 1 + (s % 3).to_u32()
+            if s % 2 == 0 { d.page.h = 7000 }
+            let l = Layout.new()
+            for _ in 0..12u64 {
+                for _ in 0..6u64 { random_edit(mut d, mut seed) }
+                l.update(mut d)
+                // Headers and footers that leave no room are bound to meet the text.
+                if l.band(0).1 - l.band(0).0 < 1000 { break }
+                check_layout(d, l)
+            }
+            let m = Layout.new()
+            m.update(mut d)
+            check_equal(d, l, m)
+            if l.band(0).1 - l.band(0).0 >= 1000 { check_hits(d, mut l) }
+        }
+    }
+}
+
+test "up and down pass through everything and stay in the zone" {
+    provide { Measure.Fixed } {
+        for s in 1..8u64 {
+            let seed = s * 31337
+            let d = Doc.blank()
+            for _ in 0..80u64 { random_edit(mut d, mut seed) }
+            let l = Layout.new()
+            l.update(mut d)
+            for p in 0..d.paras.len() {
+                let (a, b) = d.zone_span(p)
+                for down in [false, true] {
+                    let at = Pos { p, i: 0 }
+                    let x = l.caret(d, at).0
+                    let left: u64 = 2000
+                    while left > 0 {
+                        let next = l.vertical(d, at, x, down)
+                        if next == at { break }
+                        assert if down { at.before(next) } else { next.before(at) }
+                        assert next.p >= a && next.p < b
+                        at = next
+                        left -= 1
+                    }
+                    assert left > 0
+                    if down { assert at.p == b - 1 }
+                }
+            }
+        }
+    }
+}
+
+test "footnotes sit at the foot of the page and take their number from the text" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("line\n", 60))
+        for p in [30u64, 3, 10] {
+            d.sel = caret_at(Pos { p, i: 4 })
+            d.insert_note()
+            d.type_text(to16("the note"))
+        }
+        l.update(mut d)
+        check_layout(d, l)
+        check_hits(d, mut l)
+        let n = d.body()
+        assert l.order == [2, 3, 1]
+        assert l.stand_in(Style { note: 1 }, 1) == "3"
+        let y = l.pl[n + 1].lines[0].y
+        assert y > l.pl[10].lines[0].y && y + l.pl[n + 1].lines[0].h <= l.band(0).1
+        assert l.zone_at(d, y + 5) == NOTE && l.zone_at(d, 100) == HEADER && l.zone_at(d, 3000) == BODY
+        // Without its mark a note hides, and the rest are numbered again.
+        d.sel = Sel { a: Pos { p: 3, i: 0 }, b: Pos { p: 4, i: 0 } }
+        d.delete_sel()
+        l.update(mut d)
+        check_layout(d, l)
+        assert l.order == [3, 1]
+        for yy in 0..40i32 { assert l.pl[l.hit(d, NOTE, 2000, yy * 1000).p].lines[0].y > 0 }
+        assert d.undo_step()
+        l.update(mut d)
+        assert l.order == [2, 3, 1]
+        // With no note left in sight a click goes to the text.
+        d.sel = Sel { a: Pos {}, b: d.end() }
+        d.delete_sel()
+        l.update(mut d)
+        assert d.paras[l.hit(d, NOTE, 2000, 9000).p].f.zone == BODY
+    }
+}
+
+test "a mark pasted without its note still lays out" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid("text")
+        let mark = d.style_id(Style { note: 7, flags: SUPER })
+        d.insert_paras([Para { text: [OBJ], st: [mark], f: PFmt {} }])
+        l.update(mut d)
+        assert l.order == [7] && l.rules.len() == 0 && d.next_note == 8
+        // A reader that forgets to count its notes does no harm either.
+        let e = Doc.blank()
+        let id = e.style_id(Style { note: 9 })
+        e.paras[0] = Para { text: [OBJ], st: [id], f: PFmt {} }
+        let m = Layout.new()
+        m.update(mut e)
+        assert m.order == [9]
+    }
+}
+
+test "a line and its long note move to the next page together" {
+    provide { Measure.Fixed } {
+        for at in 0..45u64 {
+            let (d, l) = laid(repeat("line\n", 45))
+            d.sel = caret_at(Pos { p: at, i: 4 })
+            d.insert_note()
+            d.insert_plain(to16(repeat("note text\n", 8)))
+            l.update(mut d)
+            check_layout(d, l)
+            assert l.pl[at].lines[0].y / 16140 == l.pl[d.body()].lines[0].y / 16140
+        }
+    }
+}
+
+test "notes taller than a page go on over the next ones" {
+    provide { Measure.Fixed } {
+        for cols in 1..4u32 {
+            let (d, l) = laid(repeat("line\n", 30))
+            d.page.cols = cols
+            for p in [2u64, 5] {
+                d.sel = caret_at(Pos { p, i: 4 })
+                d.insert_note()
+                d.insert_plain(to16(repeat("a line of the note\n", 130)))
+            }
+            l.reset(d)
+            l.update(mut d)
+            check_layout(d, l)
+            check_hits(d, mut l)
+        }
+    }
+}
+
+test "tall headers push the text down" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("line\n", 60))
+        for z in [HEADER, FOOTER] {
+            let p = d.open_zone(z, 0)
+            d.sel = caret_at(Pos { p, i: 0 })
+            d.insert_plain(to16(repeat("part\n", 9)))
+            d.insert_field(2)
+        }
+        l.update(mut d)
+        assert l.band(0).0 > 1440 && l.band(0).1 < 14400 && l.pages > 2
+        check_layout(d, l)
+        l.part_page = 1
+        let h = d.open_zone(HEADER, 0)
+        let c = l.caret(d, Pos { p: h + 2, i: 1 })
+        assert c.1 > 16140 && l.hit(d, HEADER, c.0, c.1) == Pos { p: h + 2, i: 1 }
+        check_hits(d, mut l)
+    }
+}
+
+test "a table row taller than a page runs over several" {
+    provide { Measure.Fixed } {
+        for merged in [false, true] {
+            let (d, l) = laid("above")
+            d.sel = caret_at(d.end())
+            d.insert_table(2, 2)
+            if merged {
+                d.sel = Sel { a: Pos { p: 1, i: 0 }, b: Pos { p: 3, i: 0 } }
+                d.table_op(.Merge)
+            }
+            d.insert_plain(to16(repeat("cell line\n", 100)))
+            l.update(mut d)
+            assert l.pages >= 3
+            check_layout(d, l)
+            check_hits(d, mut l)
+            let e = d.body() - 1
+            let last = l.cells[l.cells.len() - 1]
+            assert l.pl[e].lines[0].y >= last.y + last.h
+        }
+    }
+}
+
+test "strange tables, sizes and characters lay out without stopping" {
+    provide { Measure.Fixed } {
+        let seed: u64 = 4242
+        for _ in 0..200u64 {
+            let d = Doc.for_load()
+            d.page.cols = 1 + roll(mut seed, 3).to_u32()
+            d.page = d.page.even((roll(mut seed, 6) * 700).to_u32())
+            for _ in 0..30u64 {
+                let end = d.style_id(Style { size: (2 + roll(mut seed, 300)).to_u32(), flags: roll(mut seed, 64).to_u32() })
+                let text = to16(if roll(mut seed, 2) == 0 { "a😀b\t漢字漢字 e\u{301}  \t" } else { "long-hyphened-word — and more" })
+                let n = roll(mut seed, 21).to_u32()
+                let f = PFmt { indent: roll(mut seed, 13).to_u32(), first: roll(mut seed, 3000).to_i32() - 1500, right: roll(mut seed, 3000).to_i32() - 500, align: roll(mut seed, 4).to_u32() }
+                // Files may hold tables with gaps and overlaps.
+                if roll(mut seed, 3) != 0 { f = PFmt { table: 1 + roll(mut seed, 2).to_u32(), row: roll(mut seed, 4).to_u32(), col: roll(mut seed, 4).to_u32(), cols: n, rs: 1 + roll(mut seed, 3).to_u32(), cs: 1 + roll(mut seed, 3).to_u32(), ..f } }
+                d.paras.push(Para { st: Vec.filled(text.len(), end), text: move text, end, f })
+            }
+            d.finish_load()
+            let l = Layout.new()
+            l.update(mut d)
+            for p in 0..d.paras.len() {
+                for ln in l.pl[p].lines { assert ln.y >= 0 && ln.y / 16140 < l.pages }
+                let at = l.caret(d, Pos { p, i: d.paras[p].text.len() })
+                assert l.hit(d, BODY, at.0, at.1).p < d.paras.len()
+            }
+        }
+    }
+}
+
+test "columns fill one after another" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid(repeat("word word word word word\n", 100))
+        d.page.cols = 2
+        l.reset(d)
+        l.update(mut d)
+        check_layout(d, l)
+        check_hits(d, mut l)
+        let next = false
+        for p in l.pl { for ln in p.lines { if ln.cx > 0 { next = true } } }
+        assert next
+        // An empty column gives the end of the text before it.
+        let y = l.pl[d.body() - 1].lines[0].y
+        if l.pl[d.body() - 1].lines[0].cx == 0 { assert l.hit(d, BODY, 9000, y).p == d.body() - 1 }
+        assert l.hit(d, BODY, 1500, 0).p == 0
+    }
+}
+
+test "page breaks and first-line indents" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid("one\ntwo\n" )
+        d.sel = caret_at(Pos { p: 1, i: 0 })
+        d.page_break()
+        d.reformat(.First)
+        d.type_text(to16(repeat("word ", 30)))
+        l.update(mut d)
+        assert l.pages == 2 && l.pl[1].lines[0].y == 16140 + 1440
+        assert l.pl[1].lines[0].x == 720 && l.pl[1].lines[1].x == 0
+        assert l.pl[1].lines[0].e == 75
+        check_hits(d, mut l)
+    }
+}
+
+test "contents entries end at the right edge" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid("body")
+        d.set_contents([(1, to16("First"), 1), (2, to16("Second"), 12)])
+        l.update(mut d)
+        for p in 1..3u64 {
+            let xs = l.xs(d, p, 0)
+            assert l.pl[p].lines.len() == 1 && xs[xs.len() - 1] == 1440 + 9360
+        }
+        check_hits(d, mut l)
+    }
+}
+
+test "columns, rows, tab stops and margins go where they were put" {
+    provide { Measure.Fixed } {
+        let d = Doc.blank()
+        let tabs = list_no(mut d.tabs, [12000i32, 24002])
+        d.type_text(to16("a\tb\tcd"))
+        d.reformat(.Tabs(tabs))
+        d.reformat(.Left(500))
+        let l = Layout.new()
+        l.reset(d)
+        l.update(mut d)
+        assert l.xs(d, 0, 0)[2] == d.page.left.to_i32() + 3000 && l.xs(d, 0, 0)[6] == d.page.left.to_i32() + 6000
+        d.set_page(0, Page { left: 1000, top: 2000, ..d.page })
+        l.update(mut d)
+        assert l.xs(d, 0, 0)[2] == 4000 && l.pl[0].lines[0].y >= 2000
+        d.insert_table(2, 2)
+        let p = d.sel.b.p
+        d.set_columns(p, [0, 1500, 4000])
+        d.set_row(p, 0, 1111)
+        l.update(mut d)
+        assert l.cells[0].w == 1500 && l.cells[1].x == 2500 && l.cells[1].w == 4000 && l.cells[0].h == 1111
+        assert l.cells[2].y == l.cells[0].y + 1111
+    }
+}
+
+test "page changes leave the same layout as starting afresh" {
+    provide { Measure.Fixed } {
+        let seed: u64 = 99
+        let d = Doc.blank()
+        for _ in 0..40u64 {
+            d.type_text(to16("some words that fill a line or two when the margins are wide enough for them to do so"))
+            d.newline()
+        }
+        d.insert_table(3, 3)
+        d.type_text(to16("cell"))
+        let _ = d.open_zone(HEADER, 0)
+        d.type_text(to16("head"))
+        let l = Layout.new()
+        l.reset(d)
+        l.update(mut d)
+        for _ in 0..60u64 {
+            if roll(mut seed, 4) == 0 { let _ = d.undo_step() } else { d.set_page(0, Page { left: (300 + roll(mut seed, 3000)).to_u32(), right: (300 + roll(mut seed, 3000)).to_u32(), top: (300 + roll(mut seed, 3000)).to_u32(), bottom: (300 + roll(mut seed, 3000)).to_u32(), head: roll(mut seed, 4000).to_u32(), foot: roll(mut seed, 3000).to_u32(), cols: 1 + roll(mut seed, 3).to_u32(), ..Page {} }) }
+            l.update(mut d)
+            let m = Layout.new()
+            m.reset(d)
+            m.update(mut d)
+            assert l.pages == m.pages && l.band(0).0 == m.band(0).0 && l.cells.len() == m.cells.len()
+            for p in 0..d.paras.len() {
+                assert l.pl[p].lines.len() == m.pl[p].lines.len() && l.pl[p].x == m.pl[p].x
+                for k in 0..l.pl[p].lines.len() { assert l.pl[p].lines[k].y == m.pl[p].lines[k].y && l.pl[p].lines[k].cx == m.pl[p].lines[k].cx }
+            }
+        }
+    }
+}
+
+/// Upright pages, sideways ones with a table, then upright again.
+pub fn mixed_doc() -> Doc {
+    let d = Doc.blank()
+    let k = d.sect_of(Page { w: 15840, h: 12240, left: 1000, right: 1000, ..d.page })
+    d.paras = []
+    for i in 0..90u32 {
+        let sect = if i >= 30 && i < 60 { k } else { 0 }
+        let f = if i >= 50 && i < 60 { PFmt { sect, table: 1, row: (i - 50) / 2, col: (i - 50) % 2, cols: 2, after: 0 } } else { PFmt { sect } }
+        let text = to16("Paragraph $i")
+        d.paras.push(Para { st: Vec.filled(text.len(), 0), text: move text, f })
+    }
+    d.next_table = 2
+    d
+}
+
+test "upright and sideways pages in one document" {
+    provide { Measure.Fixed } {
+        let d = mixed_doc()
+        let at = d.open_zone(HEADER, 0)
+        d.sel = caret_at(Pos { p: at, i: 0 })
+        d.type_text(to16("Top"))
+        let l = Layout.new()
+        l.update(mut d)
+        assert l.pages == l.sheets.len().to_i32() && l.pages >= 4
+        let turned = false
+        for n in 0..l.pages {
+            let s = l.sheet(n)
+            if s.sect == 1 { turned = true }
+            assert l.page_at(s.y) == n && l.page_at(s.y + d.sheet(s.sect).h.to_i32()) == n
+            assert s.x == (15840 - d.sheet(s.sect).w.to_i32()) / 2
+        }
+        assert turned && l.sheet(0).sect == 0 && l.sheet(l.pages - 1).sect == 0
+        for p in 0..d.body() {
+            for ln in l.pl[p].lines {
+                let n = l.page_at(ln.y)
+                let s = l.sheet(n)
+                assert s.sect == d.paras[p].f.sect
+                assert ln.y - s.y >= l.band(n).0 && ln.y + ln.h - s.y <= l.band(n).1
+                assert l.pl[p].x >= s.x + d.sheet(s.sect).left.to_i32()
+            }
+            let c = l.caret(d, Pos { p, i: 3 })
+            assert l.hit(d, BODY, c.0, c.1 + 5) == Pos { p, i: 3 }
+        }
+        // The header fits whichever page it is clicked on.
+        for n in 0..l.pages {
+            let s = l.sheet(n)
+            assert l.zone_at(d, s.y + 800) == HEADER
+            let _ = l.hit(d, HEADER, 0, s.y + 800)
+            assert l.part_page == n && l.pl[d.body()].x == s.x + d.sheet(s.sect).left.to_i32()
+        }
+        // One kind of page changes alone, but the header moves on all; undo takes both back.
+        let (a, b) = (d.sheet(0), d.sheet(1))
+        d.set_page(1, Page { left: 2000, head: 500, ..b })
+        assert d.sheet(1).left == 2000 && d.sheet(0).left == a.left && d.sheet(0).head == 500 && d.sheet(1).head == 500
+        assert d.undo_step() && d.sheet(0) == a && d.sheet(1) == b
+        assert d.redo_step() && d.sheet(0).head == 500
+        // Text typed or put in among sideways pages stays there.
+        d.sel = caret_at(Pos { p: 35, i: 2 })
+        d.newline()
+        d.insert_table(2, 2)
+        l.update(mut d)
+        let was: u32 = 0
+        let turns: u32 = 0
+        for p in 0..d.body() {
+            if d.paras[p].f.sect != was { turns += 1 }
+            was = d.paras[p].f.sect
+        }
+        assert turns == 2
+    }
+}
+
+test "turning only some pages" {
+    provide { Measure.Fixed } {
+        let d = Doc.blank()
+        d.paras = []
+        for i in 0..200u32 {
+            let text = to16("Paragraph $i")
+            let f = if i >= 100 && i < 110 { PFmt { table: 1, row: (i - 100) / 2, col: (i - 100) % 2, cols: 2, after: 0 } } else { PFmt {} }
+            d.paras.push(Para { st: Vec.filled(text.len(), 0), text: move text, f })
+        }
+        d.next_table = 2
+        let l = Layout.new()
+        l.update(mut d)
+        let pages = l.pages
+        assert pages >= 4
+        let seed: u64 = 7
+        for round in 0..40u32 {
+            // The first, the last, a table and anything else.
+            let p = if round == 0 { 0u64 } else if round == 1 { 199u64 } else if round == 2 { 105u64 } else { roll(mut seed, 200) }
+            let q = if round < 3 { p } else { std.num.min(p + roll(mut seed, 60), 199) }
+            d.sel = Sel { a: Pos { p, i: 0 }, b: Pos { p: q, i: 1 } }
+            let s = l.span(d)
+            assert s.0 <= p && s.1 >= q
+            if s.0 > 0 && d.paras[s.0].f.table == 0 { assert l.page_at(l.pl[s.0 - 1].lines[0].y) < l.page_at(l.pl[p].lines[0].y) }
+            d.turn_pages(s.0, s.1, true)
+            l.update(mut d)
+            for i in 0..200u64 {
+                let g = d.sheet(d.paras[i].f.sect)
+                assert (g.w > g.h) == (i >= s.0 && i <= s.1)
+                let on = l.sheet(l.page_at(l.pl[i].lines[0].y))
+                assert on.sect == d.paras[i].f.sect
+            }
+            for kind in 0..2u32 {
+                let b = if kind == 0 { read_docx(write_docx(d)?)? } else { read_rtf(write_rtf(d, d.paras))? }
+                // A tiny paragraph may follow a table.
+                let k: u64 = 0
+                for x in b.paras {
+                    if x.text.len() == 0 { continue }
+                    assert x.text == d.paras[k].text && (b.sheet(x.f.sect).w > 13000) == (k >= s.0 && k <= s.1)
+                    k += 1
+                }
+                assert k == 200
+            }
+            if round % 2 == 0 { assert d.undo_step() } else { d.turn_pages(s.0, s.1, false) }
+            l.update(mut d)
+            assert l.pages == pages
+            for i in 0..200u64 { assert d.paras[i].f.sect == 0 }
+        }
+        assert d.more.len() == 1
+    }
+}

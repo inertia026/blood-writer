@@ -1,0 +1,227 @@
+/// The spell checker: an English word list, the endings words take, and corrections by distance.
+namespace writer
+
+/// Endings a listed word may take, one bit each: -s, -ed, -ing, -er, -ly and -ness.
+priv fn with_ending(w: [u8], k: u32) -> Vec<u8> {
+    let n = w.len()
+    let last = w[n - 1]
+    let before = if n > 1 { w[n - 2] } else { 0 }
+    let vowel = before == 'a' || before == 'e' || before == 'i' || before == 'o' || before == 'u'
+    let e = last == 'e'
+    let y = last == 'y' && n > 1 && !vowel
+    let hiss = last == 's' || last == 'x' || last == 'z' || (last == 'h' && (before == 'c' || before == 's'))
+    let out = w.to_vec()
+    let tail: str = match k {
+        0 => if y { "ies" } else if hiss { "es" } else { "s" }
+        1 => if y { "ied" } else if e { "d" } else { "ed" }
+        2 => "ing"
+        3 => if y { "ier" } else if e { "r" } else { "er" }
+        4 => if e && before == 'l' { "y" } else if y { "ily" } else { "ly" }
+        _ => if y { "iness" } else { "ness" }
+    }
+    if (y && k != 2) || (e && (k == 2 || (k == 4 && before == 'l'))) { let _ = out.pop() ?? 0 }
+    out.push_str(tail)
+    out
+}
+
+/// Two independent parts: where a word goes in the table, and the mark kept there. Together they are wide
+/// enough that a nonsense word is practically never mistaken for a real one.
+priv fn word_hash(w: [u8]) -> (u64, u32) {
+    let a: u64 = 2166136261
+    let b: u64 = 5381
+    for c in w {
+        a = ((a ^ c.to_u64()) * 16777619) & 0xFFFFFFFF
+        b = (b * 0x5BD1E995 + c.to_u64() + (b >> 15)) & 0xFFFFFFFF
+    }
+    (a ^ (a >> 15), std.num.max(b.to_u32(), 1))
+}
+
+pub struct Speller {
+    source: Option<Unpacker>
+    ready: bool = false
+    len: u64 = 0
+    /// Hashes of every known word.
+    table: Vec<u32>
+}
+
+pub fn Speller.new(dict: [u64]) -> Speller {
+    if dict.len() == 0 { return Speller { source: .None, ready: true, table: Vec.filled(65536, 0) } }
+    Speller { source: .Some(Unpacker.new(from_words(dict))), table: Vec.filled(524288, 0) }
+}
+
+priv fn Speller.add_hash(mut s: Speller, h: (u64, u32)) {
+    let mask = s.table.len() - 1
+    let at = h.0 & mask
+    while s.table[at] != 0 && s.table[at] != h.1 { at = (at + 1) & mask }
+    s.table[at] = h.1
+}
+
+priv fn Speller.knows(s: Speller, w: [u8]) -> bool {
+    let h = word_hash(w)
+    let mask = s.table.len() - 1
+    let at = h.0 & mask
+    while s.table[at] != 0 {
+        if s.table[at] == h.1 { return true }
+        at = (at + 1) & mask
+    }
+    false
+}
+
+/// Unpacks some more words; true once the whole list is in.
+pub fn Speller.prepare(mut s: Speller, words: u32) -> bool {
+    if s.ready { return true }
+    let .Some(u) = std.mem.replace(mut s.source, .None) else { return true }
+    for _ in 0..words {
+        let len = s.len
+        let ends = u.next(mut len)
+        s.len = len
+        if len == 0 {
+            s.ready = true
+            return true
+        }
+        let w = u.word.view_of()[0..len].to_vec()
+        s.add_hash(word_hash(w))
+        for k in 0..6u32 { if ends.to_u32() >> k & 1 != 0 { s.add_hash(word_hash(with_ending(w, k))) } }
+    }
+    s.source = .Some(move u)
+    false
+}
+
+/// A word in the form the list uses, or `None` for anything that is not plain English letters.
+priv fn plain_form(w: [u16]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    for c in w {
+        let l = if c == 0x2019 { 39 } else { fold(c) }
+        if !((l >= 97 && l <= 122) || l == 39) { return .None }
+        out.push(l.to_u8())
+    }
+    .Some(move out)
+}
+
+/// Whether a word is spelled right, as far as the checker can tell.
+pub fn Speller.good(s: Speller, w: [u16]) -> bool {
+    let .Some(p) = plain_form(w) else { return true }
+    let n = p.len()
+    if n < 2 || n > 30 { return true }
+    let caps: u64 = 0
+    for c in w { if c != fold(c) { caps += 1 } }
+    // Initials and codes such as NASA or iPhone are left alone.
+    if caps > 1 || (caps == 1 && w[0] == fold(w[0])) { return true }
+    if s.knows(p) { return true }
+    // Possessives.
+    if n > 2 && p[n - 1] == 's' && p[n - 2] == 39 { return s.knows(p.view_of()[0..n - 2]) }
+    if p[n - 1] == 39 { return s.knows(p.view_of()[0..n - 1]) }
+    false
+}
+
+/// Misspelled words in a paragraph.
+pub fn Speller.check(s: Speller, text: [u16]) -> Vec<Bad> {
+    let out: Vec<Bad> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if char_class(text[i]) != 1 {
+            i += 1
+            continue
+        }
+        let a = i
+        let digits = false
+        while i < text.len() && (char_class(text[i]) == 1 || ((text[i] == 39 || text[i] == 0x2019) && i + 1 < text.len() && char_class(text[i + 1]) == 1)) {
+            if text[i] >= 48 && text[i] <= 57 { digits = true }
+            i += 1
+        }
+        // Parts of web and mail addresses are not words.
+        let joined = (i + 1 < text.len() && (text[i] == '.' || text[i] == '@' || text[i] == '/') && char_class(text[i + 1]) == 1) || (a > 0 && (text[a - 1] == '@' || text[a - 1] == '/' || text[a - 1] == '.'))
+        if !digits && !joined && !s.good(text[a..i]) {
+            // Straight quotes around a word are not part of it.
+            let (x, y) = (a, i)
+            while x < y && text[x] == 39 { x += 1 }
+            while y > x && (text[y - 1] == 39 || text[y - 1] == 0x2019) { y -= 1 }
+            if !s.good(text[x..y]) { out.push(Bad { s: x, e: y }) }
+        }
+    }
+    out
+}
+
+/// Every way to be one slip away from `w`: a letter lost, swapped, changed or added.
+priv fn slips(w: [u8], f: |[u8], i32| -> ()) {
+    let n = w.len()
+    let buf = w.to_vec()
+    for i in 0..n - 1 {
+        buf[i] = w[i + 1]
+        buf[i + 1] = w[i]
+        f(buf, 1)
+        buf[i] = w[i]
+        buf[i + 1] = w[i + 1]
+    }
+    for i in 0..n {
+        for c in 97..123u8 {
+            if c == w[i] { continue }
+            buf[i] = c
+            f(buf, if is_vowel(c) && is_vowel(w[i]) { 2 } else { 4 })
+        }
+        buf[i] = w[i]
+    }
+    let less = w[1..n].to_vec()
+    for i in 0..n {
+        f(less, if i > 0 && w[i] == w[i - 1] { 1 } else { 3 })
+        if i + 1 < n { less[i] = w[i] }
+    }
+    let more: Vec<u8> = [97]
+    more.push_bytes(w)
+    for i in 0..n + 1 {
+        for c in 97..124u8 {
+            more[i] = if c == 123 { 39 } else { c }
+            f(more, if c == 123 || (i > 0 && c == w[i - 1]) { 1 } else { 3 })
+        }
+        if i < n { more[i] = w[i] }
+    }
+}
+
+priv fn is_vowel(c: u8) -> bool { c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y' }
+
+/// Up to six corrections, likeliest first, with the word's capitals.
+pub fn Speller.suggest(s: Speller, w: [u16]) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(p) = plain_form(w) else { return out }
+    if p.len() < 2 || p.len() > 24 { return out }
+    let found: Vec<(i32, Vec<u8>)> = []
+    let near_misses: Vec<(i32, Vec<u8>)> = []
+    slips(p, { q, cost =>
+        // Slips are rare on the first letter.
+        let c = cost + (if q[0] != p[0] { 3 } else { 0 })
+        if s.knows(q) { keep_best(mut found, c, q, 6) } else if near_misses.len() < 600 { near_misses.push((c, q.to_vec())) }
+    })
+    if found.len() < 3 && p.len() > 3 {
+        for m in near_misses {
+            slips(m.1, { q, cost =>
+                let c = m.0 + cost + 4 + (if q[0] != p[0] { 3 } else { 0 })
+                if (found.len() < 6 || c < found[found.len() - 1].0) && s.knows(q) { keep_best(mut found, c, q, 6) }
+            })
+        }
+    }
+    for f in found {
+        let u: Vec<u16> = []
+        for c in f.1 { u.push(c.to_u16()) }
+        if w[0] != fold(w[0]) { u[0] = raise(u[0]) }
+        out.push(from16(u))
+    }
+    out
+}
+
+/// Adds a candidate to a short list kept cheapest first.
+priv fn keep_best(mut list: Vec<(i32, Vec<u8>)>, cost: i32, w: [u8], max: u64) {
+    for i in 0..list.len() {
+        if list[i].1.view_of() == w {
+            if list[i].0 <= cost { return }
+            let _ = splice<(i32, Vec<u8>)>(mut list, i, 1, [])
+            break
+        }
+    }
+    let at = list.len()
+    while at > 0 && list[at - 1].0 > cost { at -= 1 }
+    let _ = splice<(i32, Vec<u8>)>(mut list, at, 0, [(cost, w.to_vec())])
+    list.truncate(max)
+}
+
+/// Accepts a word from now on.
+pub fn Speller.learn(mut s: Speller, w: [u16]) { if plain_form(w) is .Some(p) { s.add_hash(word_hash(p)) } }

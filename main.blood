@@ -1,0 +1,828 @@
+/// The window: start-up, mouse and keyboard.
+namespace writer
+
+priv bundle Real = { Win, Measure.Disk, std.sys.Host }
+
+// ---- Mouse -----------------------------------------------------------------------------------
+
+/// A screen point in twips on the stacked pages.
+priv fn App.twips(a: App, x: i32, y: i32) -> (i32, i32) {
+    let o = a.origin()
+    let sc = a.scale()
+    (((x - o.0).to_f64() / sc).to_i32(), ((y - o.1).to_f64() / sc).to_i32())
+}
+
+/// The document position under a point, staying in the part of the page being edited.
+priv fn App.doc_pos(mut a: App, x: i32, y: i32, zone: u32) -> Pos needs { Win, Measure } {
+    let t = a.twips(x, y)
+    a.l.hit(a.d, zone, t.0, t.1)
+}
+
+/// The part of the page a click goes to: headers and footers open only on a double click.
+priv fn App.click_zone(a: App, x: i32, y: i32, twice: bool) -> u32 {
+    let z = a.l.zone_at(a.d, a.twips(x, y).1)
+    let here = a.d.paras[a.d.sel.b.p].f.zone
+    if (z == HEADER || z == FOOTER) && !twice && z != here { BODY } else { z }
+}
+
+priv fn App.in_text(a: App, x: i32, y: i32) -> bool { x >= a.left() + a.rule() && x < a.w - a.px(14) && y >= a.rule() && y < a.bottom() && !(a.bar && y < a.px(TITLE)) }
+
+/// Whether the point is on the selected picture's corner handle.
+pub fn App.on_handle(a: App, x: i32, y: i32) -> bool {
+    let b = a.pic_box
+    let g = a.px(9)
+    b.r > b.l && x > b.r - g && x < b.r + g && y > b.b - g && y < b.b + g
+}
+
+priv fn App.count_click(mut a: App, x: i32, y: i32) needs { Win } {
+    let now = Win.ticks()
+    let close = (x - a.click_at.x) * (x - a.click_at.x) + (y - a.click_at.y) * (y - a.click_at.y) < 40
+    a.clicks = if close && now - a.click_time < Win.double_time().to_u64() { a.clicks % 3 + 1 } else { 1 }
+    a.click_time = now
+    a.click_at = Point { x, y }
+}
+
+priv fn App.slide(mut a: App, x: i32) needs { Win, Measure } {
+    let l = a.w - a.px(186)
+    let k = std.num.clamp((x - l) * 100 / a.px(104), 0, 100)
+    let z = if k <= 50 { 25 + k * 75 / 50 } else { 100 + (k - 50) * 300 / 50 }
+    a.set_zoom(if z > 95 && z < 108 { 100 } else { z })
+}
+
+/// Puts a text box's caret where it was clicked.
+priv fn App.field_hit(a: App, q: Rect, i: u64, x: i32) -> u64 needs { Measure } {
+    let k: u64 = 0
+    let fonts = a.l.fonts.faces.len()
+    let _ = fonts
+    let at = (q.l + a.px(10)).to_f64()
+    let px = 13.0 * a.dpi.to_f64() / 96.0
+    let file = a.l.fonts.faces[a.ui].file
+    while k < a.fields[i].t.len() {
+        let f = a.l.fonts.files[file].em
+        let w = a.l.fonts.files[file].advance(a.l.fonts.files[file].glyph_of(a.fields[i].t[k].to_u32())).to_f64() / f * px
+        if at + w / 2.0 > x.to_f64() { break }
+        at += w
+        k += 1
+    }
+    k
+}
+
+priv fn App.mouse_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
+    a.tip_on = false
+    a.count_click(x, y)
+    if a.control_at(x, y) is .Some(c) {
+        if c.id == C_SLIDER {
+            a.drag = .Slider
+            let _ = Win.capture(a.hwnd)
+            a.slide(x)
+        } else if c.kind == Kind.Field {
+            let i = (c.id - C_FIELD0).to_u64()
+            a.type_into(c.id - C_FIELD0)
+            if a.clicks == 1 {
+                let k = a.field_hit(c.q, i, x)
+                a.fields[i].at = k
+                a.fields[i].from = k
+                a.drag = .Field
+                let _ = Win.capture(a.hwnd)
+            }
+        } else { a.run(c.id) }
+        return
+    }
+    if a.dialog.ask != Ask.None { return }
+    if a.menu_open {
+        a.menu_open = false
+        a.repaint()
+        return
+    }
+    a.typing_in = .None
+    let _ = Win.focus(a.hwnd)
+    if x >= a.w - a.px(14) && y < a.bottom() {
+        let th = a.thumb()
+        if th.1 == 0 { return }
+        let _ = Win.capture(a.hwnd)
+        if y >= th.0 && y < th.0 + th.1 {
+            a.drag = .Scroll
+            a.grab = y - th.0
+            a.repaint()
+        } else { a.scroll_to(a.sy + (if y < th.0 { -1 } else { 1 }) * (a.view_h() - a.px(48))) }
+        return
+    }
+    if a.grab_edge(x, y) { return }
+    if !a.in_text(x, y) {
+        a.repaint()
+        return
+    }
+    let _ = Win.capture(a.hwnd)
+    if a.on_handle(x, y) {
+        a.drag = .Picture
+        a.pic_drag_w = a.pic_box.w()
+        return
+    }
+    let zone = a.click_zone(x, y, a.clicks == 2)
+    if a.clicks == 2 && (zone == HEADER || zone == FOOTER) && a.d.paras[a.d.sel.b.p].f.zone != zone {
+        let page = a.l.page_at(a.twips(x, y).1)
+        a.edit_part(zone)
+        a.l.part_page = page
+        a.follow()
+        return
+    }
+    let at = a.doc_pos(x, y, zone)
+    a.goal = .None
+    a.note = ""
+    a.drag = .Text
+    if a.clicks == 1 && Win.key(0x11) < 0 {
+        if a.link_here(at) is .Some(u) {
+            a.drag = .None
+            a.open_link(u)
+            return
+        }
+    }
+    if a.clicks == 2 {
+        a.d.sel = a.d.word_at(at)
+        a.d.typing = .None
+        a.drag = .Word
+        a.drag_from = a.d.sel
+        a.settle()
+    } else if a.clicks == 3 {
+        a.d.sel = Sel { a: Pos { p: at.p, i: 0 }, b: Pos { p: at.p, i: a.d.paras[at.p].text.len() } }
+        a.drag = .None
+        a.settle()
+    } else {
+        a.moved(at, shift && a.d.paras[at.p].f.same_zone(a.d.paras[a.d.sel.a.p].f))
+        // Clicking on a picture selects it.
+        if !shift && a.pic_under(at, x) is .Some(s) {
+            a.d.sel = s
+            a.drag = .None
+            a.settle()
+        }
+    }
+}
+
+/// The picture a click landed on, if any.
+priv fn App.pic_under(mut a: App, at: Pos, x: i32) -> Option<Sel> needs { Win, Measure } {
+    let tx = a.twips(x, 0).0
+    let k = a.l.line_of(at)
+    let ln = a.l.pl[at.p].lines[k]
+    let xs = a.l.xs(a.d, at.p, k)
+    for i in ln.s..ln.e {
+        if a.d.paras[at.p].text[i] == OBJ && a.d.style(a.d.paras[at.p].st[i]).pic != 0 && tx >= xs[i - ln.s] && tx < xs[i + 1 - ln.s] { return .Some(Sel { a: Pos { p: at.p, i }, b: Pos { p: at.p, i: i + 1 } }) }
+    }
+    .None
+}
+
+priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
+    if x == a.mouse.x && y == a.mouse.y { return }
+    a.mouse = Point { x, y }
+    match a.drag {
+        .Scroll => {
+            let th = a.thumb()
+            let room = std.num.max(a.view_h() - th.1, 1)
+            a.scroll_to(((y - a.rule() - a.grab).to_i64() * (a.full_h() - a.view_h()).to_i64() / room.to_i64()).to_i32())
+            return
+        }
+        .Picture => {
+            a.pic_drag_w = std.num.max(x - a.pic_box.l, a.px(12))
+            a.repaint()
+            return
+        }
+        .Edge => {
+            a.drag_edge(x, y)
+            return
+        }
+        .Slider => {
+            a.slide(x)
+            return
+        }
+        .Field => {
+            if a.typing_in is .Some(f) {
+                let list = if a.dialog.ask != Ask.None { a.dialog_controls() } else { a.panel_controls() }
+                for c in list { if c.id == C_FIELD0 + f { a.fields[f.to_u64()].at = a.field_hit(c.q, f.to_u64(), x) } }
+            }
+            a.repaint()
+            return
+        }
+        .Text | .Word => {
+            let zone = a.d.paras[a.d.sel.a.p].f.zone
+            let at = a.doc_pos(x, y, zone)
+            if !a.d.paras[at.p].f.same_zone(a.d.paras[a.d.sel.a.p].f) { return }
+            if a.drag == Drag.Word {
+                let w = a.d.word_at(at)
+                let f = a.drag_from
+                a.d.sel = if w.a.before(f.a) { Sel { a: f.b, b: w.a } } else { Sel { a: f.a, b: if f.b.before(w.b) { w.b } else { f.b } } }
+            } else { a.d.sel.b = at }
+            a.d.typing = .None
+            // Dragging past the edge scrolls, faster the further it goes.
+            let over = if y < a.rule() { y - a.rule() } else if y > a.bottom() { y - a.bottom() } else { 0 }
+            if over != 0 {
+                a.sy += std.num.clamp(over, -80, 80)
+                let _ = Win.set_timer(a.hwnd, 3, 40, 0)
+            }
+            a.settle()
+            return
+        }
+        .None => {}
+    }
+    // The title bar slides in when the mouse reaches the top edge.
+    let bar = a.dialog.ask == Ask.None && (y < a.px(if a.rule() > 0 { 3 } else { 6 }) || (a.bar && y < a.px(TITLE)))
+    if bar != a.bar {
+        a.bar = bar
+        if bar { let _ = Win.set_timer(a.hwnd, 4, 200, 0) }
+        a.repaint()
+    }
+    let hot = a.edge_at(x, y)
+    if hot.edge != a.hot.edge || hot.at != a.hot.at || hot.k != a.hot.k {
+        a.hot = hot
+        a.tip_on = false
+        let _ = Win.set_timer(a.hwnd, 6, 700, 0)
+        a.repaint()
+    }
+    let id: u32 = match a.control_at(x, y) { .Some(c) => c.id, .None => 0 }
+    if id != a.hover {
+        a.hover = id
+        let grid = if id >= C_GRID0 && id < C_GRID0 + 80 { (id - C_GRID0).to_i32() } else { -1 }
+        a.grid_hot = grid
+        a.tip_on = false
+        let _ = Win.set_timer(a.hwnd, 6, 450, 0)
+        a.repaint()
+    }
+}
+
+priv fn App.mouse_up(mut a: App) needs { Win, Measure } {
+    let was = a.drag
+    a.drag = .None
+    let _ = Win.release()
+    let _ = Win.kill_timer(a.hwnd, 3)
+    if was == Drag.Scroll { a.repaint() }
+    if was == Drag.Edge { a.drop_edge() }
+    if was == Drag.Picture {
+        let w = (a.pic_drag_w.to_f64() / a.scale()).to_i32()
+        if a.d.picked_pic() is .Some(at) && w > 100 && a.pic_drag_w != a.pic_box.w() { a.d.size_pic(at, w.to_u32()) }
+        a.edited()
+    }
+    if (was == Drag.Text || was == Drag.Word) && a.painter is .Some(_) { a.paint_look() }
+}
+
+priv fn App.context_menu(mut a: App, x: i32, y: i32) needs { Win, Measure } {
+    a.menu_open = false
+    if a.dialog.ask != Ask.None || !a.in_text(x, y) { return }
+    a.typing_in = .None
+    let zone = a.click_zone(x, y, false)
+    let at = a.doc_pos(x, y, zone)
+    let lo = a.d.sel.lo()
+    let hi = a.d.sel.hi()
+    if a.d.sel.is_empty() || at.before(lo) || hi.before(at) {
+        a.moved(at, false)
+        if a.pic_under(at, x) is .Some(s) {
+            a.d.sel = s
+            a.settle()
+        }
+    }
+    let m: Vec<(u32, u64, str)> = []
+    a.fixes = []
+    if a.spell_on {
+        while !a.speller.prepare(20000) {}
+        a.l.pl[at.p].bad = a.speller.check(a.d.paras[at.p].text)
+        for i in 0..a.l.pl[at.p].bad.len() {
+            let b = a.l.pl[at.p].bad[i]
+            if at.i < b.s || at.i > b.e { continue }
+            a.fix_at = Sel { a: Pos { p: at.p, i: b.s }, b: Pos { p: at.p, i: b.e } }
+            a.fixes = a.speller.suggest(a.d.paras[at.p].text.view_of()[b.s..b.e])
+            for k in 0..a.fixes.len() { m.push((C_FIX0 + k.to_u32(), I_CHECK, a.fixes[k].clone())) }
+            if a.fixes.len() == 0 { m.push((0, 0, "No suggestions")) }
+            m.push((C_LEARN, I_STAR, "Add to dictionary"))
+            m.push((0, 0, ""))
+            break
+        }
+    }
+    if a.link_here(at) is .Some(_) {
+        m.push((C_OPEN_LINK, I_LINK, "Open link"))
+        m.push((C_LINK, I_BRUSH, "Change link…"))
+        m.push((0, 0, ""))
+    }
+    m.append_move([(C_CUT, I_CUT, "Cut"), (C_COPY, I_COPY, "Copy"), (C_PASTE, I_PASTE, "Paste"), (C_PASTE_TEXT, I_TEXT, "Paste words only")])
+    if a.d.picked_pic() is .Some(_) {
+        m.push((0, 0, ""))
+        for k in 0..4u32 {
+            let pc = (k + 1) * 25
+            m.push((C_PIC_SIZE + k, I_PICTURE, "Picture $pc% wide"))
+        }
+    } else if a.d.paras[a.d.sel.b.p].f.table != 0 {
+        m.append_move([(0, 0, ""), (C_ROW, I_ROWDOWN, "Row below"), (C_COL, I_COLRIGHT, "Column right"), (C_MERGE, I_MERGE, "Merge cells"), (C_SPLIT, I_SPLIT, "Split cell"), (C_DEL_ROW, I_DELROW, "Delete row"), (C_DEL_COL, I_DELCOL, "Delete column"), (C_EVEN, I_EVEN, "Even sizes")])
+    } else { m.append_move([(0, 0, ""), (C_LINK, I_LINK, "Link…"), (C_CASES, I_CASE, "Change case…"), (C_ALL, I_TEXT, "Select all")]) }
+    a.open_menu(x, y, 210, 0, move m)
+}
+
+// ---- Keyboard --------------------------------------------------------------------------------
+
+priv fn App.vertical_move(mut a: App, lines: i32, extend: bool) needs { Win, Measure } {
+    let at = a.d.sel.b
+    let x = match a.goal { .Some(g) => g, .None => a.l.caret(a.d, at).0 }
+    let n = if lines < 0 { -lines } else { lines }
+    for _ in 0..n { at = a.l.vertical(a.d, at, x, lines > 0) }
+    a.moved(at, extend)
+    a.goal = .Some(x)
+}
+
+/// Keys typed into a text box.
+priv fn App.field_key(mut a: App, f: u32, vk: u32) -> bool needs { All } {
+    let i = f.to_u64()
+    let shift = Win.key(0x10) < 0
+    let ctrl = Win.key(0x11) < 0
+    let n = a.fields[i].t.len()
+    let (lo, hi) = (std.num.min(a.fields[i].at, a.fields[i].from), std.num.max(a.fields[i].at, a.fields[i].from))
+    match vk {
+        0x25 | 0x27 | 0x24 | 0x23 => {
+            let at = a.fields[i].at
+            let to = if vk == 0x24 { 0 } else if vk == 0x23 { n } else if !shift && lo != hi { if vk == 0x25 { lo } else { hi } } else if vk == 0x25 { if at > 0 { at - 1 } else { 0 } } else { std.num.min(at + 1, n) }
+            a.fields[i].at = to
+            if !shift { a.fields[i].from = to }
+        }
+        0x08 | 0x2E => {
+            let (s, e) = if lo != hi { (lo, hi) } else if vk == 0x08 { if lo == 0 { return true } else { (lo - 1, lo) } } else { (lo, std.num.min(lo + 1, n)) }
+            a.field_put(i, s, e, [])
+        }
+        0x0D => {
+            if a.dialog.ask != Ask.None {
+                let ok = a.dialog.buttons[0].0
+                a.run(ok)
+            } else if f == F_PAGE { a.run(C_GOTO) } else if f == F_WITH { a.run(C_REPLACE) } else { a.run(if shift { C_PREV } else { C_NEXT }) }
+        }
+        0x1B => {
+            if a.dialog.ask != Ask.None { a.run(C_CANCEL) } else {
+                a.typing_in = .None
+                a.repaint()
+            }
+        }
+        0x09 => {
+            let to = match f { F_FIND => F_WITH, F_WITH => F_FIND, F_COPIES => F_RANGE, F_RANGE => F_COPIES, _ => f }
+            a.type_into(to)
+        }
+        0x72 => a.find_next(shift)
+        'A' => {
+            if !ctrl { return false }
+            a.fields[i].from = 0
+            a.fields[i].at = n
+        }
+        'V' => {
+            if !ctrl { return false }
+            let t: Vec<u16> = []
+            for c in a.clip_words() { if c >= 32 && t.len() < 400 { t.push(c) } }
+            a.field_put(i, lo, hi, t)
+        }
+        'C' | 'X' => {
+            if !ctrl { return false }
+            if lo == hi || Win.open_clip(a.hwnd) == 0 { return true }
+            let raw: Vec<u8> = []
+            for k in lo..hi { raw.push_u16_le(a.fields[i].t[k]) }
+            let _ = Win.empty_clip()
+            let _ = Win.set_clip(13, global_from(raw, 2))
+            let _ = Win.close_clip()
+            if vk == 'X' { a.field_put(i, lo, hi, []) }
+        }
+        'S' | 'F' | 'H' => {
+            if !ctrl || a.dialog.ask != Ask.None { return false }
+            a.run(if vk == 'S' { C_SAVE } else { C_FIND })
+        }
+        _ => return false
+    }
+    a.wake_caret()
+    a.repaint()
+    true
+}
+
+/// Replaces part of a text box.
+priv fn App.field_put(mut a: App, i: u64, s: u64, e: u64, with: [u16]) {
+    let _ = splice<u16>(mut a.fields[i].t, s, e - s, with.to_vec())
+    a.fields[i].at = s + with.len()
+    a.fields[i].from = a.fields[i].at
+}
+
+/// Handles a key and returns whether it was used.
+priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
+    let shift = Win.key(0x10) < 0
+    let alt = Win.key(0x12) < 0
+    let ctrl = Win.key(0x11) < 0 && !alt
+    if vk == 0x1B && a.drag == Drag.Edge {
+        // Puts the edge back where it was.
+        a.drag = .None
+        a.grip = Grip {}
+        a.grip_gone = false
+        let _ = Win.release()
+        a.repaint()
+        return true
+    }
+    if a.menu_open && vk != 0x10 && vk != 0x11 {
+        a.menu_open = false
+        a.repaint()
+        if vk == 0x1B { return true }
+    }
+    if a.typing_in is .Some(f) { return a.field_key(f, vk) }
+    if a.dialog.ask != Ask.None {
+        if vk == 0x1B { a.run(if a.dialog.ask == Ask.Say && a.saving && a.next == 0 && a.dialog.buttons.len() == 2 { C_BACK } else { C_CANCEL }) }
+        if vk == 0x0D {
+            let ok = a.dialog.buttons[0].0
+            a.run(ok)
+        }
+        return true
+    }
+    let at = a.d.sel.b
+    let lo = a.d.sel.lo()
+    let hi = a.d.sel.hi()
+    let collapse = !shift && !a.d.sel.is_empty()
+    match vk {
+        0x25 => {
+            let to = if ctrl { a.d.word_left(at) } else if collapse { lo } else { a.d.left_of(at) }
+            a.goal = .None
+            a.moved(to, shift)
+        }
+        0x27 => {
+            let to = if ctrl { a.d.word_right(at) } else if collapse { hi } else { a.d.right_of(at) }
+            a.goal = .None
+            a.moved(to, shift)
+        }
+        0x26 => a.vertical_move(-1, shift)
+        0x28 => a.vertical_move(1, shift)
+        0x21 | 0x22 => {
+            let page = a.view_h() * 9 / 10
+            let step = std.num.max((page.to_f64() / a.scale() / 320.0).to_i32(), 1)
+            a.vertical_move(if vk == 0x21 { -step } else { step }, shift)
+        }
+        0x24 => {
+            let k = a.l.line_of(at)
+            let to = if ctrl { Pos { p: a.d.zone_span(at.p).0, i: 0 } } else { Pos { p: at.p, i: a.l.pl[at.p].lines[k].s } }
+            a.goal = .None
+            a.moved(to, shift)
+        }
+        0x23 => {
+            let k = a.l.line_of(at)
+            let last = a.d.zone_span(at.p).1 - 1
+            let to = if ctrl { Pos { p: last, i: a.d.paras[last].text.len() } } else { a.l.pos_in_line(a.d, at.p, k, 1000000) }
+            a.goal = .None
+            a.moved(to, shift)
+        }
+        0x08 => {
+            if alt { a.run(C_UNDO) } else {
+                a.d.backspace(ctrl)
+                a.edited()
+            }
+        }
+        0x2E => {
+            if shift { a.run(C_CUT) } else {
+                a.d.delete_key(ctrl)
+                a.edited()
+            }
+        }
+        0x2D => { if shift { a.run(C_PASTE) } else if ctrl { a.run(C_COPY) } }
+        0x0D => {
+            if alt { return false }
+            if ctrl { a.run(C_BREAK) } else {
+                if a.fix_on && at.i > 0 && a.d.sel.is_empty() {
+                    // The last word of a line is tidied like any other.
+                    a.d.correct_last()
+                }
+                a.d.newline()
+                a.edited()
+            }
+        }
+        0x09 => {
+            if ctrl || alt { return false }
+            let f = a.d.paras[at.p].f
+            let blank_start = at.i == 0 && f.list != 0
+            if f.table != 0 { a.d.next_cell(shift) } else if lo.p != hi.p || blank_start || shift { a.d.reformat(if shift { .Outdent } else { .Indent }) } else { a.d.type_text([9]) }
+            a.edited()
+        }
+        0x1B => {
+            if a.painter is .Some(_) { a.run(C_PAINTER) } else if a.d.paras[at.p].f.zone != BODY { a.leave_part() } else if a.focus_mode { a.run(C_FOCUS) }
+        }
+        0x72 => { if shift { a.run(C_CASES) } else { a.find_next(false) } }
+        0x73 => { if alt { a.leave(C_EXIT) } else { return false } }
+        0x76 => a.run(C_NEXT_BAD)
+        0x7A => a.run(C_FOCUS)
+        0x7B => a.run(C_SAVE_AS)
+        _ => {
+            if !ctrl { return false }
+            let id: u32 = match vk {
+                'N' => C_NEW
+                'O' => C_OPEN
+                'S' => if shift { C_SAVE_AS } else { C_SAVE }
+                'P' => C_PRINT
+                'Z' => if shift { C_REDO } else { C_UNDO }
+                'Y' => C_REDO
+                'X' => C_CUT
+                'C' => if shift { C_PAINTER } else { C_COPY }
+                'V' => if shift { C_PASTE_TEXT } else { C_PASTE }
+                'A' => C_ALL
+                'F' | 'H' => C_FIND
+                'B' => C_BOLD
+                'I' => C_ITALIC
+                'U' => if shift { C_DOUBLE } else { C_UNDERLINE }
+                'K' => C_LINK
+                'L' => if shift { C_BULLETS } else { C_ALIGN }
+                'E' => C_ALIGN + 1
+                'R' => C_ALIGN + 2
+                'J' => C_ALIGN + 3
+                'M' => if shift { C_OUTDENT } else { C_INDENT }
+                'D' => C_DATE
+                'W' => C_CLOSE
+                '1' => C_HEAD + 1
+                '2' => C_HEAD + 2
+                '3' => C_HEAD + 3
+                '8' => C_MARKS
+                ' ' => C_CLEAR
+                0xDD => C_GROW
+                0xDB => C_SHRINK
+                0xBB => if shift { C_SUPER } else { C_SUB }
+                0x6B => C_ZOOM_IN
+                0x6D | 0xBD => C_ZOOM_OUT
+                '0' => if shift { C_ZOOM_100 } else { C_HEAD }
+                0x60 => C_ZOOM_100
+                _ => 0
+            }
+            if id == 0 { return false }
+            a.run(id)
+        }
+    }
+    true
+}
+
+priv fn App.typed(mut a: App, c: u16) needs { Win, Measure } {
+    if c < 32 || c == 127 { return }
+    if a.typing_in is .Some(f) {
+        let i = f.to_u64()
+        let (lo, hi) = (std.num.min(a.fields[i].at, a.fields[i].from), std.num.max(a.fields[i].at, a.fields[i].from))
+        if a.fields[i].t.len() < 400 { a.field_put(i, lo, hi, [c]) }
+        a.wake_caret()
+        a.repaint()
+        return
+    }
+    if a.dialog.ask != Ask.None { return }
+    // A pair of units arrives as two messages; the caret never rests between them.
+    a.d.type_text([c])
+    if a.fix_on { a.d.correct(c) }
+    a.edited()
+}
+
+// ---- Messages --------------------------------------------------------------------------------
+
+/// Which part of the frame the mouse is on. The app draws its own title bar, so it answers for it.
+priv fn App.frame_part(mut a: App, l: i64) -> i64 needs { Win } {
+    let p = Point { x: (l & 0xFFFF).to_u16().to_i16().to_i32(), y: ((l >> 16) & 0xFFFF).to_u16().to_i16().to_i32() }
+    let _ = Win.to_client(a.hwnd, mut p)
+    if !a.zoomed {
+        let g = a.px(6)
+        let left = p.x < g
+        let right = p.x >= a.w - g
+        if p.y < a.px(3) { return if left { 13 } else if right { 14 } else { 12 } }
+        if p.y >= a.h - g { return if left { 16 } else if right { 17 } else { 15 } }
+        if left { return 10 }
+        if right && !(a.thumb().1 > 0 && p.x < a.w - 2) { return 11 }
+    }
+    if a.bar && p.y < a.px(TITLE) && p.x >= a.rail_w() && p.x < a.w - 3 * a.px(44) { return 2 }
+    1
+}
+
+priv fn App.timer(mut a: App, id: u64) needs { All } {
+    match id {
+        1 => {
+            a.caret_on = !a.caret_on
+            a.repaint()
+        }
+        2 => {
+            if a.idle() { let _ = Win.set_timer(a.hwnd, 2, 10, 0) } else {
+                let _ = Win.kill_timer(a.hwnd, 2)
+                a.repaint()
+            }
+        }
+        3 => {
+            let p = Point {}
+            let _ = Win.cursor_pos(mut p)
+            let _ = Win.to_client(a.hwnd, mut p)
+            if a.drag == Drag.None || (p.y >= a.rule() && p.y <= a.bottom()) { let _ = Win.kill_timer(a.hwnd, 3) } else {
+                a.mouse.x = -1
+                a.mouse_move(p.x, p.y)
+            }
+        }
+        4 => {
+            // Hides the title bar once the mouse has left it.
+            let p = Point {}
+            let _ = Win.cursor_pos(mut p)
+            let _ = Win.to_client(a.hwnd, mut p)
+            if p.y >= a.px(TITLE) || p.y < -a.px(4) || p.x < 0 || p.x >= a.w {
+                let _ = Win.kill_timer(a.hwnd, 4)
+                a.bar = false
+                if a.hover == C_CLOSE || a.hover == C_MAX || a.hover == C_MIN { a.hover = 0 }
+                a.repaint()
+            }
+        }
+        5 => {
+            if a.autosave && a.d.dirty && a.path != "" && !a.d.lossy && a.dialog.ask == Ask.None && !(a.format == Format.Txt && a.has_formatting()) {
+                a.save(false)
+                a.note = "Saved by itself"
+            }
+        }
+        6 => {
+            let _ = Win.kill_timer(a.hwnd, 6)
+            if a.hover != 0 || a.hot.edge != Edge.None {
+                a.tip_on = true
+                a.repaint()
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Handles one message. `None` passes it on to Windows.
+priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs { All } {
+    let x = (l & 0xFFFF).to_u16().to_i16().to_i32()
+    let y = ((l >> 16) & 0xFFFF).to_u16().to_i16().to_i32()
+    match msg {
+        0x000F => {
+            a.render()
+            let p = PaintInfo {}
+            let dc = Win.begin_paint(a.hwnd, mut p)
+            a.show_canvas(dc)
+            let _ = Win.end_paint(a.hwnd, p)
+        }
+        0x0014 => return .Some(1)
+        0x0084 => return .Some(a.frame_part(l))
+        0x00A0 => {
+            if w == 12 && !a.bar && a.dialog.ask == Ask.None {
+                a.bar = true
+                let _ = Win.set_timer(a.hwnd, 4, 200, 0)
+                a.repaint()
+            }
+            return .None
+        }
+        0x0005 => {
+            a.zoomed = Win.is_max(a.hwnd) != 0
+            if x > 0 && y > 0 {
+                a.w = x
+                a.h = y
+                a.clamp_scroll()
+            }
+            a.repaint()
+        }
+        0x0007 | 0x0008 => a.repaint()
+        0x0010 => a.leave(C_EXIT)
+        0x0011 => return .Some(if a.d.dirty { 0 } else { 1 })
+        0x0100 | 0x0104 => { if !a.key_down(w.to_u32()) { return .None } }
+        0x0102 => { if w < 65536 { a.typed(w.to_u16()) } }
+        0x0111 => a.run((w & 0xFFFF).to_u32())
+        0x0113 => a.timer(w)
+        0x020A => {
+            let turn = ((w >> 16) & 0xFFFF).to_u16().to_i16().to_i32()
+            let p = Point { x, y }
+            let _ = Win.to_client(a.hwnd, mut p)
+            if a.dialog.ask == Ask.Files {
+                let most = std.num.max(a.files.len().to_i32() - a.file_rows().to_i32(), 0)
+                a.file_top = std.num.clamp(a.file_top.to_i32() - turn / 40, 0, most).to_u64()
+                a.repaint()
+            } else if a.dialog.ask != Ask.None {} else if a.menu_open { a.wheel_menu(turn / 120) } else if p.x < a.left() {
+                let room = a.panel_room()
+                a.panel_y = std.num.clamp(a.panel_y - turn * a.px(60) / 120, 0, room)
+                a.repaint()
+            } else if w & 8 != 0 { a.run(if turn > 0 { C_ZOOM_IN } else { C_ZOOM_OUT }) } else if w & 4 != 0 {
+                a.sx -= turn * a.px(60) / 120
+                a.settle()
+            } else { a.scroll_to(a.sy - turn * a.px(110) / 120) }
+        }
+        0x0201 | 0x0203 => a.mouse_down(x, y, w & 4 != 0)
+        0x0200 => {
+            // The button may have come up where the app could not see it.
+            if a.drag != Drag.None && w & 1 == 0 { a.mouse_up() }
+            a.mouse_move(x, y)
+        }
+        0x0202 => { if a.drag != Drag.None { a.mouse_up() } else { let _ = Win.release() } }
+        0x0205 => a.context_menu(x, y)
+        0x0020 => {
+            if l & 0xFFFF != 1 || w != a.hwnd { return .None }
+            let p = Point {}
+            let _ = Win.cursor_pos(mut p)
+            let _ = Win.to_client(a.hwnd, mut p)
+            let free = a.dialog.ask == Ask.None && !a.menu_open
+            let c = a.control_at(p.x, p.y)
+            let field = c is .Some(q) && q.kind == Kind.Field
+            let edge = a.edge_at(p.x, p.y).edge
+            let shape: u64 = if free && c is .None && edge != Edge.None { if edge.across() { 32644 } else { 32645 } } else if free && a.on_handle(p.x, p.y) { 32642 } else if field || (free && c is .None && a.in_text(p.x, p.y)) { 32513 } else if c is .Some(_) { 32649 } else { 32512 }
+            let _ = Win.set_cursor(Win.load_cursor(0, shape))
+            return .Some(1)
+        }
+        0x8001 => {
+            let p = std.os.args()[0]
+            a.open_path(p)
+        }
+        0x0233 => {
+            let name: Vec<u16> = Vec.filled(4096, 0)
+            let _ = Win.dropped(w, 0, mut name.view_of_mut(), 4096)
+            Win.end_drop(w)
+            let path = from16(name)
+            let e = ending(path)
+            if e == "png" || e == "jpg" || e == "jpeg" || e == "bmp" || e == "gif" { a.picture_from(path) } else {
+                a.pending = path
+                a.leave(C_PENDING)
+            }
+        }
+        0x02E0 => {
+            let r = Rect {}
+            Win.take_rect(mut r, l, 16)
+            a.dpi = (w & 0xFFFF).to_i32()
+            a.icons = []
+            a.sized = []
+            let _ = Win.place(a.hwnd, 0, r.l, r.t, r.w(), r.h(), 0x14)
+            a.repaint()
+        }
+        _ => return .None
+    }
+    .Some(0)
+}
+
+priv fn App.show_canvas(a: App, dc: u64) needs { Win } {
+    if a.cv.w > 0 { let _ = Win.show_pixels(dc, 0, 0, a.cv.w.to_u32(), a.cv.h.to_u32(), 0, 0, 0, a.cv.h.to_u32(), a.cv.px, BitmapInfo { w: a.cv.w, h: -a.cv.h }, 0) }
+}
+
+/// Windows calls this for every message. The app's state is kept in a box whose handle hangs off
+/// the window, and is taken out while a message runs; messages arriving meanwhile get the usual
+/// treatment, and the window is painted again once the box is back.
+@c_fn("bw_wndproc")
+pub fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
+    provide { std.Unsafe } { provide { Real } {
+        if msg == 2 {
+            Win.quit(0)
+            return 0
+        }
+        if msg == 0x0083 && w != 0 {
+            // The whole window belongs to the app. A maximised window hangs over the screen's edge
+            // by its frame, which is taken off here.
+            if Win.is_max(hwnd) != 0 {
+                let r = Rect {}
+                Win.take_rect(mut r, l, 16)
+                let g = Win.metric(32) + Win.metric(92)
+                Win.put_rect(l, r.pad(g), 16)
+            }
+            return 0
+        }
+        // Windows would otherwise draw its own frame over ours when the window gains or loses focus.
+        if msg == 0x0086 { return Win.def(hwnd, msg, w, -1) }
+        let raw = Win.get_long(hwnd, -21)
+        if raw == 0 {
+            if msg == 0x0014 { return 1 }
+            return Win.def(hwnd, msg, w, l)
+        }
+        let _ = Win.set_long(hwnd, -21, 0)
+        let app = std.hot.box_take<App>(raw)
+        let r = app.message(msg, w, l)
+        std.hot.box_put<App>(raw, move app)
+        let _ = Win.set_long(hwnd, -21, raw)
+        r ?? Win.def(hwnd, msg, w, l)
+    } }
+}
+
+/// The logo as a window icon, for the taskbar and Alt+Tab.
+priv fn app_icon(inst: u64, size: i32) -> u64 needs { Win } {
+    Win.make_icon(inst, size, size, 1, 32, Vec.zeroed_u8((size * size / 8).to_u64() + 64), draw_logo(size).px)
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } { provide { Real } { start() } }
+}
+
+priv fn start() -> u8 needs { All } {
+    let inst = Win.module(0)
+    let cls = wide("BloodWriter")
+    let name = keep16(cls)
+    let _ = Win.register(WndClass { size: 80, style: 0, proc: Win.wndproc_addr().raw(), inst, icon: app_icon(inst, Win.metric(11)), icon_sm: app_icon(inst, Win.metric(49)), cursor: 0, brush: 0, name })
+    let hwnd = Win.create(0, cls, wide(APP), 0x02CF0000, -2147483648, 0, 1180, 820, 0, 0, inst, 0)
+    if hwnd == 0 { return 1 }
+    let fields: Vec<Input> = []
+    for _ in 0..7u32 { fields.push(Input { t: [] }) }
+    let a = App { hwnd, d: Doc.blank(), l: Layout.new(), cv: Canvas { px: [] }, pdf: Pdf.new(1.0, 1.0), menu: Menu { items: [] }, dialog: Dialog.none(), fields: move fields, icons: [], pics: [], decoded: [], sized: [], speller: Speller.new(DICT), fixes: [], places: [], files: [], recent: [], learned: [], printers: [] }
+    a.dpi = Win.dpi(hwnd).to_i32()
+    a.ui = a.l.fonts.face("Segoe UI", 0)
+    a.ui_bold = a.l.fonts.face("Segoe UI", BOLD)
+    a.load_settings()
+    let work = Rect {}
+    let _ = Win.system_rect(0x30, 0, mut work, 0)
+    let ww = std.num.min(a.px(1240), work.w())
+    let hh = std.num.min(a.px(900), work.h())
+    // The size is set again so the frame is worked out by the app's own rules.
+    let _ = Win.place(hwnd, 0, work.l + (work.w() - ww) / 2, work.t + (work.h() - hh) / 2, ww, hh, 0x34)
+    Win.accept_drops(hwnd, 1)
+    let r = Rect {}
+    let _ = Win.client(hwnd, mut r)
+    a.w = r.r
+    a.h = r.b
+    a.edited()
+    let raw = std.hot.box_new<App>(move a)
+    let _ = Win.set_long(hwnd, -21, raw)
+    let _ = Win.show(hwnd, 1)
+    let _ = Win.focus(hwnd)
+    let _ = Win.update(hwnd)
+    let _ = Win.set_timer(hwnd, 5, 60000, 0)
+    if std.os.args().len() > 0 { let _ = Win.post(hwnd, 0x8001, 0, 0) }
+    let m = Msg {}
+    while Win.get_message(mut m, 0, 0, 0) > 0 {
+        let _ = Win.translate(m)
+        let _ = Win.dispatch(m)
+    }
+    0
+}
