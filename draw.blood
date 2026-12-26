@@ -58,7 +58,7 @@ priv fn App.shown(a: App, colour: u32) -> u32 { if colour == 0 && is_dark(a.d.pa
 pub fn App.draw_desk(mut a: App) needs { Win, Measure } {
     let t = a.theme()
     let desk = if a.desk == NO_COLOR { t.desk } else { a.desk }
-    let area = Rect { l: a.left() + a.rule(), t: a.rule(), r: a.w, b: a.bottom() }
+    let area = Rect { l: a.left() + a.rule(), t: a.low(), r: a.w, b: a.bottom() }
     a.cv.clip = Rect { l: 0, t: 0, r: a.w, b: a.h }
     a.cv.fill(area, desk)
     let old = a.cv.limit(area)

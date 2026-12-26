@@ -25,7 +25,7 @@ priv fn App.click_zone(a: App, x: i32, y: i32, twice: bool) -> u32 {
     if (z == HEADER || z == FOOTER) && !twice && z != here { BODY } else { z }
 }
 
-priv fn App.in_text(a: App, x: i32, y: i32) -> bool { x >= a.left() + a.rule() && x < a.w - a.px(14) && y >= a.rule() && y < a.bottom() && !(a.bar && y < a.px(TITLE)) }
+priv fn App.in_text(a: App, x: i32, y: i32) -> bool { x >= a.left() + a.rule() && x < a.w - a.px(14) && y >= a.low() && y < a.bottom() && !(a.bar && y < a.px(TITLE)) }
 
 /// Whether the point is on the selected picture's corner handle.
 pub fn App.on_handle(a: App, x: i32, y: i32) -> bool {
@@ -77,8 +77,10 @@ priv fn App.mouse_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
             a.slide(x)
         } else if c.kind == Kind.Field {
             let i = (c.id - C_FIELD0).to_u64()
+            // The first click on the cell's name takes all of it, so a new place can be typed at once.
+            let whole = c.id == C_FIELD0 + F_CELL && a.typing_in != .Some(F_CELL)
             a.type_into(c.id - C_FIELD0)
-            if a.clicks == 1 {
+            if a.clicks == 1 && !whole {
                 let k = a.field_hit(c.q, i, x)
                 a.fields[i].at = k
                 a.fields[i].from = k
@@ -187,7 +189,7 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
     a.mouse = Point { x, y }
     match a.drag {
         .Side => {
-            a.set_side(std.num.max(x, 1) * 9600 / (((if a.cells { 0 } else { RAIL }) + (if a.tab != 0 { PANEL } else { 0 })) * a.dpi))
+            a.set_side(std.num.max(x, 1) * 9600 / (PANEL * a.dpi))
             return
         }
         .Sheet => {
@@ -203,7 +205,7 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
             }
             let th = a.thumb()
             let room = std.num.max(a.view_h() - th.1, 1)
-            a.scroll_to(((y - a.rule() - a.grab).to_i64() * (a.full_h() - a.view_h()).to_i64() / room.to_i64()).to_i32())
+            a.scroll_to(((y - a.low() - a.grab).to_i64() * (a.full_h() - a.view_h()).to_i64() / room.to_i64()).to_i32())
             return
         }
         .Picture => {
@@ -239,7 +241,7 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
             } else { a.d.sel.b = at }
             a.d.typing = .None
             // Dragging past the edge scrolls, faster the further it goes.
-            let over = if y < a.rule() { y - a.rule() } else if y > a.bottom() { y - a.bottom() } else { 0 }
+            let over = if y < a.low() { y - a.low() } else if y > a.bottom() { y - a.bottom() } else { 0 }
             if over != 0 {
                 a.sy += std.num.clamp(over, -80, 80)
                 let _ = Win.set_timer(a.hwnd, 3, 40, 0)
@@ -250,7 +252,7 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
         .None => {}
     }
     // The title bar slides in when the mouse reaches the top edge.
-    let bar = a.top() == 0 && a.dialog.ask == Ask.None && (y < a.px(if a.rule() > 0 || a.cells { 3 } else { 6 }) || (a.bar && y < a.px(TITLE)))
+    let bar = a.top() == 0 && a.dialog.ask == Ask.None && (y < a.px(6) || (a.bar && y < a.px(TITLE)))
     if bar != a.bar {
         a.bar = bar
         if bar { let _ = Win.set_timer(a.hwnd, 4, 200, 0) }
@@ -665,7 +667,7 @@ priv fn App.frame_part(mut a: App, l: i64) -> i64 needs { Win } {
     }
     // The empty part of the band moves the window.
     if p.y >= 0 && p.y < a.top() && !a.menu_open && a.dialog.ask == Ask.None && a.control_at(p.x, p.y) is .None { return 2 }
-    if a.bar && p.y < a.px(TITLE) && p.x >= a.rail_w() && p.x < a.w - 3 * a.px(44) { return 2 }
+    if a.bar && p.y < a.px(TITLE) && p.x < a.w - 3 * a.px(44) { return 2 }
     1
 }
 
@@ -685,7 +687,7 @@ priv fn App.timer(mut a: App, id: u64) needs { All } {
             let p = Point {}
             let _ = Win.cursor_pos(mut p)
             let _ = Win.to_client(a.hwnd, mut p)
-            if a.cells { if a.drag != Drag.Sheet || a.cells_box().has(p.x, p.y) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.sheet_drag(p.x, p.y) } } else if a.drag == Drag.None || (p.y >= a.rule() && p.y <= a.bottom()) { let _ = Win.kill_timer(a.hwnd, 3) } else {
+            if a.cells { if a.drag != Drag.Sheet || a.cells_box().has(p.x, p.y) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.sheet_drag(p.x, p.y) } } else if a.drag == Drag.None || (p.y >= a.low() && p.y <= a.bottom()) { let _ = Win.kill_timer(a.hwnd, 3) } else {
                 a.mouse.x = -1
                 a.mouse_move(p.x, p.y)
             }

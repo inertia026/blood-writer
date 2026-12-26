@@ -14,10 +14,9 @@ pub struct Ctl {
     colour: u32 = 0
 }
 
-pub const RAIL: i32 = 66
 pub const PANEL: i32 = 252
 pub const TITLE: i32 = 38
-pub const BAND: i32 = 62
+pub const BAND: i32 = 36
 pub const STATUS: i32 = 26
 
 /// Lays controls out in rows, top to bottom, `k` pixels to a 96-dpi unit over 96.
@@ -88,12 +87,12 @@ pub const PAPERS: [(str, u32, u32); 5] = [("A4", 11906, 16838), ("Letter", 12240
 pub fn App.sp(a: App, v: i32) -> i32 { v * a.side_dpi() / 96 }
 pub fn App.side_dpi(a: App) -> i32 { a.dpi * a.side / 100 }
 pub fn App.panel_w(a: App) -> i32 { if a.tab == 0 { 0 } else { a.sp(PANEL) } }
-pub fn App.left(a: App) -> i32 { if a.focus_mode { 0 } else { a.rail_w() + a.panel_w() } }
+pub fn App.left(a: App) -> i32 { if a.focus_mode { 0 } else { a.panel_w() } }
 
 /// The open tab's controls.
 pub fn App.panel_controls(a: App) -> Vec<Ctl> {
     if a.tab == 0 || a.focus_mode { return [] }
-    let s = Shelf { dpi: a.side_dpi(), x: a.rail_w() + a.sp(14), y: a.top() + a.sp(52) - a.panel_y, w: a.sp(PANEL - 28), out: [] }
+    let s = Shelf { dpi: a.side_dpi(), x: a.sp(14), y: a.top() + a.sp(52) - a.panel_y, w: a.sp(PANEL - 28), out: [] }
     if a.cells {
         a.sheet_panel(mut s)
         return s.out
@@ -123,7 +122,7 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
             s.x += s.w + s.px(6)
             s.w = s.px(62)
             s.grid(.Box, 1, 32, [(C_SIZES, 0, "$size$half")])
-            s.x = a.rail_w() + a.sp(14)
+            s.x = a.sp(14)
             s.w = w
             s.icons([(C_BOLD, I_BOLD, "Bold  Ctrl+B"), (C_ITALIC, I_ITALIC, "Italic  Ctrl+I"), (C_UNDERLINE, I_UNDERLINE, "Underline  Ctrl+U"), (C_DOUBLE, I_DOUBLE, "Double underline"), (C_STRIKE, I_STRIKE, "Strikethrough"), (C_CASES, I_CASE, "Change case  Shift+F3"), (C_SUPER, I_SUPER, "Superscript  Ctrl+Shift+="), (C_SUB, I_SUB, "Subscript  Ctrl+="), (C_GROW, I_GROW, "Bigger  Ctrl+]"), (C_SHRINK, I_SHRINK, "Smaller  Ctrl+["), (C_COLOURS, I_COLOUR, "Text colour"), (C_MARKERS, I_MARKER, "Highlight")])
             s.head("Paragraph")
@@ -262,40 +261,26 @@ pub fn App.frame_controls(a: App) -> Vec<Ctl> {
     let high = a.top()
     if a.bar || high > 0 {
         let w = a.px(44)
-        for i in 0..3i32 { out.push(Ctl { id: C_CLOSE - i.to_u32(), q: Rect { l: a.w - w * (i + 1), t: 0, r: a.w - w * i, b: a.px(if high > 0 { 30 } else { TITLE }) }, kind: .Cap, icon: if i == 0 { I_CLOSE } else if i == 2 { I_MIN } else if a.zoomed { I_RESTORE } else { I_MAX } }) }
+        for i in 0..3i32 { out.push(Ctl { id: C_CLOSE - i.to_u32(), q: Rect { l: a.w - w * (i + 1), t: 0, r: a.w - w * i, b: if high > 0 { high } else { a.px(TITLE) } }, kind: .Cap, icon: if i == 0 { I_CLOSE } else if i == 2 { I_MIN } else if a.zoomed { I_RESTORE } else { I_MAX } }) }
     }
     if a.focus_mode { return out }
     // Word or Excel, first of all and at the same place on both sides.
-    let dpi = if high > 0 { a.dpi } else { a.side_dpi() }
-    for i in 0..2i32 { out.push(Ctl { id: S_WORD + i.to_u32(), q: Rect { l: 5 * dpi / 96, t: (6 + 25 * i) * dpi / 96, r: (RAIL - 5) * dpi / 96, b: (29 + 25 * i) * dpi / 96 }, kind: .Side, text: if i == 0 { "Word" } else { "Excel" } }) }
-    let quick: [(u32, u64, str); 3] = [(C_REDO, I_REDO, "Redo  Ctrl+Y"), (C_UNDO, I_UNDO, "Undo  Ctrl+Z"), (C_SAVE, I_SAVE, "Save  Ctrl+S")]
-    if high > 0 {
-        // Sheets have their tabs in a row under the title.
-        let step = std.num.min(a.px(80), (a.w - a.px(RAIL + 12)) / 8)
-        for i in 0..8i32 {
-            let k = SHEET_TABS[i.to_u64()]
-            let l = a.px(RAIL + 6) + i * step
-            out.push(Ctl { id: C_TAB0 + i.to_u32() + 1, q: Rect { l, t: a.px(32), r: l + step - a.px(2), b: high }, kind: .Tab, icon: k.1, text: k.0 })
-        }
-        out.push(Ctl { id: C_FIELD0 + F_CELL, q: a.bar_boxes().0, kind: .Field })
-        for i in 0..3i32 {
-            let q = quick[(2 - i).to_u64()]
-            let l = a.px(RAIL + 10 + 32 * i)
-            out.push(Ctl { id: q.0, q: Rect { l, t: a.px(4), r: l + a.px(25), b: a.px(29) }, kind: .Tool, icon: q.1, text: q.2.clone() })
-        }
-    } else {
-        let step = std.num.min(a.sp(58), (a.h - a.sp(190)) / 8)
-        for i in 0..8i32 {
-            let t = a.sp(62) + i * step
-            let k = TABS[i.to_u64()]
-            out.push(Ctl { id: C_TAB0 + i.to_u32() + 1, q: Rect { l: a.sp(5), t, r: a.sp(RAIL - 5), b: t + step - a.sp(4) }, kind: .Tab, icon: k.1, text: k.0 })
-        }
-        for i in 0..3i32 {
-            let q = quick[i.to_u64()]
-            let b = a.h - a.sp(10) - i * a.sp(38)
-            out.push(Ctl { id: q.0, q: Rect { l: a.sp(16), t: b - a.sp(34), r: a.sp(RAIL - 16), b }, kind: .Tool, icon: q.1, text: q.2.clone() })
-        }
+    for i in 0..2i32 { out.push(Ctl { id: S_WORD + i.to_u32(), q: Rect { l: a.px(6 + 50 * i), t: a.px(6), r: a.px(54 + 50 * i), b: high - a.px(6) }, kind: .Side, text: if i == 0 { "Word" } else { "Excel" } }) }
+    let quick: [(u32, u64, str); 3] = [(C_SAVE, I_SAVE, "Save  Ctrl+S"), (C_UNDO, I_UNDO, "Undo  Ctrl+Z"), (C_REDO, I_REDO, "Redo  Ctrl+Y")]
+    for i in 0..3i32 {
+        let q = quick[i.to_u64()]
+        let l = a.px(114 + 30 * i)
+        out.push(Ctl { id: q.0, q: Rect { l, t: a.px(6), r: l + a.px(24), b: high - a.px(6) }, kind: .Tool, icon: q.1, text: q.2.clone() })
     }
+    // The tabs fill the row up to the window's own buttons.
+    let from = a.name_box().r + a.px(8)
+    let step = std.num.max((a.w - a.px(3 * 44 + 6) - from) / 8, a.px(20))
+    for i in 0..8i32 {
+        let k = if a.cells { SHEET_TABS[i.to_u64()] } else { TABS[i.to_u64()] }
+        let l = from + i * step
+        out.push(Ctl { id: C_TAB0 + i.to_u32() + 1, q: Rect { l, t: a.px(5), r: l + step - a.px(2), b: high }, kind: .Tab, icon: k.1, text: k.0 })
+    }
+    if a.cells { out.push(Ctl { id: C_FIELD0 + F_CELL, q: a.bar_boxes().0, kind: .Field }) }
     let t = a.bottom()
     out.push(Ctl { id: C_ZOOM_IN, q: Rect { l: a.w - a.px(74), t, r: a.w - a.px(50), b: a.h }, kind: .Item, text: "+" })
     out.push(Ctl { id: C_SLIDER, q: Rect { l: a.w - a.px(194), t, r: a.w - a.px(74), b: a.h }, kind: .Slider })
@@ -516,7 +501,7 @@ pub fn App.file_rows(a: App) -> u64 {
 pub fn App.control_at(a: App, x: i32, y: i32) -> Option<Ctl> {
     let found: Option<Ctl> = .None
     let list = if a.dialog.ask != Ask.None { a.dialog_controls() } else if a.menu_open { a.menu_controls() } else { a.frame_controls() }
-    if a.dialog.ask == Ask.None && !a.menu_open && x >= a.rail_w() && x < a.left() && y >= a.top() { list = a.panel_controls() }
+    if a.dialog.ask == Ask.None && !a.menu_open && x < a.left() && y >= a.top() { list = a.panel_controls() }
     for c in move list { if c.id != 0 && c.q.has(x, y) { found = .Some(move c) } }
     found
 }
@@ -531,8 +516,14 @@ pub fn App.look_now(a: App) -> u64 { if a.cells { a.look2 } else { a.look } }
 /// Corners are round among documents and nearly square among sheets.
 pub fn App.bend(a: App, n: i32) -> i32 { a.px(if a.cells { std.num.min(n, 2) } else { n }) }
 
-/// The height of the green band over the sheets, which holds the title and the tabs.
-pub fn App.top(a: App) -> i32 { if a.cells && !a.focus_mode { a.px(BAND) } else { 0 } }
+/// The height of the coloured row at the top: the switch, the quick buttons, the name and the tabs.
+pub fn App.top(a: App) -> i32 { if a.focus_mode { 0 } else { a.px(BAND) } }
+
+/// The box in that row with the file's name. The window is moved by it, so it is there at any size.
+pub fn App.name_box(a: App) -> Rect {
+    let l = a.px(208)
+    Rect { l, t: a.px(6), r: l + std.num.clamp(a.w - a.px(3 * 44 + 8 * 58) - l, a.px(40), a.px(230)), b: a.px(BAND - 6) }
+}
 
 /// Draws an icon centred in a box, keeping it for next time.
 @inline(never)
@@ -542,9 +533,6 @@ pub fn App.icon(mut a: App, which: u64, q: Rect, size: i32) {
     if k == a.icons.len() { a.icons.push((which, if which == I_LOGO { draw_logo(size) } else { draw_icon(which, size, a.theme().inks()) })) }
     a.cv.picture((q.l + q.r - size) / 2, (q.t + q.b - size) / 2, a.icons[k].1)
 }
-
-/// The width of the side tabs, 0 in focus mode.
-pub fn App.rail_w(a: App) -> i32 { if a.focus_mode || a.cells { 0 } else { a.sp(RAIL) } }
 
 /// Text centred up and down in a box. `side` is 0 for left, 1 for the middle and 2 for the right.
 @inline(never)
@@ -680,32 +668,19 @@ pub fn App.draw_control(mut a: App, c: Ctl, now: Style, f: PFmt) needs { Measure
             a.icon(c.icon, Rect { r: q.l + a.px(28), ..q }, a.px(17))
             a.label(Rect { l: q.l + a.px(30), r: q.r - a.px(4), ..q }, 13, false, 0, c.text, t.ink)
         }
-        .Tab if a.cells => {
+        .Tab => {
             if on { a.cv.round(Rect { b: q.b + a.px(6), ..q }, a.px(4), t.panel, t.panel) } else if hot {
                 let over = mix(t.rail0, 0xFFFFFF, 50)
                 a.cv.round(Rect { b: q.b - a.px(3), ..q }, a.px(4), over, over)
             }
             a.label(q, 13, on, 1, c.text, if on { if is_dark(t.panel) { t.ink } else { t.accent } } else { 0xFFFFFF })
         }
-        .Tab => {
-            if on { a.cv.round(q, a.px(12), t.panel, t.panel) } else if hot {
-                let over = mix(t.rail0, 0xFFFFFF, 60)
-                a.cv.round(q, a.px(12), over, over)
-            }
-            let small = q.h() < a.px(46)
-            let z = a.px(30)
-            let m = (q.l + q.r) / 2
-            let tile = Rect { l: m - z / 2, t: q.t + (if small { (q.h() - z) / 2 } else { a.px(5) }), r: m + z / 2, b: q.t + (if small { (q.h() - z) / 2 } else { a.px(5) }) + z }
-            if !on { a.cv.round(tile, a.px(9), t.card, t.card) }
-            a.icon(c.icon, tile, a.px(if on { 26 } else { 21 }))
-            if !small { a.label(Rect { l: q.l, t: tile.b, r: q.r, b: q.b }, 11, on, 1, c.text, if on { t.ink } else { 0xFFFFFF }) }
-        }
         .Tool => {
             let back = if hot { t.card } else { mix(t.rail1, 0xFFFFFF, 200) }
             a.cv.round(q, std.num.min(q.h() / 2, a.px(17)), back, back)
             // These sit on a light disc whatever the theme.
             let k: u64 = 0
-            let size = a.px(if a.cells { 16 } else { 18 })
+            let size = a.px(16)
             let key = c.icon + 1000
             while k < a.icons.len() && a.icons[k].0 != key { k += 1 }
             if k == a.icons.len() { a.icons.push((key, draw_icon(c.icon, size, THEMES[0].inks()))) }
@@ -811,7 +786,7 @@ pub fn App.render(mut a: App) needs { Win, Measure } {
         a.draw_guide()
     }
     // Everything on the left is drawn at its own size.
-    let (dpi, left, rail) = (a.dpi, a.left(), a.rail_w())
+    let (dpi, left) = (a.dpi, a.left())
     if !a.focus_mode {
         let bottom = a.bottom()
         a.cv.fill(Rect { l: left, t: bottom, r: a.w, b: a.h }, t.panel)
@@ -823,15 +798,19 @@ pub fn App.render(mut a: App) needs { Win, Measure } {
             a.label(Rect { l: left + a.px(12), t: bottom, r: a.w - a.px(230), b: a.h }, 12, false, 0, "Page $page of $pages      $words ${if words == 1 { "word" } else { "words" }}      $more", t.dim)
             a.label(Rect { l: a.w - a.px(64), t: bottom, r: a.w - a.px(8), b: a.h }, 12, false, 2, "$zoom%", t.dim)
         }
-        // The tabs' coloured strip.
+        // The coloured row at the top.
         let high = a.top()
-        if high > 0 {
-            a.cv.round(Rect { l: 0, t: 0, r: a.w, b: high }, 0, t.rail0, t.rail1)
+        a.cv.round(Rect { l: 0, t: 0, r: a.w, b: high }, 0, t.rail0, t.rail1)
+        let q = a.name_box()
+        if q.w() > 0 {
+            let back = mix(t.rail0, 0, 36)
+            a.cv.round(q, a.px(4), back, back)
+            a.cv.ring(q, a.px(4), 1.0, mix(t.rail0, 0xFFFFFF, 120))
             let name = a.shown_name()
-            a.label(Rect { l: a.px(180), t: 0, r: a.w - a.px(140), b: a.px(32) }, 13, false, 1, "$name  -  $APP", 0xFFFFFF)
-        } else { a.cv.round(Rect { l: -a.px(40), t: -a.px(4), r: rail, b: a.h + a.px(4) }, 0, t.rail0, t.rail1) }
+            a.label(Rect { l: q.l + a.px(8), r: q.r - a.px(8), ..q }, 12, false, 1, name, 0xFFFFFF)
+        }
         if a.tab != 0 {
-            let p = Rect { l: rail, t: high, r: left, b: a.h }
+            let p = Rect { l: 0, t: high, r: left, b: a.h }
             a.cv.fill(p, t.panel)
             let list = a.panel_controls()
             let old = a.cv.limit(Rect { t: high + a.sp(46), ..p })
@@ -852,19 +831,16 @@ pub fn App.render(mut a: App) needs { Win, Measure } {
         }
     }
     if a.bar {
-        // It stops at the side tabs, so those stay in reach.
-        let q = Rect { l: rail, t: 0, r: a.w, b: a.px(TITLE) }
+        let q = Rect { l: 0, t: 0, r: a.w, b: a.px(TITLE) }
         a.cv.shadow(q, 0, a.px(8), 50)
         a.cv.fill(q, t.panel)
         a.cv.round(Rect { t: q.b - a.px(2), ..q }, 0, t.rail0, t.rail1)
-        a.icon(I_LOGO, Rect { l: rail + a.px(8), r: rail + a.px(40), ..q }, a.px(20))
+        a.icon(I_LOGO, Rect { l: a.px(8), r: a.px(40), ..q }, a.px(20))
         let name = a.shown_name()
-        a.label(Rect { l: rail + a.px(150), r: a.w - a.px(150), ..q }, 13, true, 1, name, t.ink)
-        a.label(Rect { l: rail + a.px(42), r: rail + a.px(150), ..q }, 12, false, 0, APP, t.dim)
+        a.label(Rect { l: a.px(150), r: a.w - a.px(150), ..q }, 13, true, 1, name, t.ink)
+        a.label(Rect { l: a.px(42), r: a.px(150), ..q }, 12, false, 0, APP, t.dim)
     }
     for c in a.frame_controls() {
-        let side = !a.cells && (c.kind == Kind.Tab || c.kind == Kind.Tool || c.kind == Kind.Side)
-        if side { a.dpi = dpi * a.side / 100 }
         a.draw_control(c, now, f)
         a.dpi = dpi
     }

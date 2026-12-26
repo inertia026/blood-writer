@@ -50,6 +50,9 @@ pub fn Edge.says(e: Edge) -> str {
 /// How thick the rulers are, 0 when they are hidden.
 pub fn App.rule(a: App) -> i32 { if a.ruler_on && !a.focus_mode { a.px(24) } else { 0 } }
 
+/// Where the page begins, under the row at the top and the ruler.
+pub fn App.low(a: App) -> i32 { a.top() + a.rule() }
+
 priv fn App.sx_of(a: App, t: i32) -> i32 { a.origin().0 + near(t.to_f64() * a.scale()) }
 priv fn App.sy_of(a: App, t: i32) -> i32 { a.origin().1 + near(t.to_f64() * a.scale()) }
 
@@ -171,13 +174,15 @@ pub fn App.edge_at(a: App, x: i32, y: i32) -> Grip {
     let tol = a.px(6)
     let page = a.l.page_at(((y - a.origin().1).to_f64() / a.scale()).to_i32())
     let f = a.d.paras[a.d.sel.b.p].f
-    if y < r {
+    let v = y - a.top()
+    if v < 0 { return Grip {} }
+    if v < r {
         if x < l { return Grip {} }
         let list: Vec<Grip> = []
         // First line on top, the other indents below, margins in between, as they are drawn.
         let free = f.list == 0 && f.zone != NOTE
-        if free && y < r * 2 / 5 { list.push(a.text_grip(.Lead, 0)) }
-        if y >= r * 3 / 5 {
+        if free && v < r * 2 / 5 { list.push(a.text_grip(.Lead, 0)) }
+        if v >= r * 3 / 5 {
             list.push(a.text_grip(.Indent, 0))
             list.push(a.text_grip(.Far, 0))
         }
@@ -225,9 +230,10 @@ pub fn App.edge_at(a: App, x: i32, y: i32) -> Grip {
 pub fn App.grab_edge(mut a: App, x: i32, y: i32) -> bool needs { Win, std.sys.Fs } {
     let g = a.edge_at(x, y)
     let r = a.rule()
+    let low = a.low()
     if g.edge == Edge.None {
-        if r == 0 || x < a.left() || y >= a.bottom() || !(x < a.left() + r || y < r) { return false }
-        if x < a.left() + r && y < r {
+        if r == 0 || y < a.top() || x < a.left() || y >= a.bottom() || !(x < a.left() + r || y < low) { return false }
+        if x < a.left() + r && y < low {
             a.inches = !a.inches
             a.save_settings()
             a.repaint()
@@ -235,7 +241,7 @@ pub fn App.grab_edge(mut a: App, x: i32, y: i32) -> bool needs { Win, std.sys.Fs
         }
         let (l, w) = a.text_box()
         let t = ((x - a.origin().0).to_f64() / a.scale()).to_i32()
-        if y >= r || x < a.left() + r || t <= l || t >= l + w { return true }
+        if y >= low || x < a.left() + r || t <= l || t >= l + w { return true }
         g = a.text_grip(.Tab, NEW_STOP)
         g.from = t
         g.at = a.snap(g, t)
@@ -264,7 +270,7 @@ pub fn App.drag_edge(mut a: App, x: i32, y: i32) needs { Win } {
     let to = g.from + t - g.start
     // Alt moves freely.
     a.grip.at = if t == g.start && g.k != NEW_STOP { g.from } else if Win.key(0x12) < 0 { std.num.clamp(to, g.lo, g.hi) } else { a.snap(g, to) }
-    a.grip_gone = g.edge == Edge.Tab && (y > a.rule() + a.px(24) || y < -a.px(24))
+    a.grip_gone = g.edge == Edge.Tab && (y > a.low() + a.px(24) || y < a.top() - a.px(24))
     a.repaint()
 }
 
@@ -339,7 +345,7 @@ priv fn App.draw_hot(mut a: App) needs { Win, Measure } {
     if a.drag != Drag.None || !(g.edge == Edge.Column || g.edge == Edge.Row) || g.p >= a.d.paras.len() { return }
     let ink = a.theme().accent
     let table = a.d.paras[g.p].f.table
-    let old = a.cv.limit(Rect { l: a.left() + a.rule(), t: a.rule(), r: a.w - a.px(14), b: a.bottom() })
+    let old = a.cv.limit(Rect { l: a.left() + a.rule(), t: a.low(), r: a.w - a.px(14), b: a.bottom() })
     let w = a.px(1)
     let at = if g.edge == Edge.Column { a.sx_of(g.at) } else { a.sy_of(g.at) }
     for i in 0..a.l.cells.len() {
@@ -358,11 +364,11 @@ pub fn App.draw_guide(mut a: App) needs { Win, Measure } {
     let g = a.grip
     let t = a.theme()
     let r = a.rule()
-    let old = a.cv.limit(Rect { l: a.left(), t: 0, r: a.w - a.px(14), b: a.bottom() })
+    let old = a.cv.limit(Rect { l: a.left(), t: a.top(), r: a.w - a.px(14), b: a.bottom() })
     let thick = std.num.max(a.px(1), 1)
     let dash = a.px(5)
     let at = if g.edge.across() { a.sx_of(g.at) } else { a.sy_of(g.at) }
-    let (s, e) = if g.edge.across() { (r, a.bottom()) } else { (a.left() + r, a.w) }
+    let (s, e) = if g.edge.across() { (a.low(), a.bottom()) } else { (a.left() + r, a.w) }
     let k = s
     while k < e {
         a.cv.fill(if g.edge.across() { Rect { l: at, t: k, r: at + thick, b: k + dash } } else { Rect { l: k, t: at, r: k + dash, b: at + thick } }, t.accent)
@@ -370,7 +376,7 @@ pub fn App.draw_guide(mut a: App) needs { Win, Measure } {
     }
     let w = a.px(76)
     let l = std.num.clamp(if g.edge.across() { at + a.px(8) } else { a.mouse.x + a.px(14) }, a.left() + r, a.w - w - a.px(16))
-    let top = std.num.clamp(if g.edge.across() { a.mouse.y + a.px(16) } else { at + a.px(8) }, r, a.bottom() - a.px(26))
+    let top = std.num.clamp(if g.edge.across() { a.mouse.y + a.px(16) } else { at + a.px(8) }, a.low(), a.bottom() - a.px(26))
     let q = Rect { l, t: top, r: l + w, b: top + a.px(24) }
     a.cv.round(q, a.px(6), t.accent, t.accent2)
     a.label(q, 12, true, 1, a.measure(g.at - g.base), 0xFFFFFF)
@@ -411,12 +417,12 @@ priv fn App.ticks(mut a: App, zero: i32, from: i32, to: i32, down: bool, lo: i32
         let side = a.left()
         if n % parts == 0 && (n / parts) % every == 0 {
             let no = if n < 0 { -n / parts } else { n / parts }
-            let q = if down { Rect { l: side, t: at - a.px(8), r: side + r, b: at + a.px(8) } } else { Rect { l: at - a.px(14), t: 0, r: at + a.px(14), b: r } }
+            let q = if down { Rect { l: side, t: at - a.px(8), r: side + r, b: at + a.px(8) } } else { Rect { l: at - a.px(14), t: a.top(), r: at + a.px(14), b: a.low() } }
             a.label(q, 10, false, 1, "$no", t.dim)
         } else if small || n % parts == 0 {
             let len = a.px(if n % parts == 0 || n * 2 % parts == 0 { 3 } else { 2 })
             let m = r / 2
-            a.cv.fill(if down { Rect { l: side + m - len, t: at, r: side + m + len, b: at + 1 } } else { Rect { l: at, t: m - len, r: at + 1, b: m + len } }, t.dim)
+            a.cv.fill(if down { Rect { l: side + m - len, t: at, r: side + m + len, b: at + 1 } } else { Rect { l: at, t: a.top() + m - len, r: at + 1, b: a.top() + m + len } }, t.dim)
         }
     }
 }
@@ -425,16 +431,18 @@ pub fn App.draw_rulers(mut a: App) needs { Win, Measure } {
     let r = a.rule()
     if r == 0 { return }
     let t = a.theme()
+    let (tp, low) = (a.top(), a.low())
     let g = a.here()
     let x = a.l.sheet(a.leaf()).x
     let l = a.left()
     let whole_clip = a.cv.clip
     let off = mix(t.panel, t.ink, 34)
-    a.cv.fill(Rect { l, t: 0, r: a.w, b: r }, t.panel)
-    a.cv.fill(Rect { l, t: r, r: l + r, b: a.bottom() }, t.panel)
-    let (y0, y1) = (a.px(4), r - a.px(4))
+    a.cv.fill(Rect { l, t: tp, r: a.w, b: low }, t.panel)
+    a.cv.fill(Rect { l, t: low, r: l + r, b: a.bottom() }, t.panel)
+    let (y0, y1) = (tp + a.px(4), low - a.px(4))
+    let (x0, x1) = (l + a.px(4), l + r - a.px(4))
     // Across the top.
-    let _ = a.cv.limit(Rect { l: l + r, t: 0, r: a.w, b: r })
+    let _ = a.cv.limit(Rect { l: l + r, t: tp, r: a.w, b: low })
     let (w, right) = (x + g.w.to_i32(), x + g.w.to_i32() - g.right.to_i32())
     a.cv.fill(Rect { l: a.sx_of(x), t: y0, r: a.sx_of(w), b: y1 }, off)
     a.cv.fill(Rect { l: a.sx_of(x + g.left.to_i32()), t: y0, r: a.sx_of(right), b: y1 }, t.card)
@@ -457,23 +465,23 @@ pub fn App.draw_rulers(mut a: App) needs { Win, Measure } {
             a.cv.fill(Rect { l: if side == 0 { at } else { at - a.px(5) }, t: y1 - two, r: if side == 2 { at + two } else { at + a.px(6) }, b: y1 }, t.ink)
         }
     }
-    if f.list == 0 && f.zone != NOTE { a.arrow(a.sx_of(a.text_grip(.Lead, 0).at), a.px(8), false, t.accent) }
-    a.arrow(a.sx_of(a.text_grip(.Indent, 0).at), r - a.px(8), true, t.accent)
-    a.arrow(a.sx_of(a.text_grip(.Far, 0).at), r - a.px(8), true, t.accent2)
+    if f.list == 0 && f.zone != NOTE { a.arrow(a.sx_of(a.text_grip(.Lead, 0).at), tp + a.px(8), false, t.accent) }
+    a.arrow(a.sx_of(a.text_grip(.Indent, 0).at), low - a.px(8), true, t.accent)
+    a.arrow(a.sx_of(a.text_grip(.Far, 0).at), low - a.px(8), true, t.accent2)
     a.cv.clip = whole_clip
     // Down the side, on every page in view.
-    let _ = a.cv.limit(Rect { l, t: r, r: l + r, b: a.bottom() })
+    let _ = a.cv.limit(Rect { l, t: low, r: l + r, b: a.bottom() })
     for n in 0..a.l.pages {
         let sheet = a.l.sheet(n)
         let g = a.d.sheet(sheet.sect)
         let band = a.l.band(n)
         let top = sheet.y
         let (s, e) = (a.sy_of(top), a.sy_of(top + g.h.to_i32()))
-        if e < r { continue }
+        if e < low { continue }
         if s > a.bottom() { break }
-        a.cv.fill(Rect { l: l + y0, t: s, r: l + y1, b: e }, off)
-        a.cv.fill(Rect { l: l + y0, t: a.sy_of(top + band.0), r: l + y1, b: a.sy_of(top + band.1) }, t.card)
-        a.ticks(top + band.0, top, top + g.h.to_i32(), true, r, a.bottom())
+        a.cv.fill(Rect { l: x0, t: s, r: x1, b: e }, off)
+        a.cv.fill(Rect { l: x0, t: a.sy_of(top + band.0), r: x1, b: a.sy_of(top + band.1) }, t.card)
+        a.ticks(top + band.0, top, top + g.h.to_i32(), true, low, a.bottom())
         let (head, foot) = (a.has_part(HEADER, g), a.has_part(FOOTER, g))
         for q in [(head, top + g.head.to_i32()), (foot, top + g.h.to_i32() - g.foot.to_i32())] {
             if !q.0 { continue }
@@ -482,7 +490,7 @@ pub fn App.draw_rulers(mut a: App) needs { Win, Measure } {
         }
     }
     a.cv.clip = whole_clip
-    a.label(Rect { l, t: 0, r: l + r, b: r }, 10, true, 1, if a.inches { "in" } else { "cm" }, t.accent)
-    a.cv.fill(Rect { l, t: r - 1, r: a.w, b: r }, t.edge)
-    a.cv.fill(Rect { l: l + r - 1, t: r, r: l + r, b: a.bottom() }, t.edge)
+    a.label(Rect { l, t: tp, r: l + r, b: low }, 10, true, 1, if a.inches { "in" } else { "cm" }, t.accent)
+    a.cv.fill(Rect { l, t: low - 1, r: a.w, b: low }, t.edge)
+    a.cv.fill(Rect { l: l + r - 1, t: low, r: l + r, b: a.bottom() }, t.edge)
 }

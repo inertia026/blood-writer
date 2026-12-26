@@ -6,8 +6,8 @@
 Blood is a brand-new programming language, and it is amazing. RedInk Office (Blood Writer until now)
 was made to push it to its limit, and Blood kept up: no libraries, no framework, no installer. Just one
 small file that opens in the blink of an eye. The **Word / Excel** switch at the top left changes sides,
-and a file opens on the side it belongs to. Each side looks like a program of its own: documents are blue
-with tabs down the side, sheets are green with a title bar and tabs across the top.
+and a file opens on the side it belongs to. Documents are blue and sheets are green. One slim
+row at the top holds the switch, the file's name and the tabs, so the page or sheet gets the room.
 
 ### [Download RedInk Office.exe](https://github.com/inertia026/blood-writer/raw/main/RedInk%20Office.exe)
 
@@ -21,7 +21,7 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start worki
 
 | | |
 |---|---|
-| Size of the whole program | **2.77 MB** (2,767,360 bytes), logo and spelling dictionary included |
+| Size of the whole program | **2.76 MB** (2,763,264 bytes), logo and spelling dictionary included |
 | Opens in | **about 0.13 seconds** |
 | Opens a 393-page Word document in | **under 0.5 seconds** |
 | Memory in use after starting | **about 34 MB** |
@@ -93,9 +93,9 @@ all the more impressive.
   dates in eight styles, sums worked out in the text
 - **Look:** eight themes, background colour, zoom, focus mode, find and replace, go to page
 
-The window opens filling the screen. On the Word side the title bar with the file's name hides itself. Move the mouse to the top edge to see it, and drag
-it there to move the window. Drag the edge of the left panel to make it and its buttons smaller or
-bigger; the page or sheet takes the rest. Click the open side tab again to fold the panel away.
+The window opens filling the screen. Drag the file's name in the top row to move the window. Drag the
+edge of the left panel to make it and its buttons smaller or bigger; the page or sheet takes the rest.
+Click the open tab again to fold the panel away.
 
 ## Safety
 - Nothing in a file is ever run. Macros, ActiveX controls and embedded programs are left out, and the app

@@ -314,13 +314,13 @@ pub fn App.scale(a: App) -> f64 { a.dpi.to_f64() * a.zoom.to_f64() / 144000.0 }
 
 pub fn App.bottom(a: App) -> i32 { if a.focus_mode { a.h } else { a.h - a.px(STATUS) } }
 pub fn App.view_w(a: App) -> i32 { std.num.max(a.w - a.left() - a.rule() - a.px(14), 10) }
-pub fn App.view_h(a: App) -> i32 { std.num.max(a.bottom() - a.rule(), 10) }
+pub fn App.view_h(a: App) -> i32 { std.num.max(a.bottom() - a.low(), 10) }
 
 /// Where the first page's top left corner is on screen.
 pub fn App.origin(a: App) -> (i32, i32) {
     let pw = near(a.l.widest.to_f64() * a.scale())
     let free = (a.view_w() - pw) / 2
-    (a.left() + a.rule() + std.num.max(free, a.px(20)) - a.sx, a.rule() + a.px(20) - a.sy)
+    (a.left() + a.rule() + std.num.max(free, a.px(20)) - a.sx, a.low() + a.px(20) - a.sy)
 }
 
 pub fn App.full_h(a: App) -> i32 {
@@ -354,7 +354,7 @@ pub fn App.thumb(a: App) -> (i32, i32) {
     let (view, full) = (a.view_h(), a.full_h())
     if full <= view { return (0, 0) }
     let h = std.num.max((view.to_i64() * view.to_i64() / full.to_i64()).to_i32(), a.px(36))
-    (a.rule() + (a.sy.to_i64() * (view - h).to_i64() / (full - view).to_i64()).to_i32(), h)
+    (a.low() + (a.sy.to_i64() * (view - h).to_i64() / (full - view).to_i64()).to_i32(), h)
 }
 
 /// Lays out pending edits and keeps scrolling in range.
