@@ -1,0 +1,906 @@
+/// Statistical functions.
+namespace calc
+
+// ---- The curves behind the distributions -----------------------------------------------------
+
+priv const LANCZOS: [f64; 9] = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 0.0000099843695780195716, 0.00000015056327351493116]
+
+/// The logarithm of the gamma function.
+pub fn ln_gamma(x: f64) -> f64 {
+    if x < 0.5 { return (PI / (PI * x).sin().abs()).ln() - ln_gamma(1.0 - x) }
+    let z = x - 1.0
+    let s = LANCZOS[0]
+    for i in 1..9u64 { s += LANCZOS[i] / (z + i.to_f64()) }
+    let t = z + 7.5
+    0.9189385332046727 + (z + 0.5) * t.ln() - t + s.ln()
+}
+
+pub fn gamma(x: f64) -> f64 {
+    if x == x.floor() && x > 0.0 && x < 171.0 { return factorial(x - 1.0) }
+    if x < 0.5 { return PI / ((PI * x).sin() * gamma(1.0 - x)) }
+    ln_gamma(x).exp()
+}
+
+/// The share of the gamma curve with shape `a` below `x`.
+priv fn gamma_below(a: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    let lead = (a * x.ln() - x - ln_gamma(a)).exp()
+    if x < a + 1.0 {
+        let (s, t, k) = (1.0 / a, 1.0 / a, a)
+        for _ in 0..2000u32 {
+            k += 1.0
+            t *= x / k
+            s += t
+            if t.abs() < s.abs() * 1e-17 { break }
+        }
+        return s * lead
+    }
+    1.0 - gamma_above_far(a, x, lead)
+}
+
+priv fn gamma_above(a: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 1.0 }
+    if x < a + 1.0 { return 1.0 - gamma_below(a, x) }
+    gamma_above_far(a, x, (a * x.ln() - x - ln_gamma(a)).exp())
+}
+
+priv fn gamma_above_far(a: f64, x: f64, lead: f64) -> f64 {
+    let b = x + 1.0 - a
+    let c = 1e300f64
+    let d = 1.0 / b
+    let h = d
+    for i in 1..2000u32 {
+        let k = i.to_f64()
+        let an = k * (a - k)
+        b += 2.0
+        d = an * d + b
+        if d.abs() < 1e-300 { d = 1e-300 }
+        c = b + an / c
+        if c.abs() < 1e-300 { c = 1e-300 }
+        d = 1.0 / d
+        let e = d * c
+        h *= e
+        if (e - 1.0).abs() < 1e-16 { break }
+    }
+    h * lead
+}
+
+/// The share of the beta curve below `x`.
+pub fn beta_below(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let lead = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (0.0 - x).log1p()).exp()
+    if x < (a + 1.0) / (a + b + 2.0) { lead * beta_part(a, b, x) / a } else { 1.0 - lead * beta_part(b, a, 1.0 - x) / b }
+}
+
+priv fn beta_part(a: f64, b: f64, x: f64) -> f64 {
+    let c: f64 = 1.0
+    let d = 1.0 - (a + b) * x / (a + 1.0)
+    if d.abs() < 1e-300 { d = 1e-300 }
+    d = 1.0 / d
+    let h = d
+    for i in 1..3000u32 {
+        let m = i.to_f64()
+        let e = m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
+        d = 1.0 + e * d
+        if d.abs() < 1e-300 { d = 1e-300 }
+        c = 1.0 + e / c
+        if c.abs() < 1e-300 { c = 1e-300 }
+        d = 1.0 / d
+        h *= d * c
+        let f = 0.0 - (a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))
+        d = 1.0 + f * d
+        if d.abs() < 1e-300 { d = 1e-300 }
+        c = 1.0 + f / c
+        if c.abs() < 1e-300 { c = 1e-300 }
+        d = 1.0 / d
+        let q = d * c
+        h *= q
+        if (q - 1.0).abs() < 1e-16 { break }
+    }
+    h
+}
+
+pub fn normal_below(z: f64) -> f64 { 0.5 * ((0.0 - z) / 1.4142135623730951).erfc() }
+pub fn normal_at(z: f64) -> f64 { (0.0 - z * z / 2.0).exp() / 2.5066282746310002 }
+
+pub fn normal_find(p: f64) -> f64 {
+    if p > 0.5 { return 0.0 - normal_find(1.0 - p) }
+    // A first guess, then steps towards the exact place.
+    let t = (-2.0 * p.ln()).sqrt()
+    let z = 0.0 - (t - (2.515517 + 0.802853 * t + 0.010328 * t * t) / (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t))
+    for _ in 0..20u32 {
+        let e = (normal_below(z) - p) / normal_at(z)
+        let step = e / (1.0 + e * z / 2.0)
+        z -= step
+        if step.abs() < 1e-16 * std.f64.max(z.abs(), 1.0) { break }
+    }
+    z
+}
+
+/// Which curve `find` looks along.
+@derive(Copy)
+priv enum Curve { Gamma { a: f64 }, Beta { a: f64, b: f64 }, T { n: f64 } }
+
+priv fn Curve.below(k: Curve, x: f64) -> f64 {
+    match k { .Gamma { a } => gamma_below(a, x), .Beta { a, b } => beta_below(a, b, x), .T { n } => t_below(x, n) }
+}
+
+/// Where the share below reaches `p`, by halving between `lo` and `hi`.
+priv fn Curve.find(k: Curve, p: f64, lo0: f64, hi0: f64) -> f64 {
+    let (lo, hi) = (lo0, hi0)
+    while k.below(hi) < p && hi < 1e290 && hi0 > 1.0 {
+        lo = hi
+        hi *= 4.0
+    }
+    while k.below(lo) > p && lo < 0.0 && lo > -1e290 {
+        hi = lo
+        lo *= 4.0
+    }
+    for _ in 0..400u32 {
+        let m = lo + (hi - lo) / 2.0
+        if m == lo || m == hi { break }
+        if k.below(m) < p { lo = m } else { hi = m }
+    }
+    // The end that comes closer.
+    if (k.below(lo) - p).abs() < (k.below(hi) - p).abs() { lo } else { hi }
+}
+
+pub fn t_below(x: f64, n: f64) -> f64 {
+    let q = 0.5 * beta_below(n / 2.0, 0.5, n / (n + x * x))
+    if x > 0.0 { 1.0 - q } else { q }
+}
+priv fn t_above(x: f64, n: f64) -> f64 { t_below(0.0 - x, n) }
+priv fn f_below(x: f64, a: f64, b: f64) -> f64 { if x <= 0.0 { 0.0 } else { beta_below(a / 2.0, b / 2.0, a * x / (a * x + b)) } }
+priv fn f_above(x: f64, a: f64, b: f64) -> f64 { if x <= 0.0 { 1.0 } else { beta_below(b / 2.0, a / 2.0, b / (a * x + b)) } }
+priv fn t_find(p: f64, n: f64) -> f64 {
+    // Looking along the beta curve keeps the digits near the ends.
+    if p == 0.5 { return 0.0 }
+    let q = std.f64.min(p, 1.0 - p)
+    let x = Curve.Beta { a: n / 2.0, b: 0.5 }.find(2.0 * q, 0.0, 1.0)
+    let t = (n * (1.0 - x) / x).sqrt()
+    if x > 0.9 { t = Curve.T { n }.find(1.0 - q, 0.0, 2.0) }
+    if p < 0.5 { -t } else { t }
+}
+priv fn f_find(p: f64, a: f64, b: f64) -> f64 {
+    let x = Curve.Beta { a: a / 2.0, b: b / 2.0 }.find(p, 0.0, 1.0)
+    if x >= 1.0 { return 1e300 }
+    b * x / (a * (1.0 - x))
+}
+
+priv fn binomial(k: f64, n: f64, p: f64) -> f64 {
+    if k < 0.0 || k > n { return 0.0 }
+    if p == 0.0 { return if k == 0.0 { 1.0 } else { 0.0 } }
+    if p == 1.0 { return if k == n { 1.0 } else { 0.0 } }
+    if n < 1000.0 { return choose(n, k) * p.pow(k) * (1.0 - p).pow(n - k) }
+    (ln_gamma(n + 1.0) - ln_gamma(k + 1.0) - ln_gamma(n - k + 1.0) + k * p.ln() + (n - k) * (0.0 - p).log1p()).exp()
+}
+priv fn binomial_below(k: f64, n: f64, p: f64) -> f64 { if k >= n { 1.0 } else if k < 0.0 { 0.0 } else { 1.0 - beta_below(k + 1.0, n - k, p) } }
+
+// ---- Lists of numbers ------------------------------------------------------------------------
+
+pub fn sorted(mut v: Vec<f64>) { v.sort_unstable_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } } }
+
+pub fn mean(v: [f64]) -> f64 { if v.len() == 0 { 0.0 } else { total(v) / v.len().to_f64() } }
+
+/// The sum of squared distances from the mean.
+pub fn spread_of(v: [f64]) -> f64 {
+    let m = mean(v)
+    let (t, e) = (0.0f64, 0.0f64)
+    for x in v {
+        t += (x - m) * (x - m)
+        e += x - m
+    }
+    t - e * e / std.f64.max(v.len().to_f64(), 1.0)
+}
+
+/// The value `p` of the way through a sorted list, with or without its ends.
+priv fn part_way(v: [f64], p: f64, inner: bool) -> f64 fails { Fault } {
+    let n = v.len().to_f64()
+    need(v.len() > 0 && p >= 0.0 && p <= 1.0, E_NUM)?
+    let k = if inner { p * (n + 1.0) - 1.0 } else { p * (n - 1.0) }
+    if inner { need(k >= -1e-12 && k <= n - 1.0 + 1e-12, E_NUM)? }
+    k = std.f64.clamp(k, 0.0, n - 1.0)
+    let i = k.floor().to_u64()
+    if i + 1 >= v.len() { return v[v.len() - 1] }
+    v[i] + (k - i.to_f64()) * (v[i + 1] - v[i])
+}
+
+/// Numbers as AVERAGEA and its like take them: text in blocks is 0, TRUE is 1.
+priv fn Calc.all_numbers(mut c: Calc, b: Book, a: Vec<Val>) -> Vec<f64> fails { Fault } {
+    let out: Vec<f64> = []
+    for q in a {
+        let direct = !(q is .Zone(_) | .Zones(_) | .Grid(_))
+        for v in c.every(b, [q.clone()])? {
+            match v { .Num(n) => out.push(n), .Bool(x) => out.push(if x { 1.0 } else { 0.0 }), .Err(k) => fail Fault { code: k }, .Text(_) => out.push(if direct { num(v)? } else { 0.0 }), _ => {} }
+        }
+    }
+    out
+}
+
+/// Fits y = m1 x1 + m2 x2 ... + b by least squares. Columns that add nothing get 0. Gives the
+/// factors with the constant last, their errors, and the inverse the errors came from.
+priv struct Fit {
+    m: Vec<f64>
+    se: Vec<f64>
+    ss_res: f64 = 0.0
+    ss_reg: f64 = 0.0
+    df: f64 = 0.0
+}
+
+priv fn fit(xs: [f64], k: u64, ys: [f64], flat: bool) -> Fit fails { Fault } {
+    let n = ys.len()
+    let mx: Vec<f64> = Vec.filled(k, 0.0)
+    let my: f64 = 0.0
+    if flat {
+        for i in 0..n {
+            my += ys[i] / n.to_f64()
+            for j in 0..k { mx[j] = mx[j] + xs[i * k + j] / n.to_f64() }
+        }
+    }
+    // Working from the means keeps the numbers small.
+    let a: Vec<f64> = Vec.filled(k * k, 0.0)
+    let r: Vec<f64> = Vec.filled(k, 0.0)
+    for i in 0..n { for p in 0..k {
+        let u = xs[i * k + p] - mx[p]
+        r[p] = r[p] + u * (ys[i] - my)
+        for q in 0..k { a[p * k + q] = a[p * k + q] + u * (xs[i * k + q] - mx[q]) }
+    } }
+    let used: Vec<bool> = Vec.filled(k, true)
+    let inv: Vec<f64> = []
+    let m: Vec<f64> = Vec.filled(k, 0.0)
+    loop {
+        let s = a.clone()
+        for p in 0..k { if !used[p] {
+            for q in 0..k {
+                s[p * k + q] = 0.0
+                s[q * k + p] = 0.0
+            }
+            s[p * k + p] = 1.0
+        } }
+        // Find a column the ones before it already explain.
+        let l = s.clone()
+        let bad = k
+        for p in 0..k {
+            if l[p * k + p] < std.f64.max(s[p * k + p], 1e-300) * 1e-13 {
+                bad = p
+                break
+            }
+            for q in p + 1..k {
+                let f = l[q * k + p] / l[p * k + p]
+                for t in p..k { l[q * k + t] = l[q * k + t] - f * l[p * k + t] }
+            }
+        }
+        if bad < k && used[bad] {
+            used[bad] = false
+            continue
+        }
+        inv = unit_matrix(k)
+        let _ = solve(mut s, k, mut inv, k)
+        for p in 0..k {
+            let t: f64 = 0.0
+            if used[p] { for q in 0..k { if used[q] { t += inv[p * k + q] * r[q] } } }
+            m[p] = t
+        }
+        break
+    }
+    let out = Fit { m: m.clone(), se: [] }
+    let base = my
+    for p in 0..k { base -= m[p] * mx[p] }
+    out.m.push(if flat { base } else { 0.0 })
+    for i in 0..n {
+        let y = out.m[k]
+        for p in 0..k { y += m[p] * xs[i * k + p] }
+        out.ss_res += (ys[i] - y) * (ys[i] - y)
+        out.ss_reg += (y - my) * (y - my)
+    }
+    let live: f64 = if flat { 1.0 } else { 0.0 }
+    for p in 0..k { if used[p] { live += 1.0 } }
+    out.df = n.to_f64() - live
+    let v = if out.df > 0.0 { out.ss_res / out.df } else { 0.0 }
+    for p in 0..k { out.se.push(if used[p] { (v * inv[p * k + p]).sqrt() } else { 0.0 }) }
+    if flat {
+        let t = 1.0 / n.to_f64()
+        for p in 0..k { for q in 0..k { if used[p] && used[q] { t += mx[p] * inv[p * k + q] * mx[q] } } }
+        out.se.push((v * t).sqrt())
+    }
+    out
+}
+
+/// The y values and x columns for LINEST, TREND and the like, whichever way they run.
+priv fn Calc.known(mut c: Calc, b: Book, a: Vec<Val>, logs: bool) -> (Vec<f64>, Vec<f64>, u64, bool) fails { Fault } {
+    let (y, h, w) = c.matrix(b, a[0])?
+    let n = y.len()
+    if logs { for i in 0..n {
+        need(y[i] > 0.0, E_NUM)?
+        y[i] = y[i].ln()
+    } }
+    if a.len() < 2 || a[1] is .Skip { return (y, [i.to_f64() + 1.0 for i in 0..n], 1, w == 1) }
+    let (x, h1, w1) = c.matrix(b, a[1])?
+    if h1 == h && w1 == w { return (y, x, 1, w == 1) }
+    if w == 1 && h1 == h { return (y, x, w1, true) }
+    need(h == 1 && w1 == w, E_REF)?
+    let out: Vec<f64> = []
+    for j in 0..w1 { for i in 0..h1 { out.push(x[i * w1 + j]) } }
+    (y, out, h1, false)
+}
+
+pub fn Calc.fx_stat(mut c: Calc, b: Book, h: Host, n: str, a: Vec<Val>) -> Val fails { Fault } {
+    match n {
+        "AVERAGE" | "MAX" | "MIN" | "MEDIAN" | "STDEV" | "STDEV.S" | "STDEV.P" | "STDEVP" | "VAR" | "VAR.S" | "VAR.P" | "VARP" | "GEOMEAN" | "HARMEAN" | "AVEDEV" | "DEVSQ" | "SKEW" | "SKEW.P" | "KURT" | "MODE" | "MODE.SNGL" | "MODE.MULT" => {
+            let v = c.numbers(b, a)?
+            return numbers_fx(n, move v)?
+        }
+        "AVERAGEA" | "MAXA" | "MINA" | "STDEVA" | "STDEVPA" | "VARA" | "VARPA" => {
+            let v = c.all_numbers(b, a)?
+            return numbers_fx(match n { "AVERAGEA" => "AVERAGE", "MAXA" => "MAX", "MINA" => "MIN", "STDEVA" => "STDEV", "STDEVPA" => "STDEVP", "VARA" => "VAR", _ => "VARP" }, move v)?
+        }
+        "COUNT" | "COUNTA" => {
+            let t: u64 = 0
+            for q in a {
+                let direct = !(q is .Zone(_) | .Zones(_) | .Grid(_))
+                for v in c.every(b, [q.clone()])? {
+                    if n == "COUNTA" { if !(v is .Empty) { t += 1 } } else { match v { .Num(_) => { t += 1 }, .Bool(_) | .Skip => { if direct { t += 1 } }, .Text(s) => { if direct && parse_num(s) is .Some(_) { t += 1 } }, _ => {} } }
+                }
+            }
+            return Val.Num(t.to_f64())
+        }
+        "COUNTBLANK" => {
+            let .Zone(z) = a[0] else { fail Fault { code: E_VALUE } }
+            let t = z.h().to_f64() * z.w().to_f64()
+            let q = c.clamp(z)
+            for v in c.every(b, [Val.Zone(q)])? { match v { .Empty => {}, .Text(s) => { if s != "" { t -= 1.0 } }, _ => { t -= 1.0 } } }
+            return Val.Num(t)
+        }
+        "COUNTIF" | "COUNTIFS" => {
+            // Empty cells below what is in use still count when looking for empty ones.
+            let k = c.sift(b, a, 0)?.len().to_f64()
+            if n == "COUNTIF" && a[0] is .Zone(z) && test_of(a[1]).fits(.Empty) {
+                let q = c.clamp(z)
+                k += z.h().to_f64() * z.w().to_f64() - q.h().to_f64() * q.w().to_f64()
+            }
+            return Val.Num(k)
+        }
+        "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => {
+            let one = n == "AVERAGEIF"
+            let kept = if one { c.sift(b, [a[0].clone(), a[1].clone()], 0)? } else { c.sift(b, a, 1)? }
+            let src = if one && a.len() > 2 { c.like_shape(a[2], a[0]) } else { a[0].clone() }
+            c.hold(b, src)
+            if !one { need(c.size(a[0]) == c.size(a[1]), E_VALUE)? }
+            let v: Vec<f64> = []
+            for p in kept { match c.item(b, src, p.0, p.1) { .Num(x) => v.push(x), .Err(k) => fail Fault { code: k }, _ => {} } }
+            return numbers_fx(match n { "MAXIFS" => "MAX", "MINIFS" => "MIN", _ => "AVERAGE" }, move v)?
+        }
+        "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" | "TRIMMEAN" => {
+            let v = c.numbers(b, [a[0].clone()])?
+            sorted(mut v)
+            need(v.len() > 0, E_NUM)?
+            let k = num(a[1])?
+            return match n {
+                "LARGE" | "SMALL" => {
+                    let i = (k - 1e-9).ceil()
+                    need(i >= 1.0 && i <= v.len().to_f64(), E_NUM)?
+                    Val.Num(if n == "SMALL" { v[i.to_u64() - 1] } else { v[v.len() - i.to_u64()] })
+                }
+                "PERCENTILE.EXC" => {
+                    need(k > 0.0 && k < 1.0, E_NUM)?
+                    give(part_way(v, k, true)?)?
+                }
+                "PERCENTILE" | "PERCENTILE.INC" => give(part_way(v, k, false)?)?
+                "TRIMMEAN" => {
+                    need(k >= 0.0 && k < 1.0, E_NUM)?
+                    let off = (v.len().to_f64() * k / 2.0 + 1e-12).floor().to_u64()
+                    give(mean(v.view_of()[off..v.len() - off]))?
+                }
+                _ => {
+                    let q = k.floor()
+                    need(q >= 0.0 && q <= 4.0 && !(n == "QUARTILE.EXC" && (q == 0.0 || q == 4.0)), E_NUM)?
+                    give(part_way(v, q / 4.0, n == "QUARTILE.EXC")?)?
+                }
+            }
+        }
+        "RANK" | "RANK.EQ" | "RANK.AVG" => {
+            let x = num(a[0])?
+            let up = arg_flag(a, 2, false)?
+            let (before, same) = (0u64, 0u64)
+            for v in c.numbers(b, [a[1].clone()])? { if v == x { same += 1 } else if (v < x) == up { before += 1 } }
+            need(same > 0, E_NA)?
+            return Val.Num(before.to_f64() + 1.0 + (if n == "RANK.AVG" { (same - 1).to_f64() / 2.0 } else { 0.0 }))
+        }
+        "PERCENTRANK" | "PERCENTRANK.INC" | "PERCENTRANK.EXC" => {
+            let v = c.numbers(b, [a[0].clone()])?
+            sorted(mut v)
+            let x = num(a[1])?
+            let digits = arg_whole(a, 2, 3)?
+            need(v.len() > 0 && digits >= 1, E_NUM)?
+            need(x >= v[0] && x <= v[v.len() - 1], E_NA)?
+            let i: u64 = 0
+            while v[i] < x { i += 1 }
+            let k = i.to_f64()
+            if v[i] > x { k = (i - 1).to_f64() + (x - v[i - 1]) / (v[i] - v[i - 1]) }
+            let m = v.len().to_f64()
+            let p = if n == "PERCENTRANK.EXC" { (k + 1.0) / (m + 1.0) } else if m == 1.0 { 1.0 } else { k / (m - 1.0) }
+            return Val.Num(cut_at(p, digits, false))
+        }
+        "CORREL" | "PEARSON" | "RSQ" | "SLOPE" | "INTERCEPT" | "STEYX" | "COVAR" | "COVARIANCE.P" | "COVARIANCE.S" | "FORECAST" | "FORECAST.LINEAR" => {
+            let f = n.starts_with("FORECAST")
+            let (y, x) = if f { c.two_lists(b, a[1], a[2])? } else { c.two_lists(b, a[0], a[1])? }
+            let k = x.len().to_f64()
+            need(x.len() > 0, E_DIV)?
+            let (mx, my) = (mean(x), mean(y))
+            let t: f64 = 0.0
+            for i in 0..x.len() { t += (x[i] - mx) * (y[i] - my) }
+            let (sx, sy) = (spread_of(x), spread_of(y))
+            let v = match n {
+                "COVAR" | "COVARIANCE.P" => t / k
+                "COVARIANCE.S" => {
+                    need(k > 1.0, E_DIV)?
+                    t / (k - 1.0)
+                }
+                "CORREL" | "PEARSON" | "RSQ" => {
+                    need(sx > 0.0 && sy > 0.0, E_DIV)?
+                    let r = t / (sx * sy).sqrt()
+                    if n == "RSQ" { r * r } else { r }
+                }
+                _ => {
+                    need(sx > 0.0, E_DIV)?
+                    let m = t / sx
+                    match n {
+                        "SLOPE" => m
+                        "INTERCEPT" => my - m * mx
+                        "STEYX" => {
+                            need(k > 2.0, E_DIV)?
+                            (std.f64.max(sy - t * t / sx, 0.0) / (k - 2.0)).sqrt()
+                        }
+                        _ => my + m * (num(a[0])? - mx)
+                    }
+                }
+            }
+            return give(v)?
+        }
+        "FREQUENCY" => {
+            let v = c.numbers(b, [a[0].clone()])?
+            let bins = c.numbers(b, [a[1].clone()])?
+            let q = bins.clone()
+            sorted(mut q)
+            let count: Vec<f64> = Vec.filled(q.len() + 1, 0.0)
+            for x in v {
+                let i: u64 = 0
+                while i < q.len() && x > q[i] { i += 1 }
+                count[i] = count[i] + 1.0
+            }
+            // Each count goes beside its own bin, a repeated bin gets 0.
+            let out: Vec<Val> = []
+            for x in bins {
+                let t: f64 = 0.0
+                for i in 0..q.len() { if q[i] == x {
+                    t = count[i]
+                    count[i] = 0.0
+                    break
+                } }
+                out.push(Val.Num(t))
+            }
+            out.push(Val.Num(count[q.len()]))
+            let k = out.len().to_u32()
+            return grid(1, k, move out)
+        }
+        "LINEST" | "LOGEST" => {
+            let logs = n == "LOGEST"
+            let (y, x, k, _) = c.known(b, a, logs)?
+            let flat = arg_flag(a, 2, true)?
+            let q = fit(x, k, y, flat)?
+            let more = arg_flag(a, 3, false)?
+            let out: Vec<Val> = []
+            for i in 0..k { out.push(Val.Num(if logs { q.m[k - 1 - i].exp() } else { q.m[k - 1 - i] })) }
+            out.push(Val.Num(if logs { q.m[k].exp() } else { q.m[k] }))
+            if more {
+                for i in 0..k { out.push(Val.Num(q.se[k - 1 - i])) }
+                out.push(if flat { Val.Num(q.se[k]) } else { Val.Err(E_NA) })
+                let live = y.len().to_f64() - q.df - (if flat { 1.0 } else { 0.0 })
+                let all = q.ss_reg + q.ss_res
+                let rows = [
+                    (if all > 0.0 { q.ss_reg / all } else { 1.0 }, if q.df > 0.0 { (q.ss_res / q.df).sqrt() } else { 0.0 }),
+                    (if q.ss_res > 0.0 && q.df > 0.0 { q.ss_reg / live / (q.ss_res / q.df) } else { 0.0 }, q.df),
+                    (q.ss_reg, q.ss_res),
+                ]
+                for r in rows {
+                    out.push(Val.Num(r.0))
+                    out.push(Val.Num(r.1))
+                    for _ in 2..k + 1 { out.push(Val.Err(E_NA)) }
+                }
+            }
+            return grid((k + 1).to_u32(), if more { 5 } else { 1 }, move out)
+        }
+        "TREND" | "GROWTH" => {
+            let logs = n == "GROWTH"
+            let (y, x, k, down) = c.known(b, a, logs)?
+            let q = fit(x, k, y, arg_flag(a, 3, true)?)?
+            let (nx, hh, ww) = if a.len() > 2 && !(a[2] is .Skip) { c.matrix(b, a[2])? } else if a.len() > 1 && !(a[1] is .Skip) { c.matrix(b, a[1])? } else { (x.clone(), if down { y.len() } else { 1 }, if down { 1 } else { y.len() }) }
+            let out: Vec<Val> = []
+            let across = k == 1 || down
+            let count = if k == 1 { nx.len() } else if down { hh } else { ww }
+            need(k == 1 || (if down { ww } else { hh }) == k, E_REF)?
+            for i in 0..count {
+                let v = q.m[k]
+                for p in 0..k { v += q.m[p] * (if k == 1 { nx[i] } else if down { nx[i * k + p] } else { nx[p * ww + i] }) }
+                out.push(Val.Num(if logs { v.exp() } else { v }))
+            }
+            let _ = across
+            return if k == 1 { grid(ww.to_u32(), hh.to_u32(), move out) } else if down { grid(1, count.to_u32(), move out) } else { grid(count.to_u32(), 1, move out) }
+        }
+        "PROB" => {
+            let (x, p) = c.two_lists(b, a[0], a[1])?
+            need((total(p) - 1.0).abs() < 1e-7, E_NUM)?
+            let lo = num(a[2])?
+            let hi = arg(a, 3, lo)?
+            let t: f64 = 0.0
+            for i in 0..x.len() {
+                need(p[i] >= 0.0 && p[i] <= 1.0, E_NUM)?
+                if x[i] >= lo && x[i] <= hi { t += p[i] }
+            }
+            return Val.Num(t)
+        }
+        "CHISQ.TEST" | "CHITEST" => {
+            let (x, r, w) = c.matrix(b, a[0])?
+            let (e, r1, w1) = c.matrix(b, a[1])?
+            need(r == r1 && w == w1 && x.len() > 1, E_NA)?
+            let t: f64 = 0.0
+            for i in 0..x.len() {
+                need(e[i] != 0.0, E_DIV)?
+                t += (x[i] - e[i]) * (x[i] - e[i]) / e[i]
+            }
+            let df = if r == 1 { w - 1 } else if w == 1 { r - 1 } else { (r - 1) * (w - 1) }
+            return give(gamma_above(df.to_f64() / 2.0, t / 2.0))?
+        }
+        "F.TEST" | "FTEST" => {
+            let x = c.numbers(b, [a[0].clone()])?
+            let y = c.numbers(b, [a[1].clone()])?
+            need(x.len() > 1 && y.len() > 1, E_DIV)?
+            let (p, q) = ((x.len() - 1).to_f64(), (y.len() - 1).to_f64())
+            let (u, v) = (spread_of(x) / p, spread_of(y) / q)
+            need(u > 0.0 && v > 0.0, E_DIV)?
+            let t = f_above(u / v, p, q)
+            return Val.Num(2.0 * std.f64.min(t, 1.0 - t))
+        }
+        "T.TEST" | "TTEST" => {
+            let (tails, kind) = (cut(a[2])?, cut(a[3])?)
+            need((tails == 1 || tails == 2) && kind >= 1 && kind <= 3, E_NUM)?
+            let (t, df): (f64, f64) = (0.0, 0.0)
+            if kind == 1 {
+                let (x, y) = c.two_lists(b, a[0], a[1])?
+                need(x.len() > 1, E_DIV)?
+                let d = [x[i] - y[i] for i in 0..x.len()]
+                df = (x.len() - 1).to_f64()
+                t = mean(d) / (spread_of(d) / df / x.len().to_f64()).sqrt()
+            } else {
+                let x = c.numbers(b, [a[0].clone()])?
+                let y = c.numbers(b, [a[1].clone()])?
+                need(x.len() > 1 && y.len() > 1, E_DIV)?
+                let (p, q) = (x.len().to_f64(), y.len().to_f64())
+                let (u, v) = (spread_of(x) / (p - 1.0), spread_of(y) / (q - 1.0))
+                if kind == 2 {
+                    df = p + q - 2.0
+                    t = (mean(x) - mean(y)) / ((((p - 1.0) * u + (q - 1.0) * v) / df) * (1.0 / p + 1.0 / q)).sqrt()
+                } else {
+                    let s = u / p + v / q
+                    t = (mean(x) - mean(y)) / s.sqrt()
+                    df = s * s / (u * u / p / p / (p - 1.0) + v * v / q / q / (q - 1.0))
+                }
+            }
+            need(t.is_finite(), E_DIV)?
+            return Val.Num(t_above(t.abs(), df) * tails.to_f64())
+        }
+        "Z.TEST" | "ZTEST" => {
+            let v = c.numbers(b, [a[0].clone()])?
+            let k = v.len().to_f64()
+            need(v.len() > 0, E_NA)?
+            let s = if a.len() > 2 { num(a[2])? } else {
+                need(k > 1.0, E_DIV)?
+                (spread_of(v) / (k - 1.0)).sqrt()
+            }
+            need(s > 0.0, E_DIV)?
+            return Val.Num(1.0 - normal_below((mean(v) - num(a[1])?) / (s / k.sqrt())))
+        }
+        _ => {}
+    }
+    let _ = h
+    let x = num(a[0])?
+    let y = arg(a, 1, 0.0)?
+    let z = arg(a, 2, 0.0)?
+    let v = match n {
+        "NORM.S.DIST" | "NORMSDIST" => if n == "NORMSDIST" || arg_flag(a, 1, true)? { normal_below(x) } else { normal_at(x) }
+        "NORM.S.INV" | "NORMSINV" => {
+            need(x > 0.0 && x < 1.0, E_NUM)?
+            normal_find(x)
+        }
+        "NORM.DIST" | "NORMDIST" => {
+            need(z > 0.0, E_NUM)?
+            if truth(a[3])? { normal_below((x - y) / z) } else { normal_at((x - y) / z) / z }
+        }
+        "NORM.INV" | "NORMINV" => {
+            need(x > 0.0 && x < 1.0 && z > 0.0, E_NUM)?
+            y + z * normal_find(x)
+        }
+        "PHI" => normal_at(x)
+        "GAUSS" => normal_below(x) - 0.5
+        "LOGNORM.DIST" | "LOGNORMDIST" => {
+            need(x > 0.0 && z > 0.0, E_NUM)?
+            if n == "LOGNORMDIST" || truth(a[3])? { normal_below((x.ln() - y) / z) } else { normal_at((x.ln() - y) / z) / (x * z) }
+        }
+        "LOGNORM.INV" | "LOGINV" => {
+            need(x > 0.0 && x < 1.0 && z > 0.0, E_NUM)?
+            (y + z * normal_find(x)).exp()
+        }
+        "STANDARDIZE" => {
+            need(z > 0.0, E_NUM)?
+            (x - y) / z
+        }
+        "FISHER" => {
+            need(x.abs() < 1.0, E_NUM)?
+            0.5 * ((1.0 + x) / (1.0 - x)).ln()
+        }
+        "FISHERINV" => x.tanh()
+        "GAMMA" => {
+            need(!(x <= 0.0 && x == x.floor()), E_NUM)?
+            gamma(x)
+        }
+        "GAMMALN" | "GAMMALN.PRECISE" => {
+            need(x > 0.0, E_NUM)?
+            if x == 1.0 || x == 2.0 { 0.0 } else { ln_gamma(x) }
+        }
+        "GAMMA.DIST" | "GAMMADIST" => {
+            need(x >= 0.0 && y > 0.0 && z > 0.0, E_NUM)?
+            if truth(a[3])? { gamma_below(y, x / z) } else if x == 0.0 { if y == 1.0 { 1.0 / z } else { 0.0 } } else { ((y - 1.0) * x.ln() - x / z - y * z.ln() - ln_gamma(y)).exp() }
+        }
+        "GAMMA.INV" | "GAMMAINV" => {
+            need(x >= 0.0 && x < 1.0 && y > 0.0 && z > 0.0, E_NUM)?
+            if x == 0.0 { 0.0 } else { Curve.Gamma { a: y }.find(x, 0.0, y + 10.0) * z }
+        }
+        "CHISQ.DIST" => {
+            need(x >= 0.0 && y >= 1.0, E_NUM)?
+            let k = y.floor()
+            if truth(a[2])? { gamma_below(k / 2.0, x / 2.0) } else if x == 0.0 { if k == 2.0 { 0.5 } else { 0.0 } } else { ((k / 2.0 - 1.0) * x.ln() - x / 2.0 - k / 2.0 * 2.0f64.ln() - ln_gamma(k / 2.0)).exp() }
+        }
+        "CHISQ.DIST.RT" | "CHIDIST" => {
+            need(x >= 0.0 && y >= 1.0, E_NUM)?
+            gamma_above(y.floor() / 2.0, x / 2.0)
+        }
+        "CHISQ.INV" | "CHISQ.INV.RT" | "CHIINV" => {
+            need(x >= 0.0 && x <= 1.0 && y >= 1.0, E_NUM)?
+            let p = if n == "CHISQ.INV" { x } else { 1.0 - x }
+            need(p < 1.0, E_NUM)?
+            if p == 0.0 { 0.0 } else { Curve.Gamma { a: y.floor() / 2.0 }.find(p, 0.0, y + 10.0) * 2.0 }
+        }
+        "EXPON.DIST" | "EXPONDIST" => {
+            need(x >= 0.0 && y > 0.0, E_NUM)?
+            if truth(a[2])? { 0.0 - (0.0 - y * x).expm1() } else { y * (0.0 - y * x).exp() }
+        }
+        "WEIBULL" | "WEIBULL.DIST" => {
+            need(x >= 0.0 && y > 0.0 && z > 0.0, E_NUM)?
+            let e = (0.0 - (x / z).pow(y)).exp()
+            if truth(a[3])? { 1.0 - e } else { y / z.pow(y) * x.pow(y - 1.0) * e }
+        }
+        "POISSON" | "POISSON.DIST" => {
+            let k = x.floor()
+            need(k >= 0.0 && y >= 0.0, E_NUM)?
+            if y == 0.0 { if k == 0.0 || truth(a[2])? { 1.0 } else { 0.0 } } else if truth(a[2])? { gamma_above(k + 1.0, y) } else if k < 150.0 && y < 700.0 { (0.0 - y).exp() * y.pow(k) / factorial(k) } else { (k * y.ln() - y - ln_gamma(k + 1.0)).exp() }
+        }
+        "BINOM.DIST" | "BINOMDIST" => {
+            let (k, m) = (x.floor(), y.floor())
+            need(k >= 0.0 && k <= m && z >= 0.0 && z <= 1.0, E_NUM)?
+            if truth(a[3])? { binomial_below(k, m, z) } else { binomial(k, m, z) }
+        }
+        "BINOM.DIST.RANGE" => {
+            let (m, lo) = (x.floor(), z.floor())
+            let hi = arg(a, 3, lo)?.floor()
+            need(y >= 0.0 && y <= 1.0 && lo >= 0.0 && lo <= m && hi >= lo && hi <= m, E_NUM)?
+            let (t, k) = (0.0f64, lo)
+            while k <= hi {
+                t += binomial(k, m, y)
+                k += 1.0
+            }
+            t
+        }
+        "BINOM.INV" | "CRITBINOM" => {
+            need(x >= 0.0 && y > 0.0 && y < 1.0 && z > 0.0 && z < 1.0, E_NUM)?
+            let (lo, hi) = (0i64, x.floor().to_i64())
+            while lo < hi {
+                let m = (lo + hi) / 2
+                if binomial_below(m.to_f64(), x.floor(), y) >= z - 1e-15 { hi = m } else { lo = m + 1 }
+            }
+            lo.to_f64()
+        }
+        "NEGBINOM.DIST" | "NEGBINOMDIST" => {
+            let (f, s) = (x.floor(), y.floor())
+            need(f >= 0.0 && s >= 1.0 && z >= 0.0 && z <= 1.0, E_NUM)?
+            if n == "NEGBINOM.DIST" && truth(a[3])? { beta_below(s, f + 1.0, z) } else { choose(f + s - 1.0, s - 1.0) * z.pow(s) * (1.0 - z).pow(f) }
+        }
+        "HYPGEOM.DIST" | "HYPGEOMDIST" => {
+            let (k, m, s, q) = (x.floor(), y.floor(), z.floor(), num(a[3])?.floor())
+            need(k >= 0.0 && k <= std.f64.min(m, s) && k >= std.f64.max(0.0, m - q + s) && m <= q && s <= q && m >= 0.0 && s >= 0.0, E_NUM)?
+            let (t, i) = (0.0f64, k)
+            if n == "HYPGEOM.DIST" && truth(a[4])? { i = std.f64.max(0.0, m - q + s) }
+            while i <= k {
+                t += (ln_choose(s, i) + ln_choose(q - s, m - i) - ln_choose(q, m)).exp()
+                i += 1.0
+            }
+            t
+        }
+        "T.DIST" => {
+            need(y >= 1.0, E_NUM)?
+            let k = y.floor()
+            if truth(a[2])? { t_below(x, k) } else { (ln_gamma((k + 1.0) / 2.0) - ln_gamma(k / 2.0)).exp() / (k * PI).sqrt() * (1.0 + x * x / k).pow(0.0 - (k + 1.0) / 2.0) }
+        }
+        "T.DIST.RT" => {
+            need(y >= 1.0, E_NUM)?
+            t_above(x, y.floor())
+        }
+        "T.DIST.2T" | "TDIST" => {
+            let tails = if n == "TDIST" { z.floor() } else { 2.0 }
+            need(x >= 0.0 && y >= 1.0 && (tails == 1.0 || tails == 2.0), E_NUM)?
+            t_above(x, y.floor()) * tails
+        }
+        "T.INV" => {
+            need(x > 0.0 && x < 1.0 && y >= 1.0, E_NUM)?
+            t_find(x, y.floor())
+        }
+        "T.INV.2T" | "TINV" => {
+            need(x > 0.0 && x <= 1.0 && y >= 1.0, E_NUM)?
+            0.0 - t_find(x / 2.0, y.floor())
+        }
+        "F.DIST" => {
+            let (p, q) = (y.floor(), z.floor())
+            need(x >= 0.0 && p >= 1.0 && q >= 1.0, E_NUM)?
+            if truth(a[3])? { f_below(x, p, q) } else if x == 0.0 { if p == 2.0 { 1.0 } else { 0.0 } } else {
+                ((p / 2.0) * (p / q).ln() + (p / 2.0 - 1.0) * x.ln() - (p + q) / 2.0 * (1.0 + p * x / q).ln() + ln_gamma((p + q) / 2.0) - ln_gamma(p / 2.0) - ln_gamma(q / 2.0)).exp()
+            }
+        }
+        "F.DIST.RT" | "FDIST" => {
+            need(x >= 0.0 && y >= 1.0 && z >= 1.0, E_NUM)?
+            f_above(x, y.floor(), z.floor())
+        }
+        "F.INV" | "F.INV.RT" | "FINV" => {
+            need(x >= 0.0 && x <= 1.0 && y >= 1.0 && z >= 1.0, E_NUM)?
+            if n == "F.INV" { f_find(x, y.floor(), z.floor()) } else if x == 0.0 { fail Fault { code: E_NUM } } else { 1.0 / f_find(x, z.floor(), y.floor()) }
+        }
+        "BETA.DIST" | "BETADIST" => {
+            let old = n == "BETADIST"
+            let lo = arg(a, if old { 3 } else { 4 }, 0.0)?
+            let hi = arg(a, if old { 4 } else { 5 }, 1.0)?
+            need(y > 0.0 && z > 0.0 && x >= lo && x <= hi && lo < hi, E_NUM)?
+            let t = (x - lo) / (hi - lo)
+            if old || truth(a[3])? { beta_below(y, z, t) } else { (ln_gamma(y + z) - ln_gamma(y) - ln_gamma(z) + (y - 1.0) * t.ln() + (z - 1.0) * (1.0 - t).ln()).exp() / (hi - lo) }
+        }
+        "BETA.INV" | "BETAINV" => {
+            let (lo, hi) = (arg(a, 3, 0.0)?, arg(a, 4, 1.0)?)
+            need(x > 0.0 && x <= 1.0 && y > 0.0 && z > 0.0 && lo < hi, E_NUM)?
+            lo + (hi - lo) * Curve.Beta { a: y, b: z }.find(x, 0.0, 1.0)
+        }
+        "CONFIDENCE" | "CONFIDENCE.NORM" | "CONFIDENCE.T" => {
+            let k = z.floor()
+            need(x > 0.0 && x < 1.0 && y > 0.0 && k >= 1.0, E_NUM)?
+            if n == "CONFIDENCE.T" {
+                need(k > 1.0, E_DIV)?
+                0.0 - t_find(x / 2.0, k - 1.0) * y / k.sqrt()
+            } else { 0.0 - normal_find(x / 2.0) * y / k.sqrt() }
+        }
+        "PERMUT" => {
+            let (m, k) = (x.floor(), y.floor())
+            need(m >= k && k >= 0.0 && m > 0.0, E_NUM)?
+            let (t, i) = (1.0f64, 0.0f64)
+            while i < k {
+                t *= m - i
+                i += 1.0
+            }
+            t
+        }
+        "PERMUTATIONA" => {
+            need(x >= 0.0 && y >= 0.0, E_NUM)?
+            if y.floor() == 0.0 { 1.0 } else { x.floor().pow(y.floor()) }
+        }
+        _ => fail Fault { code: E_NAME }
+    }
+    give(v)?
+}
+
+priv fn ln_choose(n: f64, k: f64) -> f64 { if k < 0.0 || k > n { -1e9 } else { ln_gamma(n + 1.0) - ln_gamma(k + 1.0) - ln_gamma(n - k + 1.0) } }
+
+/// Functions of one list of numbers.
+pub fn numbers_fx(n: str, move v: Vec<f64>) -> Val fails { Fault } {
+    let k = v.len().to_f64()
+    let r = match n {
+        "AVERAGE" => {
+            need(v.len() > 0, E_DIV)?
+            total(v) / k
+        }
+        "MAX" | "MIN" => {
+            if v.len() == 0 { return Val.Num(0.0) }
+            let t = v[0]
+            for x in v { if (x > t) == (n == "MAX") { t = x } }
+            t
+        }
+        "MEDIAN" => {
+            need(v.len() > 0, E_NUM)?
+            sorted(mut v)
+            let m = v.len() / 2
+            if v.len() % 2 == 1 { v[m] } else { (v[m - 1] + v[m]) / 2.0 }
+        }
+        "STDEV" | "STDEV.S" | "VAR" | "VAR.S" => {
+            need(v.len() > 1, E_DIV)?
+            let t = spread_of(v) / (k - 1.0)
+            if n.starts_with("STDEV") { t.sqrt() } else { t }
+        }
+        "STDEVP" | "STDEV.P" | "VARP" | "VAR.P" => {
+            need(v.len() > 0, E_DIV)?
+            let t = spread_of(v) / k
+            if n.starts_with("STDEV") { t.sqrt() } else { t }
+        }
+        "DEVSQ" => {
+            need(v.len() > 0, E_NUM)?
+            spread_of(v)
+        }
+        "AVEDEV" => {
+            need(v.len() > 0, E_NUM)?
+            let (m, t) = (mean(v), 0.0f64)
+            for x in v { t += (x - m).abs() }
+            t / k
+        }
+        "GEOMEAN" => {
+            need(v.len() > 0, E_NUM)?
+            let t: f64 = 0.0
+            for x in v {
+                need(x > 0.0, E_NUM)?
+                t += x.ln()
+            }
+            (t / k).exp()
+        }
+        "HARMEAN" => {
+            need(v.len() > 0, E_NUM)?
+            let t: f64 = 0.0
+            for x in v {
+                need(x > 0.0, E_NUM)?
+                t += 1.0 / x
+            }
+            k / t
+        }
+        "SKEW" | "SKEW.P" | "KURT" => {
+            let whole = n == "SKEW.P"
+            need(k > (if n == "KURT" { 3.0 } else { 2.0 }), E_DIV)?
+            let m = mean(v)
+            let s = (spread_of(v) / (if whole { k } else { k - 1.0 })).sqrt()
+            need(s > 0.0, E_DIV)?
+            let t: f64 = 0.0
+            for x in v {
+                let q = (x - m) / s
+                t += if n == "KURT" { q * q * q * q } else { q * q * q }
+            }
+            if whole { t / k } else if n == "SKEW" { k / ((k - 1.0) * (k - 2.0)) * t } else { k * (k + 1.0) / ((k - 1.0) * (k - 2.0) * (k - 3.0)) * t - 3.0 * (k - 1.0) * (k - 1.0) / ((k - 2.0) * (k - 3.0)) }
+        }
+        _ => {
+            // The value there is most of; the one that comes first when several tie.
+            let s = v.clone()
+            sorted(mut s)
+            let (most, run) = (1u64, 0u64)
+            let found: Vec<f64> = []
+            for i in 0..s.len() {
+                run = if i > 0 && s[i] == s[i - 1] { run + 1 } else { 1 }
+                if run > most {
+                    most = run
+                    found.clear()
+                }
+                if run == most && run > 1 { found.push(s[i]) }
+            }
+            need(found.len() > 0, E_NA)?
+            let out: Vec<f64> = []
+            for x in v { if found.contains_f(x) && !out.contains_f(x) { out.push(x) } }
+            if n == "MODE.MULT" { return table_of(out, 1) }
+            out[0]
+        }
+    }
+    give(r)?
+}
+
+priv fn std.Vec.contains_f(v: Vec<f64>, x: f64) -> bool {
+    for y in v { if x == y { return true } }
+    false
+}

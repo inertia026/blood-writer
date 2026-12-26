@@ -1,0 +1,531 @@
+/// Drawing a sheet: where rows and columns are, and the cells with their colours, lines and text.
+/// One routine serves the screen, the printer and PDF files.
+namespace writer
+
+/// Where a sheet's columns and rows start, in pixels (or points), and how large everything is.
+pub struct Lay {
+    xs: Vec<f64> = [0.0]
+    ys: Vec<f64> = [0.0]
+    /// Width and height past the ends of the lists.
+    dw: f64 = 64.0
+    dh: f64 = 20.0
+    /// Pixels to one at 96 dots an inch.
+    sc: f64 = 1.0
+}
+
+pub fn lay_of(s: calc.Sheet, sc: f64, whole_px: bool) -> Lay {
+    let l = Lay { sc }
+    l.dw = snapped(s.def_w.to_f64() * sc, whole_px)
+    l.dh = snapped(((s.def_h + 7) / 15).to_f64() * sc, whole_px)
+    l.xs = Vec.with_capacity(s.cols.len() + 1)
+    l.ys = Vec.with_capacity(s.rows.len() + 1)
+    let at: f64 = 0.0
+    l.xs.push(at)
+    for c in 0..s.cols.len().to_u32() {
+        at += snapped(s.col_w(c).to_f64() * sc, whole_px)
+        l.xs.push(at)
+    }
+    at = 0.0
+    l.ys.push(at)
+    for r in 0..s.rows.len().to_u32() {
+        at += snapped(s.row_px(r).to_f64() * sc, whole_px)
+        l.ys.push(at)
+    }
+    l
+}
+
+priv fn snapped(v: f64, whole_px: bool) -> f64 { if whole_px && v > 0.0 { std.f64.max(v.round(), 1.0) } else { v } }
+
+@inline
+priv fn edge_at(l: Vec<f64>, d: f64, i: u32) -> f64 {
+    let n = l.len() - 1
+    if i.to_u64() <= n { l[i.to_u64()] } else { l[n] + (i.to_u64() - n).to_f64() * d }
+}
+
+/// The row or column whose stretch holds `v`.
+priv fn spot_at(l: Vec<f64>, d: f64, v: f64, most: u32) -> u32 {
+    let n = l.len() - 1
+    if v < 0.0 { return 0 }
+    if v >= l[n] { return std.num.min(n.to_u32() + ((v - l[n]) / d).to_u32(), most - 1) }
+    let (lo, hi) = (0u64, n)
+    while lo + 1 < hi {
+        let m = (lo + hi) / 2
+        if l[m] <= v { lo = m } else { hi = m }
+    }
+    lo.to_u32()
+}
+
+pub fn Lay.x(l: Lay, c: u32) -> f64 { edge_at(l.xs, l.dw, c) }
+pub fn Lay.y(l: Lay, r: u32) -> f64 { edge_at(l.ys, l.dh, r) }
+pub fn Lay.col(l: Lay, v: f64) -> u32 { spot_at(l.xs, l.dw, v, calc.COLS) }
+pub fn Lay.row(l: Lay, v: f64) -> u32 { spot_at(l.ys, l.dh, v, calc.ROWS) }
+
+/// Where cells are drawn: the sheet's corner at `ox`, `oy` and only what falls inside `clip`.
+@derive(Copy)
+pub struct Pane { ox: f64, oy: f64, clip: Rect, pdf: bool = false, print: bool = false, grid: bool = true }
+
+/// A rectangle on the canvas or in the PDF.
+priv fn App.slab(mut a: App, p: Pane, l: f64, t: f64, r: f64, b: f64, colour: u32) { if p.pdf { a.pdf.fill(l, t, r - l, b - t, colour) } else { a.cv.fill(Rect { l: near(l), t: near(t), r: near(r), b: near(b) }, colour) } }
+
+/// A cell's edge: `line` holds the style in its top byte and the colour below.
+priv fn App.cell_edge(mut a: App, p: Pane, sc: f64, x: f64, y: f64, len: f64, down: bool, line: u32) {
+    let kind = line >> 24
+    if kind == 0 || len <= 0.0 { return }
+    let ink = line & 0xFFFFFF
+    // 1 thin, 2 medium, 3 dashed, 4 dotted, 5 thick, 6 double, 7 hair, 8 to 13 dashes of all sorts.
+    let one = if p.pdf { 0.75 * sc } else { std.f64.max((sc * 0.9).floor(), 1.0) }
+    let w = match kind { 2 | 8 | 10 | 12 | 13 => one * 2.0, 5 => one * 3.0, 6 => one, 7 => if p.pdf { one * 0.4 } else { one }, _ => one }
+    let off = match kind { 5 => one + (if p.pdf { one * 0.5 } else { 0.0 }), 6 => one, _ => if p.pdf { w / 2.0 } else { 1.0 } }
+    let dash: f64 = match kind { 3 | 8 => 4.0, 4 => 2.0, 7 => 1.0, 9 | 10 | 11 | 12 | 13 => 6.0, _ => 0.0 }
+    let from = x
+    let up = y
+    if dash == 0.0 {
+        if down { a.slab(p, x - off, y, x - off + w, y + len, ink) } else { a.slab(p, x, y - off, x + len, y - off + w, ink) }
+        if kind == 6 { if down { a.slab(p, x + one, y, x + one * 2.0, y + len, ink) } else { a.slab(p, x, y + one, x + len, y + one * 2.0, ink) } }
+        return
+    }
+    let step = dash * one
+    let at: f64 = 0.0
+    // Dashes start from the same places everywhere so that neighbours line up.
+    let gap = if kind == 7 || kind == 4 { step } else { one * 2.0 }
+    while at < len {
+        let n = std.f64.min(step, len - at)
+        if down { a.slab(p, from - off, up + at, from - off + w, up + at + n, ink) } else { a.slab(p, from + at, up - off, from + at + n, up - off + w, ink) }
+        at += step + gap
+    }
+}
+
+/// What is needed to draw one cell's text.
+priv struct CellText {
+    r: u32
+    c: u32
+    q: (f64, f64, f64, f64)
+    s: str
+    gap: Option<(u64, u32)>
+    look: calc.Look
+    ink: u32
+    /// Whether the value is a number, which never runs into the next cell.
+    num: bool
+    /// 1 left, 2 middle, 3 right, 4 repeated.
+    side: u8
+}
+
+/// Draws the cells of `z`. The rules' facts must be ready.
+pub fn App.draw_cells(mut a: App, l: Lay, p: Pane, z: calc.Zone) needs { Measure } {
+    let old = a.cv.limit(p.clip)
+    let sc = l.sc
+    let id = a.k.w.id()
+    let line: u32 = 0xD6D9E0
+    let back: u32 = 0xFFFFFF
+    if !p.pdf { a.cv.fill(Rect { l: near(p.ox + l.x(z.c0)), t: near(p.oy + l.y(z.r0)), r: near(p.ox + l.x(z.c1 + 1)), b: near(p.oy + l.y(z.r1 + 1)) }, back) }
+    if p.grid {
+        let one = if p.pdf { 0.4 } else { 1.0 }
+        for c in z.c0..z.c1 + 1 { if l.x(c + 1) > l.x(c) { a.slab(p, p.ox + l.x(c + 1) - one, p.oy + l.y(z.r0), p.ox + l.x(c + 1), p.oy + l.y(z.r1 + 1), line) } }
+        for r in z.r0..z.r1 + 1 { if l.y(r + 1) > l.y(r) { a.slab(p, p.ox + l.x(z.c0), p.oy + l.y(r + 1) - one, p.ox + l.x(z.c1 + 1), p.oy + l.y(r + 1), line) } }
+    }
+    let list: Vec<CellText> = []
+    let edges: Vec<(calc.Look, f64, f64, f64, f64)> = []
+    let bands: Vec<calc.Table> = []
+    for t in a.k.w.b.tables { if t.zone.meets(calc.Zone { s: id, ..z }) { bands.push(t.clone()) } }
+    let merges: Vec<calc.Zone> = []
+    for m in a.k.w.sheet().merges { if m.meets(calc.Zone { s: id, ..z }) { merges.push(m) } }
+    let ruled = a.k.w.sheet().conds.len() > 0
+    let zeros = a.k.w.sheet().zeros
+    for r in z.r0..z.r1 + 1 {
+        let (t, b) = (p.oy + l.y(r), p.oy + l.y(r + 1))
+        if b <= t { continue }
+        // Long text may come in from the left of what is on show.
+        let c = z.c0
+        if z.c0 > 0 && r.to_u64() < a.k.w.sheet().rows.len() {
+            let (i, _) = a.k.w.sheet().rows[r.to_u64()].seek(z.c0)
+            if i > 0 {
+                let k = a.k.w.sheet().rows[r.to_u64()].cells[i - 1].col
+                if z.c0 - k < 40 { c = k }
+            }
+        }
+        while c <= z.c1 {
+            let col = c
+            c += 1
+            if col < z.c0 && c < z.c0 { c = z.c0 }
+            let at = calc.zone_of(id, r, col)
+            for m in merges { if m.has(r, col) { at = m } }
+            if at.r0 != r || at.c0 != col {
+                // Inside a merged block: drawn once, from the first of its cells on show.
+                if !((r == at.r0 || r == z.r0) && (col == at.c0 || col == z.c0)) { continue }
+            }
+            let q = (p.ox + l.x(at.c0), p.oy + l.y(at.r0), p.ox + l.x(at.c1 + 1), p.oy + l.y(at.r1 + 1))
+            if q.2 <= q.0 { continue }
+            let look = a.k.w.b.look(a.k.w.sheet().look_at(at.r0, at.c0))
+            let v = a.k.w.c.fetch(a.k.w.b, id, at.r0, at.c0)
+            let (fill, ink, flags) = (look.fill, look.color, look.flags)
+            for t1 in bands {
+                if !t1.zone.has(at.r0, at.c0) { continue }
+                let head = t1.heads && at.r0 == t1.zone.r0
+                let total = t1.totals && at.r0 == t1.zone.r1
+                if t1.color == calc.NONE { continue }
+                if head {
+                    if fill == calc.NONE {
+                        fill = t1.color
+                        if ink == 0 { ink = if is_dark(t1.color) { 0xFFFFFF } else { 0 } }
+                    }
+                    flags = flags | calc.BOLD
+                } else if total { flags = flags | calc.BOLD } else if fill == calc.NONE && t1.band && (at.r0 - t1.zone.r0) % 2 == 1 { fill = mix(0xFFFFFF, t1.color, 50) }
+                if look.b == 0 && !head { look.b = 0x1000000 | mix(0xFFFFFF, t1.color, 150) }
+                if total && look.t == 0 { look.t = 0x6000000 | t1.color }
+            }
+            let bar: f64 = -1.0
+            let (bar_ink, mark) = (0u32, 0u32)
+            if ruled {
+                let d = a.k.w.painted(a.k.rules, at.r0, at.c0, v)
+                if d.tint.fill != calc.NONE { fill = d.tint.fill }
+                if d.tint.color != calc.NONE { ink = d.tint.color }
+                flags = flags | d.tint.flags
+                if d.tint.edge != 0 {
+                    look.l = d.tint.edge
+                    look.r = d.tint.edge
+                    look.t = d.tint.edge
+                    look.b = d.tint.edge
+                }
+                bar = d.bar
+                bar_ink = d.bar_color
+                mark = d.icon
+            }
+            if col < z.c0 && at.c1 < z.c0 { fill = calc.NONE }
+            let shut = if p.pdf || !p.grid { 0.0 } else { 1.0 }
+            if fill != calc.NONE && !(col < z.c0) { a.slab(p, q.0 - shut, q.1 - shut, q.2, q.3, fill) } else if !at.one() && p.grid { a.slab(p, q.0, q.1, q.2 - 1.0, q.3 - 1.0, back) }
+            if bar > 0.0 && col >= z.c0 { a.slab(p, q.0 + 2.0 * sc, q.1 + 2.0 * sc, q.0 + 2.0 * sc + (q.2 - q.0 - 5.0 * sc) * bar, q.3 - 3.0 * sc, mix(0xFFFFFF, bar_ink, 170)) }
+            if mark > 0 && col >= z.c0 {
+                a.rule_icon(p, mark - 1, q.0 + 3.0 * sc, q.3 - 17.0 * sc, 13.0 * sc)
+                if look.across == 1 || (look.across == 0 && v is .Text(_)) { q.0 += 17.0 * sc }
+            }
+            look.flags = flags
+            if look.l != 0 || look.r != 0 || look.t != 0 || look.b != 0 { if col >= z.c0 { edges.push((look, q.0, q.1, q.2, q.3)) } }
+            let form = a.k.formulas && !p.print
+            if v is .Empty && !form { continue }
+            if !zeros && (v is .Num(n) && n == 0.0) { continue }
+            let num = v is .Num(_)
+            let code = a.k.w.b.fmt_of(look.fmt).to_owned()
+            let face = a.sheet_face(look)
+            let px = look.size.to_f64() / 75.0 * sc * (if flags & (calc.RAISED | calc.LOWERED) != 0 { 0.66 } else { 1.0 })
+            let s = ""
+            let gap: Option<(u64, u32)> = .None
+            if form && a.k.w.sheet().slot(at.r0, at.c0) is .Some(k1) && k1.f != 0 {
+                s = a.k.w.typed(at.r0, at.c0)
+                num = false
+            } else {
+                let digit = std.f64.max(a.l.fonts.advance(face, '0') * px, 0.5)
+                let room = std.f64.max((q.2 - q.0 - 3.0 * sc) / digit + 0.15, 0.0)
+                let got = calc.format(code, v, a.k.w.b.mac, if look.turn != 0 { 11 } else { std.num.min(room.to_u64(), 11) })
+                s = got.s.clone()
+                gap = got.gap
+                if got.color is .Some(c1) { ink = c1 }
+                if num && look.turn == 0 && look.flags & calc.SHRINK == 0 && s != "" && a.l.fonts.wide(face, px, s) * 0.945 > q.2 - q.0 - 1.0 {
+                    // Too narrow for the number.
+                    s = ""
+                    for _ in 0..std.num.clamp(((q.2 - q.0 - 2.0 * sc) / std.f64.max(a.l.fonts.advance(face, '#') * px, 1.0)).to_u32(), 0, 250) { s.push("#") }
+                    gap = .None
+                }
+            }
+            if s == "" { continue }
+            let side: u8 = match look.across { 1 | 5 => 1, 2 | 6 => 2, 3 => 3, 4 => 4, _ => match v { .Num(_) => if form && !num { 1 } else { 3 }, .Bool(_) | .Err(_) => 2, _ => 1 } }
+            list.push(CellText { r: at.r0, c: at.c0, q, s: move s, gap, look, ink, num, side })
+        }
+    }
+    for e in edges {
+        let (k, x0, y0, x1, y1) = e
+        a.cell_edge(p, sc, x0, y0, y1 - y0, true, k.l)
+        a.cell_edge(p, sc, x1, y0, y1 - y0, true, k.r)
+        a.cell_edge(p, sc, x0, y0, x1 - x0, false, k.t)
+        a.cell_edge(p, sc, x0, y1, x1 - x0, false, k.b)
+    }
+    for k in list { a.draw_text(l, p, z, k, back) }
+    a.cv.clip = old
+}
+
+pub fn App.sheet_face(mut a: App, k: calc.Look) -> u64 needs { Measure } {
+    let name = a.k.w.b.font_of(k).to_owned()
+    a.l.fonts.face(name, (if k.flags & calc.BOLD != 0 { BOLD } else { 0 }) | (if k.flags & calc.ITALIC != 0 { ITALIC } else { 0 }))
+}
+
+/// A line of text; `y` is its foot. Returns where it ends.
+priv fn App.write(mut a: App, p: Pane, face: u64, px: f64, x: f64, y: f64, s: str, ink: u32) -> f64 needs { Measure } {
+    let pen = x
+    let foot = if p.pdf { y } else { y.round() }
+    for c in scalars(s) {
+        if p.pdf {
+            let g = a.l.fonts.pick(face, c)
+            let fake = a.l.fonts.faces[face].fake
+            a.pdf.glyph(a.l.fonts.files, g.0, g.1, c, px, fake, pen, foot, ink)
+        } else { a.l.fonts.put(mut a.cv, face, c, px, pen, near(foot), ink, !p.print) }
+        pen += a.l.fonts.advance(face, c) * px
+    }
+    pen
+}
+
+/// Text cut into the lines it takes in `room` pixels.
+pub fn App.wrapped(mut a: App, face: u64, px: f64, s: str, room: f64) -> Vec<str> needs { Measure } {
+    let out: Vec<str> = []
+    for part in pieces(s, '\n') {
+        let u = scalars(part)
+        let from: u64 = 0
+        let last: Option<u64> = .None
+        let w: f64 = 0.0
+        let i: u64 = 0
+        while i < u.len() {
+            w += a.l.fonts.advance(face, u[i]) * px
+            if u[i] == 32 { last = .Some(i) }
+            if w > room && i > from && u[i] != 32 {
+                let cut = if last is .Some(k) && k >= from { k + 1 } else { i }
+                out.push(joined(u, from, cut))
+                from = cut
+                i = cut
+                last = .None
+                w = 0.0
+                continue
+            }
+            i += 1
+        }
+        out.push(joined(u, from, u.len()))
+    }
+    out
+}
+
+priv fn joined(u: Vec<u32>, a: u64, b: u64) -> str {
+    let v: Vec<u8> = []
+    let e = b
+    while e > a && e < u.len() && u[e - 1] == 32 { e -= 1 }
+    for i in a..e { let _ = v.push_scalar(u[i]) }
+    std.text.from_utf8_lossy(v)
+}
+
+/// A line's height for a font size in hundredths of a point, in pixels at 96 dots an inch.
+pub fn line_high(size: u32) -> f64 { (size.to_f64() * 0.017 + 1.3).round() }
+
+priv fn App.draw_text(mut a: App, l: Lay, p: Pane, z: calc.Zone, k: CellText, back: u32) needs { Measure } {
+    let sc = l.sc
+    let look = k.look
+    let face = a.sheet_face(look)
+    let px = look.size.to_f64() / 75.0 * sc
+    if px < 1.5 { return }
+    let small = look.flags & (calc.RAISED | calc.LOWERED) != 0
+    let body = if small { px * 0.66 } else { px }
+    let pad = 2.5 * sc
+    let (x0, y0, x1, y1) = k.q
+    if look.turn != 0 {
+        a.draw_turned(p, face, body, k)
+        return
+    }
+    let inset = look.indent.to_f64() * 9.0 * sc
+    let room = x1 - x0 - 2.0 * pad - inset
+    let wrap = look.flags & calc.WRAP != 0 || look.across == 5
+    let lines: Vec<str> = if wrap && !k.num { a.wrapped(face, body, k.s, std.f64.max(room, 1.0)) } else { [k.s.clone()] }
+    if !wrap && k.s.contains("\n") {
+        let one = ""
+        for t in pieces(k.s, '\n') { one.push(t) }
+        lines = [move one]
+    }
+    if look.flags & calc.SHRINK != 0 && !wrap {
+        let w = a.l.fonts.wide(face, body, lines[0])
+        if w > room && room > 1.0 { body = std.f64.max(body * room / w, 1.0) }
+    }
+    let (asc, desc) = a.l.fonts.vertical(face)
+    let step = std.f64.max(line_high(look.size) * sc, (asc + desc) * body)
+    if lines.len() == 1 { step = (asc + desc) * body }
+    let high = step * lines.len().to_f64()
+    let top = match look.down { 1 => (y0 + y1 - high) / 2.0, 2 => y0 + sc, _ => y1 - high - sc }
+    // Text too tall for its cell keeps its first lines.
+    if high > y1 - y0 && look.down != 0 { top = y0 + sc }
+    if high > y1 - y0 && lines.len() > 1 { top = y0 + sc }
+    let set = body
+    if k.num && lines.len() == 1 && k.gap is .None {
+        // A number a hair too wide is set a little smaller, as Excel's own letters are narrower.
+        let w = a.l.fonts.wide(face, body, lines[0])
+        let most = x1 - x0 - pad - sc
+        if w > most && most > 1.0 { body *= std.f64.max(most / w, 0.92) }
+    }
+    let (cl, cr) = (x0, x1)
+    let free = !k.num && !wrap && lines.len() == 1 && look.across != 4 && look.flags & calc.SHRINK == 0
+    let w0 = a.l.fonts.wide(face, body, lines[0])
+    if free && w0 > room {
+        // It runs on over empty cells beside it.
+        let (left, right): (f64, f64) = if k.side == 1 { (0.0, w0 - room) } else if k.side == 3 { (w0 - room, 0.0) } else { ((w0 - room) / 2.0, (w0 - room) / 2.0) }
+        let m = a.k.w.sheet().block(k.r, k.c)
+        let c = m.c1 + 1
+        while right > 0.0 && c < calc.COLS && c <= z.c1 + 1 && a.k.w.vacant(k.r, c) {
+            let e = p.ox + l.x(c + 1)
+            if p.grid && l.x(c + 1) > l.x(c) && a.k.w.b.look(a.k.w.sheet().look_at(k.r, c)).fill == calc.NONE { a.slab(p, p.ox + l.x(c) - 1.0, y0, p.ox + l.x(c), y1 - 1.0, back) }
+            right -= e - cr
+            cr = e
+            c += 1
+        }
+        c = m.c0
+        while left > 0.0 && c > 0 && c >= z.c0 && a.k.w.vacant(k.r, c - 1) {
+            c -= 1
+            let e = p.ox + l.x(c)
+            left -= cl - e
+            cl = e
+        }
+    }
+    if p.pdf { a.pdf.push_clip(cl, y0, cr - cl, y1 - y0) }
+    let old = a.cv.limit(Rect { l: near(cl), t: near(y0), r: near(cr) - (if p.print { 0 } else { 1 }), b: near(y1) })
+    for i in 0..lines.len() {
+        let w = a.l.fonts.wide(face, body, lines[i])
+        let x = match k.side { 2 => (x0 + x1 - w) / 2.0, 3 => x1 - pad - inset - w - (if p.pdf { 0.0 } else { 0.5 }), _ => x0 + pad + inset }
+        let y = top + step * i.to_f64() + (step - (asc + desc) * set) / 2.0 + asc * set
+        if look.flags & calc.RAISED != 0 { y -= px * 0.3 } else if look.flags & calc.LOWERED != 0 { y += px * 0.12 }
+        if y < y0 - step && !p.pdf { continue }
+        let end = x
+        if k.side == 4 && w > 0.5 {
+            let n = std.num.max((room / w).to_u32(), 1)
+            for _ in 0..std.num.min(n, 500) { end = a.write(p, face, body, end, y, lines[i], k.ink) }
+        } else if k.gap is .Some(g) && k.num {
+            // The letter after a star fills what room is left.
+            let s = k.s
+            let at = std.num.min(g.0, s.len())
+            let one = joined([g.1], 0, 1)
+            let ow = std.f64.max(a.l.fonts.wide(face, body, one), 0.5)
+            let n = std.f64.max((room - w) / ow, 0.0).to_u32()
+            x = x0 + pad
+            end = a.write(p, face, body, x, y, s[..at].clone(), k.ink)
+            if g.1 != 32 { for _ in 0..std.num.min(n, 500) { end = a.write(p, face, body, end, y, one, k.ink) } }
+            let tail = s[at..].clone()
+            let tw = a.l.fonts.wide(face, body, tail)
+            end = a.write(p, face, body, x1 - pad - tw, y, tail, k.ink)
+        } else { end = a.write(p, face, body, x, y, lines[i], k.ink) }
+        let th = std.f64.max(body / 16.0, if p.pdf { 0.4 } else { 1.0 })
+        let foot = if p.pdf { y } else { y.round() }
+        if look.flags & (calc.UNDER | calc.DOUBLE) != 0 {
+            a.slab(p, x, foot + body * 0.1, end, foot + body * 0.1 + th, k.ink)
+            if look.flags & calc.DOUBLE != 0 { a.slab(p, x, foot + body * 0.1 + th * 2.0, end, foot + body * 0.1 + th * 3.0, k.ink) }
+        }
+        if look.flags & calc.STRIKE != 0 { a.slab(p, x, foot - body * 0.27, end, foot - body * 0.27 + th, k.ink) }
+    }
+    a.cv.clip = old
+    if p.pdf { a.pdf.pop_clip() }
+}
+
+/// Text at an angle, or with its letters one below another.
+priv fn App.draw_turned(mut a: App, p: Pane, face: u64, px: f64, k: CellText) needs { Measure } {
+    let (x0, y0, x1, y1) = k.q
+    let (asc, desc) = a.l.fonts.vertical(face)
+    if k.look.turn == 255 {
+        let u = scalars(k.s)
+        let step = (asc + desc) * px
+        let high = step * u.len().to_f64()
+        let y = match k.look.down { 1 => (y0 + y1 - high) / 2.0, 2 => y0, _ => y1 - high }
+        for i in 0..u.len() {
+            let s = joined(u, i, i + 1)
+            let w = a.l.fonts.wide(face, px, s)
+            let _ = a.write(p, face, px, (x0 + x1 - w) / 2.0, y + step * i.to_f64() + asc * px, s, k.ink)
+        }
+        return
+    }
+    // Drawn flat first, then turned point by point.
+    let more = if p.pdf { 4.0 } else { 1.0 }
+    let size = px * more
+    let w = std.num.min(a.l.fonts.wide(face, size, k.s).to_i32() + 4, 4000)
+    let h = ((asc + desc) * size).to_i32() + 2
+    if w < 2 || h < 2 || size > 400.0 { return }
+    let screen = std.mem.replace(mut a.cv, Canvas.new(w, h))
+    let flat = Pane { ox: 0.0, oy: 0.0, clip: Rect { l: 0, t: 0, r: w, b: h }, print: true }
+    let _ = a.write(flat, face, size, 1.0, asc * size, k.s, 0)
+    let ink = std.mem.replace(mut a.cv, move screen)
+    let angle = std.num.clamp(k.look.turn, -90, 90).to_f64() * 0.017453292519943295
+    let (sin, cos) = (angle.sin(), angle.cos())
+    let (fw, fh) = (w.to_f64(), h.to_f64())
+    let tw = (fw * cos + fh * sin.abs()).to_i32() + 1
+    let tall = (fw * sin.abs() + fh * cos).to_i32() + 1
+    let out: Vec<u32> = Vec.with_capacity(tw.to_u64() * tall.to_u64())
+    for y in 0..tall {
+        for x in 0..tw {
+            let (dx, dy) = (x.to_f64() + 0.5 - tw.to_f64() / 2.0, y.to_f64() + 0.5 - tall.to_f64() / 2.0)
+            let sx = dx * cos - dy * sin + fw / 2.0 - 0.5
+            let sy = dx * sin + dy * cos + fh / 2.0 - 0.5
+            let (ix, iy) = (floor(sx), floor(sy))
+            let (fx, fy) = (sx - ix.to_f64(), sy - iy.to_f64())
+            let d: f64 = 0.0
+            for q in [(0i32, 0i32, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+                let (u, v) = (ix + q.0, iy + q.1)
+                if u >= 0 && v >= 0 && u < w && v < h { d += (255 - (ink.px[(v * w + u).to_u64()] & 255)).to_f64() * q.2 }
+            }
+            out.push((d.to_u32() & 255) << 24 | (k.ink & 0xFFFFFF))
+        }
+    }
+    let pic = Picture { w: tw, h: tall, px: move out }
+    let (pw, ph) = (tw.to_f64() / more, tall.to_f64() / more)
+    let side = if k.look.across == 0 { if k.num { 3 } else { 1 } } else { k.side.to_u32() }
+    let x = match side { 2 => (x0 + x1 - pw) / 2.0, 3 => x1 - pw - 1.0, _ => x0 + 1.0 }
+    let y = match k.look.down { 1 => (y0 + y1 - ph) / 2.0, 2 => y0 + 1.0, _ => y1 - ph - 1.0 }
+    if p.pdf { a.pdf_image(pic, x, y, pw, ph) } else { a.cv.picture(near(x), near(y), pic) }
+}
+
+/// Puts a picture that is not from a file in the PDF.
+pub fn App.pdf_image(mut a: App, pic: Picture, x: f64, y: f64, w: f64, h: f64) {
+    a.k.shots += 1
+    let no = 1000000 + a.k.shots
+    a.pdf.picture(no, 1, write_png(pic), pic, x, y, w, h)
+}
+
+/// One of the small pictures that colour rules put in cells.
+priv fn App.rule_icon(mut a: App, p: Pane, which: u32, x: f64, y: f64, size: f64) {
+    let q = calc.ICON_SHAPES[which.to_u64()]
+    let more = if p.pdf { 4.0 } else { 1.0 }
+    let n = std.num.max(near(size * more), 4)
+    let s = n.to_f64() / 14.0
+    let ink = q.1
+    let pts: Vec<f64> = match q.0 {
+        0 => [7.0, 1.0, 12.0, 6.5, 9.0, 6.5, 9.0, 13.0, 5.0, 13.0, 5.0, 6.5, 2.0, 6.5]
+        2 => [7.0, 13.0, 2.0, 7.5, 5.0, 7.5, 5.0, 1.0, 9.0, 1.0, 9.0, 7.5, 12.0, 7.5]
+        1 => [13.0, 7.0, 7.5, 12.0, 7.5, 9.0, 1.0, 9.0, 1.0, 5.0, 7.5, 5.0, 7.5, 2.0]
+        3 => [12.0, 2.0, 12.0, 9.0, 9.6, 6.6, 4.4, 12.0, 2.0, 9.6, 7.4, 4.4, 5.0, 2.0]
+        4 => [12.0, 12.0, 5.0, 12.0, 7.4, 9.6, 2.0, 4.4, 4.4, 2.0, 9.6, 7.4, 12.0, 5.0]
+        6 => [1.5, 7.5, 3.5, 5.5, 6.0, 8.0, 10.8, 2.2, 12.8, 4.0, 6.2, 11.8]
+        7 => [2.0, 4.0, 4.0, 2.0, 7.0, 5.0, 10.0, 2.0, 12.0, 4.0, 9.0, 7.0, 12.0, 10.0, 10.0, 12.0, 7.0, 9.0, 4.0, 12.0, 2.0, 10.0, 5.0, 7.0]
+        8 => [5.4, 1.0, 8.6, 1.0, 8.0, 8.8, 6.0, 8.8]
+        9 => [3.0, 1.0, 12.0, 4.2, 4.4, 7.6, 4.4, 13.0, 3.0, 13.0]
+        _ => []
+    }
+    let mask: Vec<u8> = Vec.zeroed_u8((n * n).to_u64())
+    if pts.len() > 0 {
+        let m = Area.new(n, n)
+        let k = pts.len() / 2
+        for i in 0..k {
+            let j = (i + 1) % k
+            m.line(pts[i * 2] * s, pts[i * 2 + 1] * s, pts[j * 2] * s, pts[j * 2 + 1] * s)
+        }
+        if q.0 == 8 {
+            m.line(5.4 * s, 10.4 * s, 8.6 * s, 10.4 * s)
+            m.line(8.6 * s, 10.4 * s, 8.6 * s, 13.0 * s)
+            m.line(8.6 * s, 13.0 * s, 5.4 * s, 13.0 * s)
+            m.line(5.4 * s, 13.0 * s, 5.4 * s, 10.4 * s)
+        }
+        mask = m.mask(0.0)
+    }
+    let out: Vec<u32> = []
+    for i in 0..mask.len() { out.push(mask[i].to_u32() << 24 | ink) }
+    if q.0 == 5 || q.0 == 11 || q.0 == 10 {
+        out = []
+        for yy in 0..n {
+            for xx in 0..n {
+                let (dx, dy) = ((xx.to_f64() + 0.5) / s - 7.0, (yy.to_f64() + 0.5) / s - 7.0)
+                if q.0 == 10 {
+                    // Bars of growing height, the first few filled.
+                    let col = ((dx + 6.0) / 3.0).floor().to_i32()
+                    let in_bar = col >= 0 && col < 4 && dx + 6.0 - col.to_f64() * 3.0 < 2.4 && dy < 6.0 && dy > 3.0 - col.to_f64() * 2.6
+                    out.push(if !in_bar { 0 } else if col < (ink & 7).to_i32() { 0xFF3B6FF5 } else { 0xFFC9CEDA })
+                    continue
+                }
+                let d = 5.6 - (dx * dx + dy * dy).sqrt()
+                let v = (std.f64.clamp(d * s + 0.5, 0.0, 1.0) * 255.0).to_u32()
+                let shade = if q.0 == 5 { ink } else {
+                    // A quarter at a time, clockwise from the top.
+                    let part = if dx >= 0.0 && dy < 0.0 { 0 } else if dx >= 0.0 { 1 } else if dy >= 0.0 { 2 } else { 3 }
+                    if part < (ink & 7) { 0x505050 } else { 0xD0D0D0 }
+                }
+                out.push(v << 24 | shade)
+            }
+        }
+    }
+    let pic = Picture { w: n, h: n, px: move out }
+    if p.pdf { a.pdf_image(pic, x, y, size, size) } else { a.cv.picture(near(x), near(y), pic) }
+}

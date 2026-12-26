@@ -1,0 +1,684 @@
+/// Charts and pictures that float over a sheet's cells.
+namespace writer
+
+/// One series' numbers, ready to draw.
+priv struct Plot { name: str, v: Vec<Option<f64>>, x: Vec<Option<f64>>, size: Vec<f64>, colour: u32, kind: u8 }
+
+priv const MOST_POINTS: u32 = 5000
+
+/// The values an expression points at, blanks and all.
+priv fn App.chart_vals(mut a: App, e: calc.Ex) -> Vec<calc.Val> {
+    let out: Vec<calc.Val> = []
+    if e is .Skip { return out }
+    let id = a.k.w.id()
+    let v = a.k.w.c.judge(a.k.w.b, e, id, 0, 0)
+    match v {
+        .Zone(z0) => {
+            // Blanks past the end of what is used still count, up to a limit.
+            for r in z0.r0..std.num.min(z0.r1 + 1, z0.r0 + MOST_POINTS) { for c in z0.c0..std.num.min(z0.c1 + 1, z0.c0 + MOST_POINTS) { if out.len() < MOST_POINTS.to_u64() { out.push(a.k.w.c.fetch(a.k.w.b, z0.s, r, c)) } } }
+        }
+        .Grid(g) => { for x in g[0].v { if out.len() < MOST_POINTS.to_u64() { out.push(x.clone()) } } }
+        _ => out.push(move v)
+    }
+    out
+}
+
+/// The texts an expression points at, as the cells show them.
+priv fn App.chart_words(mut a: App, e: calc.Ex) -> Vec<str> {
+    let out: Vec<str> = []
+    if e is .Skip { return out }
+    let id = a.k.w.id()
+    let v = a.k.w.c.judge(a.k.w.b, e, id, 0, 0)
+    if v is .Zone(z) {
+        let k = a.k.w.b.find(z.s)
+        if k == calc.NONE { return out }
+        for r in z.r0..std.num.min(z.r1 + 1, z.r0 + MOST_POINTS) {
+            for c in z.c0..std.num.min(z.c1 + 1, z.c0 + MOST_POINTS) {
+                if out.len() >= MOST_POINTS.to_u64() { break }
+                let x = a.k.w.c.fetch(a.k.w.b, z.s, r, c)
+                let code = a.k.w.b.fmt_of(a.k.w.b.look(a.k.w.b.sheets[k.to_u64()].look_at(r, c)).fmt).to_owned()
+                out.push(if x is .Empty { "" } else { calc.format(code, x, a.k.w.b.mac, 11).s.clone() })
+            }
+        }
+        return out
+    }
+    if v is .Grid(g) {
+        for x in g[0].v { out.push(calc.format("General", x, false, 11).s.clone()) }
+        return out
+    }
+    if !(v is .Err(_) || v is .Empty) { out.push(calc.format("General", v, false, 40).s.clone()) }
+    out
+}
+
+priv fn nums_of(l: Vec<calc.Val>) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for v in l { out.push(match v { .Num(n) => .Some(n), .Bool(b) => .Some(if b { 1.0 } else { 0.0 }), _ => .None }) }
+    out
+}
+
+/// Draws a polygon through points, softly edged. `alpha` runs to 255.
+priv fn App.poly(mut a: App, p: Vec<(f64, f64)>, colour: u32, alpha: u32) {
+    if p.len() < 3 { return }
+    let (l, t, r, b) = (p[0].0, p[0].1, p[0].0, p[0].1)
+    for q in p {
+        l = std.f64.min(l, q.0)
+        r = std.f64.max(r, q.0)
+        t = std.f64.min(t, q.1)
+        b = std.f64.max(b, q.1)
+    }
+    l = std.f64.max(l.floor() - 1.0, -50.0)
+    t = std.f64.max(t.floor() - 1.0, -50.0)
+    let w = std.num.min((r - l).to_i32() + 3, a.cv.w + 100)
+    let h = std.num.min((b - t).to_i32() + 3, a.cv.h + 100)
+    if w < 1 || h < 1 { return }
+    let m = Area.new(w, h)
+    for i in 0..p.len() {
+        let q = p[(i + 1) % p.len()]
+        m.line(p[i].0 - l, p[i].1 - t, q.0 - l, q.1 - t)
+    }
+    let mask = m.mask(0.0)
+    if alpha < 255 { for i in 0..mask.len() { mask[i] = (mask[i].to_u32() * alpha / 255).to_u8() } }
+    a.cv.stamp(l.to_i32(), t.to_i32(), w, h, mask, colour)
+}
+
+/// A straight line of some width.
+priv fn App.streak(mut a: App, x0: f64, y0: f64, x1: f64, y1: f64, w: f64, colour: u32) {
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let n = (dx * dx + dy * dy).sqrt()
+    if n < 0.01 { return }
+    let (nx, ny) = (0.0 - dy / n * w / 2.0, dx / n * w / 2.0)
+    a.poly([(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)], colour, 255)
+}
+
+priv fn App.disc(mut a: App, x: f64, y: f64, r: f64, colour: u32, alpha: u32) { a.wedge(x, y, r, 0.0, 0.0, 6.283185307179586, colour, alpha) }
+
+/// A slice of a disc, or of a ring when `inner` is above 0. Angles run clockwise from the top.
+priv fn App.wedge(mut a: App, x: f64, y: f64, r: f64, inner: f64, from: f64, to: f64, colour: u32, alpha: u32) {
+    let p: Vec<(f64, f64)> = []
+    let n = std.num.clamp(((to - from).abs() * std.f64.max(r, 4.0) / 3.0).to_u32(), 3, 240)
+    for i in 0..n + 1 {
+        let g = from + (to - from) * i.to_f64() / n.to_f64()
+        p.push((x + r * g.sin(), y - r * g.cos()))
+    }
+    if inner > 0.0 {
+        for i in 0..n + 1 {
+            let g = to - (to - from) * i.to_f64() / n.to_f64()
+            p.push((x + inner * g.sin(), y - inner * g.cos()))
+        }
+    } else if to - from < 6.28 { p.push((x, y)) }
+    a.poly(p, colour, alpha)
+}
+
+/// Text on a chart; `side` as in `label`.
+priv fn App.words_at(mut a: App, x: f64, y: f64, px: f64, bold: bool, side: i32, s: str, colour: u32) needs { Measure } {
+    let face = a.l.fonts.face("Calibri", if bold { BOLD } else { 0 })
+    let w = a.l.fonts.wide(face, px, s)
+    let pen = (if side == 0 { x } else if side == 1 { x - w / 2.0 } else { x - w }).round()
+    for c in scalars(s) {
+        a.l.fonts.put(mut a.cv, face, c, px, pen, near(y), colour, false)
+        pen += a.l.fonts.advance(face, c) * px
+    }
+}
+
+/// Text cut with dots to fit `room` pixels.
+priv fn App.cut_to(mut a: App, s: str, px: f64, room: f64) -> str needs { Measure } {
+    let face = a.l.fonts.face("Calibri", 0)
+    if a.l.fonts.wide(face, px, s) <= room { return s.clone() }
+    let u = scalars(s)
+    let n = u.len()
+    while n > 0 {
+        n -= 1
+        let v: Vec<u8> = []
+        for i in 0..n { let _ = v.push_scalar(u[i]) }
+        v.push_str("…")
+        let t = std.text.from_utf8_lossy(v)
+        if a.l.fonts.wide(face, px, t) <= room { return t }
+    }
+    ""
+}
+
+/// Round numbers for an axis: least, most and the step between lines.
+pub fn nice_axis(lo0: f64, hi0: f64, lines: f64) -> (f64, f64, f64) {
+    let (lo, hi) = (lo0, hi0)
+    if !(hi > lo) {
+        hi = lo + (if lo == 0.0 { 1.0 } else { lo.abs() * 0.2 })
+        if lo0 > 0.0 { lo = 0.0 }
+    }
+    let raw = (hi - lo) / std.f64.max(lines, 1.0)
+    let base = 10.0f64.pow(raw.log10().floor())
+    let m = raw / base
+    let step = base * (if m <= 1.0 { 1.0 } else if m <= 2.0 { 2.0 } else if m <= 5.0 { 5.0 } else { 10.0 })
+    let a = (lo / step + 0.0000001).floor() * step
+    let b = (hi / step - 0.0000001).ceil() * step
+    (a, if b <= a { a + step } else { b }, step)
+}
+
+/// Draws a chart as a picture of `w` by `h` pixels; `sc` is pixels to one at 96 dots an inch.
+pub fn App.chart_picture(mut a: App, ch: calc.Chart, w: i32, h: i32, sc: f64) -> Picture needs { Measure } {
+    let screen = std.mem.replace(mut a.cv, Canvas.new(w, h))
+    a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, 0xFFFFFF)
+    a.cv.frame(Rect { l: 0, t: 0, r: w, b: h }, 1, 0xD0D4DC)
+    if w > 30 && h > 24 { a.chart_inside(ch, w.to_f64(), h.to_f64(), sc) }
+    let c = std.mem.replace(mut a.cv, move screen)
+    let px = c.px.clone()
+    for i in 0..px.len() { px[i] = px[i] | 0xFF000000 }
+    Picture { w, h, px: move px }
+}
+
+priv fn App.chart_inside(mut a: App, ch: calc.Chart, w: f64, h: f64, sc: f64) needs { Measure } {
+    let ink: u32 = 0x595959
+    let small = std.f64.max(12.0 * sc, 5.0)
+    let list: Vec<Plot> = []
+    let names: Vec<str> = []
+    let code = "General"
+    for i in 0..ch.series.len() {
+        let q = ch.series[i].clone()
+        let v = nums_of(a.chart_vals(q.vals))
+        let nm = a.chart_words(q.name)
+        let no = i + 1
+        let size: Vec<f64> = []
+        for x in nums_of(a.chart_vals(q.size)) { size.push(x ?? 0.0) }
+        let kind = if q.kind == 255 { ch.kind } else { q.kind }
+        let x: Vec<Option<f64>> = if kind == 5 || kind == 8 { nums_of(a.chart_vals(q.cats)) } else { [] }
+        if names.len() == 0 { names = a.chart_words(q.cats) }
+        if i == 0 && q.vals is .Ref(f) {
+            let k = a.k.w.b.find(f.s)
+            if k != calc.NONE { code = a.k.w.b.fmt_of(a.k.w.b.look(a.k.w.b.sheets[k.to_u64()].look_at(f.r0, f.c0)).fmt).to_owned() }
+        }
+        list.push(Plot { name: if nm.len() > 0 { nm[0].clone() } else { "Series $no" }, v: move v, x: move x, size: move size, colour: if q.color == calc.NONE { calc.CHART_INKS[i % 10] } else { q.color }, kind })
+    }
+    let (l, t, r, b) = (10.0 * sc, 8.0 * sc, w - 12.0 * sc, h - 8.0 * sc)
+    let title = ch.title.clone()
+    let named = a.chart_words(ch.title_ex)
+    if named.len() > 0 { title = named[0].clone() }
+    if title != "" {
+        let px = std.f64.max(18.0 * sc, 7.0)
+        let s = a.cut_to(title, px, w - 20.0 * sc)
+        a.words_at(w / 2.0, t + px * 0.95, px, false, 1, s, 0x404040)
+        t += px * 1.5
+    }
+    if list.len() == 0 { return }
+    let round = ch.kind == 3 || ch.kind == 6
+    let n: u64 = 0
+    for q in list { n = std.num.max(n, q.v.len()) }
+    if ch.legend != 0 {
+        let keys: Vec<(str, u32)> = []
+        if round { for i in 0..std.num.min(n, 40) { keys.push((if i < names.len() { names[i].clone() } else { let no = i + 1; "$no" }, calc.CHART_INKS[i % 10])) } } else { for q in list { keys.push((q.name.clone(), q.colour)) } }
+        let face = a.l.fonts.face("Calibri", 0)
+        let most: f64 = 0.0
+        let total: f64 = 0.0
+        for k in keys {
+            let one = std.f64.min(a.l.fonts.wide(face, small, k.0), w * 0.3)
+            most = std.f64.max(most, one)
+            total += one + 24.0 * sc
+        }
+        if ch.legend == 1 || ch.legend == 3 {
+            // Beside the chart: 1 on the right, 3 on the left.
+            let step = small * 1.45
+            let y = std.f64.max((t + b - step * keys.len().to_f64()) / 2.0, t)
+            let x = if ch.legend == 1 { r - most - 16.0 * sc } else { l }
+            for k in keys {
+                if y + step > b { break }
+                a.cv.fill(Rect { l: near(x), t: near(y + step * 0.3), r: near(x + 9.0 * sc), b: near(y + step * 0.3 + 9.0 * sc) }, k.1)
+                let s = a.cut_to(k.0, small, w * 0.3)
+                a.words_at(x + 14.0 * sc, y + step * 0.75, small, false, 0, s, ink)
+                y += step
+            }
+            if ch.legend == 1 { r = x - 10.0 * sc } else { l = x + most + 26.0 * sc }
+        } else {
+            // Along the bottom (2) or the top (4), in as many lines as it takes.
+            let lines = std.num.clamp((total / std.f64.max(r - l, 1.0)).to_u32() + 1, 1, 4)
+            let step = small * 1.4
+            let high = step * lines.to_f64()
+            let y = if ch.legend == 4 { t } else { b - high }
+            let x = if lines == 1 { (l + r - total) / 2.0 } else { l }
+            for k in keys {
+                let s = a.cut_to(k.0, small, w * 0.3)
+                let one = a.l.fonts.wide(face, small, s) + 24.0 * sc
+                if x + one > r + 2.0 && x > l {
+                    x = l
+                    y += step
+                }
+                if y + step > h { break }
+                a.cv.fill(Rect { l: near(x), t: near(y + step * 0.3), r: near(x + 9.0 * sc), b: near(y + step * 0.3 + 9.0 * sc) }, k.1)
+                a.words_at(x + 13.0 * sc, y + step * 0.76, small, false, 0, s, ink)
+                x += one
+            }
+            if ch.legend == 4 { t += high + 6.0 * sc } else { b -= high + 6.0 * sc }
+        }
+    }
+    if n == 0 || r - l < 10.0 || b - t < 10.0 { return }
+    if round {
+        a.chart_round(ch, list, l, t, r, b, sc, small, code)
+        return
+    }
+    if ch.kind == 7 {
+        a.chart_radar(ch, list, names, l, t, r, b, sc, small, n)
+        return
+    }
+    let flat = ch.kind == 1
+    if ch.xname != "" {
+        if flat { a.turned_words(l + small * 0.6, (t + b) / 2.0, small, ch.xname, ink) } else { a.words_at((l + r) / 2.0, b - small * 0.2, small, false, 1, ch.xname, ink) }
+        if flat { l += small * 1.5 } else { b -= small * 1.5 }
+    }
+    if ch.yname != "" {
+        if flat { a.words_at((l + r) / 2.0, b - small * 0.2, small, false, 1, ch.yname, ink) } else { a.turned_words(l + small * 0.6, (t + b) / 2.0, small, ch.yname, ink) }
+        if flat { b -= small * 1.5 } else { l += small * 1.5 }
+    }
+    // The range of values, with zero for shapes that grow from it.
+    let (lo, hi) = (0.0f64, 0.0f64)
+    let any = false
+    let zero = false
+    let sums_up: Vec<f64> = Vec.filled(n, 0.0)
+    let sums_down: Vec<f64> = Vec.filled(n, 0.0)
+    for q in list {
+        if q.kind == 0 || q.kind == 1 || q.kind == 4 { zero = true }
+        for i in 0..q.v.len() {
+            if q.v[i] is .Some(v) {
+                if v >= 0.0 { sums_up[i] += v } else { sums_down[i] += v }
+                if ch.stack == 0 || q.kind == 2 {
+                    lo = if any { std.f64.min(lo, v) } else { v }
+                    hi = if any { std.f64.max(hi, v) } else { v }
+                    any = true
+                }
+            }
+        }
+    }
+    let stacked = ch.stack != 0 && ch.kind != 5 && ch.kind != 8
+    if stacked {
+        for i in 0..n {
+            lo = std.f64.min(lo, sums_down[i])
+            hi = std.f64.max(hi, sums_up[i])
+        }
+        zero = true
+    }
+    if ch.stack == 2 && stacked {
+        lo = if lo < 0.0 { -1.0 } else { 0.0 }
+        hi = 1.0
+        code = "0%"
+    }
+    if zero {
+        lo = std.f64.min(lo, 0.0)
+        hi = std.f64.max(hi, 0.0)
+    } else if lo > 0.0 && lo < hi * 0.8 { lo = 0.0 }
+    let g = nice_axis(lo, hi, std.f64.max((if flat { (r - l) / 70.0 } else { (b - t) / 38.0 }) / sc, 1.5))
+    let axis: Vec<(f64, str)> = []
+    let v = g.0
+    while v <= g.1 + g.2 * 0.001 && axis.len() < 40 {
+        let c = if code == "General" || code == "@" { "General" } else { code.clone() }
+        let x = calc.clean(v)
+        axis.push((x, calc.format(c, calc.Val.Num(if x.abs() < g.2 * 0.0001 { 0.0 } else { x }), false, 11).s.trim().clone()))
+        v += g.2
+    }
+    let face = a.l.fonts.face("Calibri", 0)
+    let widest: f64 = 0.0
+    if flat { for i in 0..std.num.min(n, names.len()) { widest = std.f64.max(widest, a.l.fonts.wide(face, small, names[i])) } } else { for k in axis { widest = std.f64.max(widest, a.l.fonts.wide(face, small, k.1)) } }
+    widest = std.f64.min(widest, (r - l) * 0.35)
+    l += widest + 7.0 * sc
+    b -= small * 1.5
+    t += small * 0.5
+    r -= 6.0 * sc
+    if r - l < 8.0 || b - t < 8.0 { return }
+    let span = g.1 - g.0
+    let xy = ch.kind == 5 || ch.kind == 8
+    for k in axis {
+        let f = (k.0 - g.0) / span
+        if flat {
+            let x = (l + (r - l) * f).round()
+            if ch.grid { a.cv.fill(Rect { l: near(x), t: near(t), r: near(x) + 1, b: near(b) }, 0xE1E4EA) }
+            a.words_at(x, b + small * 1.15, small, false, 1, k.1, ink)
+        } else {
+            let y = (b - (b - t) * f).round()
+            if ch.grid { a.cv.fill(Rect { l: near(l), t: near(y), r: near(r), b: near(y) + 1 }, 0xE1E4EA) }
+            a.words_at(l - 5.0 * sc, y + small * 0.33, small, false, 2, k.1, ink)
+        }
+    }
+    let base = std.f64.clamp((0.0 - g.0) / span, 0.0, 1.0)
+    // Scatter charts have numbers along the bottom as well.
+    let across: (f64, f64, f64) = (0.0, 1.0, 1.0)
+    if xy {
+        let (x0, x1, some) = (0.0f64, 0.0f64, false)
+        for q in list {
+            for i in 0..q.v.len() {
+                let x = if i < q.x.len() { q.x[i] ?? (i + 1).to_f64() } else { (i + 1).to_f64() }
+                x0 = if some { std.f64.min(x0, x) } else { x }
+                x1 = if some { std.f64.max(x1, x) } else { x }
+                some = true
+            }
+        }
+        if x0 > 0.0 && x0 < x1 * 0.8 { x0 = 0.0 }
+        across = nice_axis(x0, x1, std.f64.max((r - l) / 60.0 / sc, 1.5))
+        let x = across.0
+        while x <= across.1 + across.2 * 0.001 {
+            let px = l + (r - l) * (x - across.0) / (across.1 - across.0)
+            if ch.grid { a.cv.fill(Rect { l: near(px), t: near(t), r: near(px) + 1, b: near(b) }, 0xE1E4EA) }
+            let at = calc.clean(x)
+            a.words_at(px, b + small * 1.15, small, false, 1, calc.format("General", calc.Val.Num(if at.abs() < across.2 * 0.0001 { 0.0 } else { at }), false, 11).s, ink)
+            x += across.2
+        }
+    } else {
+        // Labels under the columns, as many as there is room for.
+        let slot = (if flat { b - t } else { r - l }) / n.to_f64()
+        let every: u64 = 1
+        if !flat {
+            let most: f64 = 0.0
+            for i in 0..std.num.min(n, names.len()) { most = std.f64.max(most, a.l.fonts.wide(face, small, names[i])) }
+            most = std.f64.min(most, 90.0 * sc) + 6.0 * sc
+            every = std.num.max((most / slot).ceil().to_u64(), 1)
+        } else { every = std.num.max((small * 1.2 / slot).ceil().to_u64(), 1) }
+        let i: u64 = 0
+        while i < n {
+            let s = if i < names.len() { names[i].clone() } else { let no = i + 1; if names.len() == 0 { "$no" } else { "" } }
+            if flat {
+                let y = b - slot * (i.to_f64() + 0.5)
+                let k = a.cut_to(s, small, widest)
+                a.words_at(l - 5.0 * sc, y + small * 0.33, small, false, 2, k, ink)
+            } else {
+                let k = a.cut_to(s, small, std.f64.max(slot * every.to_f64() - 3.0, 90.0 * sc))
+                a.words_at(l + slot * (i.to_f64() + 0.5), b + small * 1.15, small, false, 1, k, ink)
+            }
+            i += every
+        }
+    }
+    let ups: Vec<f64> = Vec.filled(n, 0.0)
+    let downs: Vec<f64> = Vec.filled(n, 0.0)
+    let bars: u64 = 0
+    for q in list { if q.kind <= 1 { bars += 1 } }
+    let bar: u64 = 0
+    let slot = (if flat { b - t } else { r - l }) / n.to_f64()
+    let old = a.cv.limit(Rect { l: near(l) - 6, t: near(t) - 6, r: near(r) + 8, b: near(b) + 6 })
+    let notes: Vec<(f64, f64, str, i32)> = []
+    for pass in 0..2u32 {
+        bar = 0
+        for si in 0..list.len() {
+            let kind = list[si].kind
+            // Areas and columns lie under lines and dots.
+            if (kind == 2 || kind == 5 || kind == 8 || kind == 7) != (pass == 1) { continue }
+            let colour = list[si].colour
+            let pts: Vec<(f64, f64, bool)> = []
+            let floor: Vec<(f64, f64)> = []
+            for i in 0..n {
+                let got: Option<f64> = if i < list[si].v.len() { list[si].v[i] } else { .None }
+                let here = got is .Some(_)
+                let v = got ?? 0.0
+                let (from, to) = (0.0f64, v)
+                if stacked && kind != 2 || (stacked && ch.kind == 2) {
+                    let whole = sums_up[i] - sums_down[i]
+                    let part = if ch.stack == 2 { if whole > 0.0 { v / whole } else { 0.0 } } else { v }
+                    if part >= 0.0 {
+                        from = ups[i]
+                        ups[i] += part
+                        to = ups[i]
+                    } else {
+                        from = downs[i]
+                        downs[i] += part
+                        to = downs[i]
+                    }
+                }
+                let f0 = std.f64.clamp((from - g.0) / span, 0.0, 1.0)
+                let f1 = (to - g.0) / span
+                if kind <= 1 {
+                    if here && v != 0.0 {
+                        let room = slot * 0.7
+                        let k = if stacked { 1.0 } else { bars.to_f64() }
+                        let one = room / k
+                        let start = slot * (i.to_f64() + 0.15) + (if stacked { 0.0 } else { one * bar.to_f64() })
+                        let (p0, p1) = (std.f64.min(f0, f1), std.f64.max(f0, f1))
+                        let q = if flat { Rect { l: near(l + (r - l) * p0), t: near(b - start - one), r: near(l + (r - l) * p1), b: near(b - start) } } else { Rect { l: near(l + start), t: near(b - (b - t) * p1), r: near(l + start + one), b: near(b - (b - t) * p0) } }
+                        if q.r == q.l { q.r += 1 }
+                        if q.b == q.t { q.t -= 1 }
+                        a.cv.fill(q, colour)
+                        if ch.labels { notes.push(if flat { ((if f1 >= f0 { q.r + near(3.0 * sc) } else { q.l - near(3.0 * sc) }).to_f64(), (q.t + q.b).to_f64() / 2.0 + small * 0.33, calc.format(if ch.stack == 2 { "General" } else { code }, calc.Val.Num(v), false, 11).s.trim().clone(), if f1 >= f0 { 0 } else { 2 }) } else { ((q.l + q.r).to_f64() / 2.0, if f1 >= f0 { q.t.to_f64() - 3.0 * sc } else { q.b.to_f64() + small }, calc.format(if ch.stack == 2 { "General" } else { code }, calc.Val.Num(v), false, 11).s.trim().clone(), 1) }) }
+                    }
+                    continue
+                }
+                let x = if xy { l + (r - l) * ((if i < list[si].x.len() { list[si].x[i] ?? (i + 1).to_f64() } else { (i + 1).to_f64() }) - across.0) / (across.1 - across.0) } else { l + slot * (i.to_f64() + 0.5) }
+                let y = b - (b - t) * f1
+                pts.push((x, y, here))
+                floor.push((x, b - (b - t) * (if stacked { f0 } else { base })))
+                if ch.labels && here { notes.push((x, y - 6.0 * sc, calc.format(code, calc.Val.Num(v), false, 11).s.trim().clone(), 1)) }
+            }
+            if kind <= 1 {
+                bar += 1
+                continue
+            }
+            if kind == 4 {
+                let p: Vec<(f64, f64)> = []
+                for q in pts { p.push((q.0, q.1)) }
+                for i in 0..floor.len() { p.push(floor[floor.len() - 1 - i]) }
+                a.poly(p, colour, if stacked { 235 } else { 175 })
+                continue
+            }
+            if kind == 8 {
+                let most: f64 = 0.0
+                for q in list { for z in q.size { most = std.f64.max(most, z.abs()) } }
+                for i in 0..pts.len() {
+                    if !pts[i].2 { continue }
+                    let z = if i < list[si].size.len() && most > 0.0 { list[si].size[i].abs() / most } else { 0.15 }
+                    a.disc(pts[i].0, pts[i].1, std.f64.max(z.sqrt() * std.f64.min(r - l, b - t) * 0.12, 2.0), colour, 170)
+                }
+                continue
+            }
+            let thick = std.f64.max(2.2 * sc, 1.2)
+            let joined_up = kind == 2 || (kind == 5 && ch.smooth) || (kind == 5 && !ch.dots)
+            if joined_up {
+                let last: Option<u64> = .None
+                for i in 0..pts.len() {
+                    if !pts[i].2 {
+                        last = .None
+                        continue
+                    }
+                    if last is .Some(k) {
+                        if ch.smooth && pts.len() < 400 {
+                            // A curve that leaves each point towards the next but one.
+                            let p0 = pts[if k > 0 { k - 1 } else { k }]
+                            let p3 = pts[if i + 1 < pts.len() { i + 1 } else { i }]
+                            let (px, py) = (pts[k].0, pts[k].1)
+                            for j in 1..9u32 {
+                                let u = j.to_f64() / 8.0
+                                let (u2, u3) = (u * u, u * u * u)
+                                let x = 0.5 * (2.0 * pts[k].0 + (pts[i].0 - p0.0) * u + (2.0 * p0.0 - 5.0 * pts[k].0 + 4.0 * pts[i].0 - p3.0) * u2 + (3.0 * pts[k].0 - p0.0 - 3.0 * pts[i].0 + p3.0) * u3)
+                                let y = 0.5 * (2.0 * pts[k].1 + (pts[i].1 - p0.1) * u + (2.0 * p0.1 - 5.0 * pts[k].1 + 4.0 * pts[i].1 - p3.1) * u2 + (3.0 * pts[k].1 - p0.1 - 3.0 * pts[i].1 + p3.1) * u3)
+                                a.streak(px, py, x, y, thick, colour)
+                                px = x
+                                py = y
+                            }
+                        } else { a.streak(pts[k].0, pts[k].1, pts[i].0, pts[i].1, thick, colour) }
+                    }
+                    last = .Some(i)
+                }
+            }
+            if ch.dots || kind == 5 && !joined_up { for p in pts { if p.2 { a.disc(p.0, p.1, std.f64.max(3.6 * sc, 1.6), colour, 255) } } }
+        }
+    }
+    a.cv.clip = old
+    // The line that values start from.
+    if flat { a.cv.fill(Rect { l: near(l + (r - l) * base), t: near(t), r: near(l + (r - l) * base) + 1, b: near(b) }, 0xA6ABB5) } else { a.cv.fill(Rect { l: near(l), t: near(b - (b - t) * base), r: near(r), b: near(b - (b - t) * base) + 1 }, 0xA6ABB5) }
+    if notes.len() < 400 { for k in notes { a.words_at(k.0, k.1, small * 0.92, false, k.3, k.2, 0x404040) } }
+}
+
+/// Text from bottom to top, for the name of an upright axis.
+priv fn App.turned_words(mut a: App, x: f64, y: f64, px: f64, s: str, ink: u32) needs { Measure } {
+    let face = a.l.fonts.face("Calibri", 0)
+    let w = a.l.fonts.wide(face, px, s).to_i32() + 4
+    let h = (px * 1.4).to_i32() + 2
+    let all = std.mem.replace(mut a.cv, Canvas.new(w, h))
+    a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, 0xFFFFFF)
+    a.words_at(1.0, px, px, false, 0, s, ink)
+    let c = std.mem.replace(mut a.cv, move all)
+    let out: Vec<u32> = []
+    for j in 0..w { for i in 0..h { out.push(c.px[(i * w + (w - 1 - j)).to_u64()] | 0xFF000000) } }
+    a.cv.picture(near(x - h.to_f64() / 2.0), near(y - w.to_f64() / 2.0), Picture { w: h, h: w, px: move out })
+}
+
+/// Pies and rings.
+priv fn App.chart_round(mut a: App, ch: calc.Chart, list: Vec<Plot>, l: f64, t: f64, r: f64, b: f64, sc: f64, small: f64, code: str) needs { Measure } {
+    let (x, y) = ((l + r) / 2.0, (t + b) / 2.0)
+    let most = std.f64.min(r - l, b - t) / 2.0 - 4.0 * sc
+    if most < 3.0 { return }
+    let ring = ch.kind == 6
+    let rings = if ring { list.len() } else { 1 }
+    let hole = if ring { most * 0.5 } else { 0.0 }
+    let step = (most - hole) / rings.to_f64()
+    for k in 0..rings {
+        let total: f64 = 0.0
+        for v in list[k].v { total += (v ?? 0.0).abs() }
+        if total <= 0.0 { continue }
+        let (r0, r1) = (hole + step * k.to_f64(), hole + step * (k + 1).to_f64())
+        let at: f64 = 0.0
+        for i in 0..list[k].v.len() {
+            let v = (list[k].v[i] ?? 0.0).abs()
+            if v <= 0.0 { continue }
+            let to = at + v / total * 6.283185307179586
+            a.wedge(x, y, r1, r0, at, to, calc.CHART_INKS[i % 10], 255)
+            if to - at < 6.28 {
+                a.streak(x + r0 * at.sin(), y - r0 * at.cos(), x + r1 * at.sin(), y - r1 * at.cos(), std.f64.max(1.5 * sc, 1.0), 0xFFFFFF)
+                a.streak(x + r0 * to.sin(), y - r0 * to.cos(), x + r1 * to.sin(), y - r1 * to.cos(), std.f64.max(1.5 * sc, 1.0), 0xFFFFFF)
+            }
+            at = to
+        }
+        if ch.labels {
+            at = 0.0
+            for i in 0..list[k].v.len() {
+                let v = (list[k].v[i] ?? 0.0).abs()
+                let m = (at + v / total * 3.141592653589793)
+                at += v / total * 6.283185307179586
+                if v / total < 0.03 { continue }
+                let d = if ring { (r0 + r1) / 2.0 } else { r1 * 0.68 }
+                let c = calc.CHART_INKS[i % 10]
+                a.words_at(x + d * m.sin(), y - d * m.cos() + small * 0.35, small, true, 1, calc.format("0%", calc.Val.Num(v / total), false, 11).s, if is_dark(c) { 0xFFFFFF } else { 0x303030 })
+            }
+        }
+    }
+}
+
+priv fn App.chart_radar(mut a: App, ch: calc.Chart, list: Vec<Plot>, names: Vec<str>, l: f64, t: f64, r: f64, b: f64, sc: f64, small: f64, n: u64) needs { Measure } {
+    let (x, y) = ((l + r) / 2.0, (t + b) / 2.0)
+    let far = std.f64.min((r - l) / 2.0 - 30.0 * sc, (b - t) / 2.0 - small * 1.6)
+    if far < 5.0 || n < 3 { return }
+    let hi: f64 = 0.0
+    for q in list { for v in q.v { hi = std.f64.max(hi, v ?? 0.0) } }
+    let g = nice_axis(0.0, hi, 4.0)
+    let turn = 6.283185307179586 / n.to_f64()
+    let v = g.2
+    while v <= g.1 + g.2 * 0.01 {
+        let d = far * v / g.1
+        for i in 0..n {
+            let (p, q) = (turn * i.to_f64(), turn * (i + 1).to_f64())
+            a.streak(x + d * p.sin(), y - d * p.cos(), x + d * q.sin(), y - d * q.cos(), 1.0, 0xD8DCE4)
+        }
+        a.words_at(x - 4.0 * sc, y - d + small * 0.3, small * 0.85, false, 2, calc.format("General", calc.Val.Num(calc.clean(v)), false, 11).s, 0x808694)
+        v += g.2
+    }
+    for i in 0..n {
+        let p = turn * i.to_f64()
+        let s = if i < names.len() { names[i].clone() } else { let no = i + 1; "$no" }
+        let k = a.cut_to(s, small, 90.0 * sc)
+        let side = if p.sin() > 0.2 { 0 } else if p.sin() < -0.2 { 2 } else { 1 }
+        a.words_at(x + (far + 6.0 * sc) * p.sin(), y - (far + 8.0 * sc) * p.cos() + small * 0.35, small, false, side, k, 0x595959)
+    }
+    for q in list {
+        let last: Option<(f64, f64)> = .None
+        for i in 0..n + 1 {
+            let k = i % n
+            let v1 = if k < q.v.len() { q.v[k] ?? 0.0 } else { 0.0 }
+            let d = far * std.f64.max(v1, 0.0) / g.1
+            let p = turn * k.to_f64()
+            let to = (x + d * p.sin(), y - d * p.cos())
+            if last is .Some(o) { a.streak(o.0, o.1, to.0, to.1, std.f64.max(2.2 * sc, 1.2), q.colour) }
+            if ch.dots { a.disc(to.0, to.1, 3.0 * sc, q.colour, 255) }
+            last = .Some(to)
+        }
+    }
+}
+
+// ---- What floats -----------------------------------------------------------------------------
+
+/// A picture's or chart's rectangle on screen.
+pub fn App.float_box(a: App, q: calc.Seat) -> Rect {
+    let sc = a.sheet_sc()
+    let l = a.col_x(q.c) + near(q.x.to_f64() * sc)
+    let t = a.row_y(q.r) + near(q.y.to_f64() * sc)
+    Rect { l, t, r: l + std.num.max(near(q.w.to_f64() * sc), 2), b: t + std.num.max(near(q.h.to_f64() * sc), 2) }
+}
+
+/// Unpacks picture `i` of the workbook the first time it is needed.
+pub fn App.sheet_picture(mut a: App, i: u64) {
+    while a.k.pics.len() <= i { a.k.pics.push(Picture { w: 0, h: 0, px: [] }) }
+    if a.k.pics[i].w != 0 || i >= a.k.w.b.blobs.len() { return }
+    // One that cannot be read is not tried again.
+    a.k.pics[i] = match read_picture(a.k.w.b.blobs[i].1) { .Some(p) => p, .None => Picture { w: -1, h: 0, px: [] } }
+}
+
+/// Draws float `i` of the sheet in a box. On paper `sc` is dots to one at 96 dots an inch.
+pub fn App.draw_float(mut a: App, i: u64, q: Rect, sc: f64) needs { Measure } {
+    let f = a.k.w.sheet().floats[i].clone()
+    let (w, h) = (std.num.min(q.w(), 6000), std.num.min(q.h(), 6000))
+    if w < 2 || h < 2 || q.r < a.cv.clip.l || q.l > a.cv.clip.r || q.b < a.cv.clip.t || q.t > a.cv.clip.b { return }
+    let key = (a.k.w.id().to_u64() + 1) << 32 | i
+    if f.chart is .Some(ch) {
+        let age = a.k.w.b.age
+        let n: u64 = 0
+        while n < a.k.drawn.len() && !(a.k.drawn[n].0 == key && a.k.drawn[n].1 == w && a.k.drawn[n].2 == h && a.k.drawn[n].3 == age) { n += 1 }
+        if n == a.k.drawn.len() {
+            let p = a.chart_picture(ch, w, h, sc)
+            a.k.drawn.retain(|d| d.0 != key && d.3 == age || d.0 != key && d.0 >> 40 != 0)
+            if a.k.drawn.len() > 24 { a.k.drawn = [] }
+            n = a.k.drawn.len()
+            a.k.drawn.push((key, w, h, age, move p))
+        }
+        a.cv.picture(q.l, q.t, a.k.drawn[n].4)
+        return
+    }
+    if f.blob != calc.NONE {
+        let b = f.blob.to_u64()
+        a.sheet_picture(b)
+        if a.k.pics[b].w <= 0 {
+            a.cv.fill(q, 0xE8EAF0)
+            a.cv.frame(q, 1, 0x9AA0AC)
+            return
+        }
+        let mark = 1u64 << 40 | b
+        let n: u64 = 0
+        while n < a.k.drawn.len() && !(a.k.drawn[n].0 == mark && a.k.drawn[n].1 == w && a.k.drawn[n].2 == h) { n += 1 }
+        if n == a.k.drawn.len() {
+            if n > 24 { a.k.drawn = [] }
+            let p = a.k.pics[b].sized(w, h)
+            n = a.k.drawn.len()
+            a.k.drawn.push((mark, w, h, 0, move p))
+        }
+        a.cv.picture(q.l, q.t, a.k.drawn[n].4)
+        return
+    }
+    if f.text != "" {
+        a.cv.fill(q, 0xFFFFFF)
+        a.cv.frame(q, 1, 0xA6ABB5)
+        let face = a.l.fonts.face("Calibri", 0)
+        let px = 14.7 * sc
+        let y = q.t.to_f64() + px * 1.2
+        let old = a.cv.limit(q)
+        for s in a.wrapped(face, px, f.text, (q.w().to_f64() - 12.0 * sc)) {
+            a.words_at(q.l.to_f64() + 6.0 * sc, y, px, false, 0, s, 0x202020)
+            y += px * 1.3
+        }
+        a.cv.clip = old
+    }
+}
+
+pub fn App.draw_floats(mut a: App) needs { Win, Measure } {
+    let sc = a.sheet_sc()
+    let n = a.k.w.sheet().floats.len()
+    let ink = a.theme().accent
+    for i in 0..n {
+        let on = a.k.float is .Some(k) && k == i
+        let seat = if on && (a.k.pull == Pull.Move || a.k.pull == Pull.Size) { a.k.float_seat } else { a.k.w.sheet().floats[i].seat }
+        let q = a.float_box(seat)
+        a.draw_float(i, q, sc)
+        if on {
+            a.cv.frame(q.pad(-2), 2, ink)
+            let g = a.px(6)
+            a.cv.round(Rect { l: q.r - g, t: q.b - g, r: q.r + g, b: q.b + g }, g, 0xFFFFFF, 0xFFFFFF)
+            a.cv.ring(Rect { l: q.r - g, t: q.b - g, r: q.r + g, b: q.b + g }, g, 2.0, ink)
+        }
+    }
+}

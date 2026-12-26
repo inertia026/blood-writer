@@ -1,0 +1,650 @@
+/// Opening one sheet of an Excel workbook: cells, rules, pictures and charts.
+namespace calc
+
+/// Pixels for a column width given in letters of the usual font.
+priv fn width_px(w: f64) -> u32 { std.f64.clamp((w * 7.0).round(), 0.0, 1800.0).to_u32() }
+
+priv fn iso_day(s: str) -> f64 {
+    if s.len() < 10 { return 0.0 }
+    let d = date_no(writer.whole(s[..4].clone()).to_i64(), writer.whole(s[5..7].clone()).to_i64(), writer.whole(s[8..10].clone()).to_i64()).to_f64()
+    if s.len() < 19 { return d }
+    d + (writer.whole(s[11..13].clone()) * 3600 + writer.whole(s[14..16].clone()) * 60 + writer.whole(s[17..19].clone())).to_f64() / 86400.0
+}
+
+/// A formula out of a file, or its text when it is one this program does not know.
+priv fn form_of(b: Book, s: str, r: u32, c: u32) -> (Ex, str) {
+    let e = read_formula(b, if s.contains("\r") { s.replace("\r\n", "\n") } else { s.clone() }, r, c) catch { _ => return (Ex.Err(E_NAME), s.clone()) }
+    if strange(b, e) { return (Ex.Err(E_NAME), s.clone()) }
+    (e, "")
+}
+
+/// Whether a formula calls a function that neither this program nor the workbook has.
+pub fn strange(b: Book, e: Ex) -> bool {
+    match e {
+        .Named { name, a } => {
+            for x in a { if strange(b, x) { return true } }
+            for n in b.names { if writer.same_name(n.name, name) { return false } }
+            true
+        }
+        .Call { f, a } => {
+            // What LET names may be called too.
+            let k = FUNCS[f.to_u64()]
+            if k.0 == "LET" || k.0 == "LAMBDA" { return false }
+            for x in a { if strange(b, x) { return true } }
+            false
+        }
+        .Apply { f, a } => {
+            for x in a { if strange(b, x) { return true } }
+            strange(b, f)
+        }
+        .Un { op, x } => strange(b, x)
+        .Bin { op, l, r } => strange(b, l) || strange(b, r)
+        _ => false
+    }
+}
+
+priv fn op_no(s: str) -> u8 { match s { "between" => 1, "notBetween" => 2, "equal" => 3, "notEqual" => 4, "greaterThan" => 5, "lessThan" => 6, "greaterThanOrEqual" => 7, "lessThanOrEqual" => 8, _ => 0 } }
+
+/// What a shared formula was, and where.
+priv struct Shared { no: u32, ex: Ex, raw: str, r: u32, c: u32 }
+
+pub fn read_sheet(mut b: Book, mut p: Shop, z: writer.Zip, at: u64, path: str) fails { writer.BadPack } {
+    let l = ties(z, path)?
+    let id = b.sheets[at].id
+    let x = writer.Xml.of(z.read(path)?)
+    let shared: Vec<Shared> = []
+    // Blocks filled by one formula: their cells hold results only.
+    let blocks: Vec<(Zone, u32)> = []
+    let next_row: u32 = 0
+    let next_col: u32 = 0
+    let cond = Cond {}
+    let check = Check {}
+    let zones: Vec<Zone> = []
+    // Which formula or text inside a rule comes next.
+    let nth: u32 = 0
+    let rule = Rule { col: 0 }
+    let conds: Vec<(i64, Cond)> = []
+    let rank: i64 = 0
+    let extra = false
+    while x.next()? is .Some(t) {
+        if !starts(t) {
+            if t.kind == writer.Mark.Close {
+                if x.is(t, "cfRule") { if cond.zones.len() > 0 && !(cond.kind == 255) { conds.push((rank, std.mem.replace(mut cond, Cond {}))) } } else if x.is(t, "dataValidation") { if check.zones.len() > 0 { b.sheets[at].checks.push(std.mem.replace(mut check, Check {})) } } else if x.is(t, "filterColumn") {
+                    if b.sheets[at].filter is .Some(f) {
+                        let q = Filter { zone: f.zone, rules: f.rules.clone() }
+                        q.rules.push(std.mem.replace(mut rule, Rule { col: 0 }))
+                        b.sheets[at].filter = .Some(move q)
+                    }
+                } else if x.is(t, "extLst") { extra = false }
+            }
+            continue
+        }
+        let n = x.name(t)
+        match n {
+            "row" => {
+                let r = count(x.attr(t, "r"), next_row + 1)
+                if r == 0 || r > ROWS { fail writer.BadPack {} }
+                r -= 1
+                next_row = r + 1
+                next_col = 0
+                let i = b.sheets[at].row_mut(r)
+                let ht = x.attr(t, "ht")
+                if ht != "" && yes(x.attr(t, "customHeight")) { b.sheets[at].rows[i].h = std.num.max(std.f64.clamp(real(ht, 15.0) * 20.0, 0.0, 8192.0).to_u32(), 1) }
+                if yes(x.attr(t, "hidden")) { b.sheets[at].rows[i].hide = true }
+                b.sheets[at].rows[i].level = std.num.min(count(x.attr(t, "outlineLevel"), 0), 7).to_u8()
+                if yes(x.attr(t, "customFormat")) { b.sheets[at].rows[i].look = p.look_of(x.attr(t, "s")) }
+                // The usual height may also be stated; long text sets its own.
+                if ht != "" && b.sheets[at].rows[i].h == 0 {
+                    let v = std.f64.clamp(real(ht, 15.0) * 20.0, 0.0, 8192.0).to_u32()
+                    if v > b.sheets[at].def_h + 40 || v + 40 < b.sheets[at].def_h { b.sheets[at].rows[i].h = std.num.max(v, 1) }
+                }
+            }
+            "c" => {
+                let place = x.attr(t, "r")
+                let (r, c) = (std.num.max(next_row, 1) - 1, next_col)
+                if place != "" {
+                    let .Some(q) = area(place, id) else { fail writer.BadPack {} }
+                    r = q.r0
+                    c = q.c0
+                }
+                if c >= COLS || r >= ROWS { fail writer.BadPack {} }
+                next_col = c + 1
+                read_cell(mut b, mut p, mut x, t, at, r, c, mut shared, mut blocks)?
+            }
+            "col" => {
+                let (from, to) = (count(x.attr(t, "min"), 1), count(x.attr(t, "max"), 1))
+                if from == 0 { continue }
+                let w = x.attr(t, "width")
+                let k = Col { w: if w == "" { 0 } else { std.num.max(width_px(real(w, 9.14)), 1) }, look: p.look_of(x.attr(t, "style")), hide: yes(x.attr(t, "hidden")), level: std.num.min(count(x.attr(t, "outlineLevel"), 0), 7).to_u8() }
+                if real(w, 9.0) == 0.0 { k.hide = true }
+                for c in from - 1..std.num.min(to, COLS) {
+                    let i = b.sheets[at].col_mut(c)
+                    b.sheets[at].cols[i] = k
+                }
+            }
+            "sheetFormatPr" => {
+                let w = x.attr(t, "defaultColWidth")
+                let base = x.attr(t, "baseColWidth")
+                if w != "" { b.sheets[at].def_w = std.num.max(width_px(real(w, 9.14)), 8) } else if base != "" { b.sheets[at].def_w = (std.num.min(count(base, 8), 255) * 7 + 5 + 7) / 8 * 8 }
+                b.sheets[at].def_h = std.f64.clamp(real(x.attr(t, "defaultRowHeight"), 15.0) * 20.0, 60.0, 8192.0).to_u32()
+            }
+            "tabColor" => { b.sheets[at].tab = p.color(x, t) ?? NONE }
+            "sheetView" => {
+                b.sheets[at].lines = x.attr(t, "showGridLines") != "0"
+                b.sheets[at].heads = x.attr(t, "showRowColHeaders") != "0"
+                b.sheets[at].zeros = x.attr(t, "showZeros") != "0"
+                b.sheets[at].zoom = std.num.clamp(count(x.attr(t, "zoomScale"), 100), 10, 400)
+                if area(x.attr(t, "topLeftCell"), id) is .Some(q) {
+                    b.sheets[at].top = q.r0
+                    b.sheets[at].left = q.c0
+                }
+            }
+            "pane" => {
+                if x.attr(t, "state").starts_with("frozen") {
+                    b.sheets[at].froze_c = std.num.min(real(x.attr(t, "xSplit"), 0.0).to_u32(), COLS - 1)
+                    b.sheets[at].froze_r = std.num.min(real(x.attr(t, "ySplit"), 0.0).to_u32(), ROWS - 1)
+                    // Counted from the first row and column in view.
+                    b.sheets[at].froze_r += b.sheets[at].top
+                    b.sheets[at].froze_c += b.sheets[at].left
+                }
+                if area(x.attr(t, "topLeftCell"), id) is .Some(q) {
+                    b.sheets[at].top = q.r0
+                    b.sheets[at].left = q.c0
+                }
+            }
+            "selection" => if area(x.attr(t, "activeCell"), id) is .Some(q) {
+                b.sheets[at].cur_r = q.r0
+                b.sheets[at].cur_c = q.c0
+            }
+            "sheetProtection" => { b.sheets[at].lock = yes(x.attr(t, "sheet")) }
+            "mergeCell" => if area(x.attr(t, "ref"), id) is .Some(q) { if !q.one() && b.sheets[at].merges.len() < 100000 { b.sheets[at].merges.push(q) } }
+            "conditionalFormatting" => { zones = areas(x.attr(t, "sqref"), id) }
+            "cfRule" => {
+                rank = std.num.parse_i64(x.attr(t, "priority")) catch { _ => 100000 }
+                nth = 0
+                cond = p.condition(x, t, if extra { [] } else { zones })
+                if t.kind == writer.Mark.Empty && cond.zones.len() > 0 && cond.kind != 255 { conds.push((rank, std.mem.replace(mut cond, Cond {}))) }
+            }
+            "iconSet" => { cond.text = if x.attr(t, "iconSet") == "" { "3TrafficLights1" } else { x.attr(t, "iconSet") }
+                cond.low = yes(x.attr(t, "reverse"))
+                cond.percent = x.attr(t, "showValue") == "0"
+            }
+            "dataBar" => { cond.percent = x.attr(t, "showValue") == "0" }
+            "cfvo" => {
+                let k: u8 = match x.attr(t, "type") { "min" | "autoMin" => 0, "max" | "autoMax" => 1, "num" => 2, "percent" => 3, "percentile" => 4, _ => 5 }
+                let v = x.attr(t, "val")
+                let q = if cond.zones.len() > 0 { cond.zones[0] } else { zone_of(id, 0, 0) }
+                cond.stops.push(Stop { kind: k, ex: if v == "" { .Skip } else { form_of(b, v, q.r0, q.c0).0 } })
+            }
+            "color" => if cond.stops.len() > 0 {
+                let v = p.color(x, t) ?? 0x638EC6
+                if cond.kind == 7 { for i in 0..cond.stops.len() { cond.stops[i].color = v } } else if nth.to_u64() < cond.stops.len() {
+                    cond.stops[nth.to_u64()].color = v
+                    nth += 1
+                }
+            }
+            "formula" => {
+                let s = inside(mut x)?
+                let q = if cond.zones.len() > 0 { cond.zones[0] } else { zone_of(id, 0, 0) }
+                let e = form_of(b, s, q.r0, q.c0)
+                if e.1 != "" { cond.kind = 255 }
+                if nth == 0 { cond.a = move e.0 } else { cond.b = move e.0 }
+                nth += 1
+            }
+            "dataValidation" => {
+                if extra { p.lose("drop-down lists taken from other sheets") }
+                nth = 0
+                check = Check { zones: areas(x.attr(t, "sqref"), id), kind: match x.attr(t, "type") { "whole" => 1, "decimal" => 2, "list" => 3, "date" => 4, "time" => 5, "textLength" => 6, "custom" => 7, _ => 0 }, op: std.num.max(op_no(x.attr(t, "operator")), 1), blank: yes(x.attr(t, "allowBlank")), style: if x.attr(t, "showErrorMessage") != "1" { 3 } else { match x.attr(t, "errorStyle") { "warning" => 1, "information" => 2, _ => 0 } }, title: x.attr(t, "errorTitle"), say: x.attr(t, "error"), hint_title: x.attr(t, "promptTitle"), hint: x.attr(t, "prompt") }
+                if t.kind == writer.Mark.Empty && check.zones.len() > 0 { b.sheets[at].checks.push(std.mem.replace(mut check, Check {})) }
+            }
+            "formula1" | "formula2" => {
+                let s = inside(mut x)?
+                let q = if check.zones.len() > 0 { check.zones[0] } else { zone_of(id, 0, 0) }
+                let e = form_of(b, s, q.r0, q.c0)
+                if e.1 != "" { check.kind = 0 }
+                if n == "formula1" { check.a = move e.0 } else { check.b = move e.0 }
+            }
+            "sqref" => {
+                // Newer rules give their cells after their formulas.
+                let q = areas(inside(mut x)?, id)
+                if check.zones.len() == 0 && check.kind != 0 { check.zones = move q }
+            }
+            "f" => {
+                let s = inside(mut x)?
+                if extra && check.kind != 0 { if check.a is .Skip { check.a = form_of(b, s, 0, 0).0 } else { check.b = form_of(b, s, 0, 0).0 } }
+            }
+            "extLst" => { extra = t.kind == writer.Mark.Open }
+            "sparklineGroups" => p.lose("small charts inside cells (sparklines)")
+            "hyperlink" => {
+                let q = area(x.attr(t, "ref"), id)
+                let url = if x.attr(t, "location") != "" && x.attr(t, "id") == "" { "#${x.attr(t, "location")}" } else if tied(l, x.attr(t, "id")) is .Some(i) { l[i].to.clone() } else { "" }
+                if q is .Some(w) { if safe_link(url) { b.sheets[at].links.push(Link { zone: w, url }) } else if url != "" { p.lose("links to programs or files on a disk") } }
+            }
+            "autoFilter" => if area(x.attr(t, "ref"), id) is .Some(q) { b.sheets[at].filter = .Some(Filter { zone: q }) }
+            "filterColumn" => { rule = Rule { col: count(x.attr(t, "colId"), 0) } }
+            "filters" => if yes(x.attr(t, "blank")) { rule.keep.push("") }
+            "filter" => rule.keep.push(x.attr(t, "val"))
+            "customFilters" => { rule.both = yes(x.attr(t, "and")) }
+            "customFilter" => {
+                let o = std.num.max(op_no(x.attr(t, "operator")), 3)
+                if rule.op == 0 {
+                    rule.op = o
+                    rule.a = x.attr(t, "val")
+                } else {
+                    rule.op2 = o
+                    rule.b = x.attr(t, "val")
+                }
+            }
+            "pageMargins" => { b.sheets[at].margin = [inch(x.attr(t, "left")), inch(x.attr(t, "right")), inch(x.attr(t, "top")), inch(x.attr(t, "bottom"))] }
+            "pageSetup" => {
+                b.sheets[at].wide = x.attr(t, "orientation") == "landscape"
+                b.sheets[at].paper = count(x.attr(t, "paperSize"), 1)
+                b.sheets[at].scale = std.num.clamp(count(x.attr(t, "scale"), 100), 10, 400)
+                if b.sheets[at].fit_w != 0 {
+                    b.sheets[at].fit_w = count(x.attr(t, "fitToWidth"), 1)
+                    b.sheets[at].fit_h = count(x.attr(t, "fitToHeight"), 1)
+                }
+            }
+            "pageSetUpPr" => if yes(x.attr(t, "fitToPage")) {
+                b.sheets[at].fit_w = 1
+                b.sheets[at].fit_h = 1
+            }
+            "printOptions" => { b.sheets[at].print_lines = yes(x.attr(t, "gridLines")) }
+            "oddHeader" => if t.kind == writer.Mark.Open { b.sheets[at].head = inside(mut x)? }
+            "oddFooter" => if t.kind == writer.Mark.Open { b.sheets[at].foot = inside(mut x)? }
+            "drawing" => if tied(l, x.attr(t, "id")) is .Some(i) { if !l[i].out && z.has(l[i].to) { read_drawing(mut b, mut p, z, at, l[i].to)? } }
+            "oleObjects" => p.lose("embedded objects (removed for safety)")
+            "controls" => p.lose("form controls")
+            _ => {}
+        }
+    }
+    conds.sort_by { u, v => if u.0 < v.0 { .Less } else if u.0 > v.0 { .Greater } else { .Equal } }
+    for k in move conds { b.sheets[at].conds.push(k.1.clone()) }
+    gather_blocks(mut b, at, blocks)
+    for t in l { if t.kind == "comments" && !t.out && z.has(t.to) { read_notes(mut b, at, z.read(t.to)?)? } }
+    // Colours that tables give their cells are drawn, so nothing is stored for them.
+    b.sheets[at].trim()
+    if b.sheets[at].filter is .None { for t in b.tables { if t.zone.s == id && t.heads {
+        let q = t.zone
+        if t.totals && q.r1 > q.r0 { q.r1 -= 1 }
+        for r in q.r0 + 1..q.r1 + 1 { if r.to_u64() < b.sheets[at].rows.len() && b.sheets[at].rows[r.to_u64()].hide {
+            b.sheets[at].filter = .Some(Filter { zone: q })
+            break
+        } }
+    } } }
+    mark_sifted(mut b, at)
+}
+
+/// What a formula filled belongs to the formula.
+pub fn gather_blocks(mut b: Book, at: u64, blocks: Vec<(Zone, u32)>) {
+    for q in blocks {
+        let (z0, f) = q
+        let v: Vec<Val> = []
+        for r in z0.r0..z0.r1 + 1 { for c in z0.c0..z0.c1 + 1 {
+            if r == z0.r0 && c == z0.c0 {
+                v.push(b.saved[f.to_u64() - 1].clone())
+                continue
+            }
+            let i = if r.to_u64() < b.sheets[at].rows.len() { b.sheets[at].rows[r.to_u64()].seek(c) } else { (0u64, false) }
+            if i.1 { v.push(std.mem.replace(mut b.sheets[at].rows[r.to_u64()].cells[i.0].v, .Empty)) } else { v.push(.Empty) }
+        } }
+        b.saved[f.to_u64() - 1] = grid(z0.w(), z0.h(), move v)
+    }
+}
+
+/// Rows a filter hides are not hidden by hand.
+pub fn mark_sifted(mut b: Book, at: u64) {
+    if b.sheets[at].filter is .Some(f) {
+        let q = f.zone
+        for r in q.r0 + 1..q.r1 + 1 {
+            let i = r.to_u64()
+            if i >= b.sheets[at].rows.len() { break }
+            if b.sheets[at].rows[i].hide {
+                b.sheets[at].rows[i].hide = false
+                b.sheets[at].rows[i].sift = true
+            }
+        }
+    }
+}
+
+priv fn inch(s: str) -> u32 { std.f64.clamp(real(s, 0.7) * 1440.0, 0.0, 14400.0).to_u32() }
+
+pub fn safe_link(url: str) -> bool {
+    let low = fold_str(url)
+    low.starts_with("http://") || low.starts_with("https://") || low.starts_with("mailto:") || low.starts_with("#")
+}
+
+pub fn Shop.look_of(p: Shop, s: str) -> u32 {
+    let i = count(s, 0).to_u64()
+    if i < p.looks.len() { p.looks[i] } else { 0 }
+}
+
+pub fn Shop.condition(mut p: Shop, x: writer.Xml, t: writer.Bit, zones: Vec<Zone>) -> Cond {
+    let k = Cond { zones: zones.clone() }
+    k.kind = match x.attr(t, "type") { "cellIs" => 0, "expression" => 1, "top10" => 2, "aboveAverage" => 3, "duplicateValues" => 4, "uniqueValues" => 5, "colorScale" => 6, "dataBar" => 7, "iconSet" => 8, "containsText" => 9, "containsBlanks" => 10, "notContainsBlanks" => 11, "containsErrors" => 12, "notContainsErrors" => 13, "notContainsText" => 14, "beginsWith" => 15, "endsWith" => 16, "timePeriod" => 17, _ => 255 }
+    k.op = op_no(x.attr(t, "operator"))
+    k.text = x.attr(t, if k.kind == 17 { "timePeriod" } else { "text" })
+    k.rank = count(x.attr(t, "rank"), 10)
+    k.percent = yes(x.attr(t, "percent"))
+    k.low = yes(x.attr(t, "bottom")) || x.attr(t, "aboveAverage") == "0"
+    k.equal = yes(x.attr(t, "equalAverage"))
+    k.halt = yes(x.attr(t, "stopIfTrue"))
+    let d = x.attr(t, "dxfId")
+    if d != "" && count(d, 0).to_u64() < p.dxfs.len() { k.tint = p.dxfs[count(d, 0).to_u64()] }
+    k
+}
+
+priv fn read_cell(mut b: Book, mut p: Shop, mut x: writer.Xml, t: writer.Bit, at: u64, r: u32, c: u32, mut shared: Vec<Shared>, mut blocks: Vec<(Zone, u32)>) fails { writer.BadPack } {
+    let look = p.look_of(x.attr(t, "s"))
+    let kind = x.attr(t, "t")
+    let live = x.attr(t, "cm") != ""
+    let v: Val = .Empty
+    let f: u32 = 0
+    let id = b.sheets[at].id
+    if t.kind == writer.Mark.Open {
+        let deep: u32 = 0
+        while x.next()? is .Some(u) {
+            if u.kind == writer.Mark.Close {
+                if deep == 0 { break }
+                deep -= 1
+                continue
+            }
+            if u.kind == writer.Mark.Empty && x.is(u, "f") && x.attr(u, "t") == "shared" { f = follow(mut b, shared, count(x.attr(u, "si"), 0), r, c) }
+            if u.kind != writer.Mark.Open { continue }
+            if x.is(u, "v") {
+                let s = inside(mut x)?
+                v = match kind {
+                    "s" => {
+                        let i = count(s.trim().clone(), 0).to_u64()
+                        if i < p.texts.len() { Val.Text(p.texts[i].clone()) } else { .Empty }
+                    }
+                    "str" => Val.Text(unescape(s))
+                    "b" => Val.Bool(yes(s))
+                    "e" => {
+                        let k = error_no(s)
+                        Val.Err(if k == 0 { E_VALUE } else { k })
+                    }
+                    "d" => Val.Num(iso_day(s) - (if b.mac { 1462.0 } else { 0.0 }))
+                    _ => if s == "" { .Empty } else { Val.Num(real(s.trim().clone(), 0.0)) }
+                }
+                if v is .Num(n) { if !n.is_finite() { v = Val.Err(E_NUM) } }
+            } else if x.is(u, "is") { v = Val.Text(inline_text(mut x)?) } else if x.is(u, "f") {
+                let (how, no, span) = (x.attr(u, "t"), count(x.attr(u, "si"), 0), x.attr(u, "ref"))
+                let s = inside(mut x)?
+                if how == "dataTable" {
+                    p.lose("what-if tables (their results are kept)")
+                    continue
+                }
+                if how == "shared" && s == "" {
+                    f = follow(mut b, shared, no, r, c)
+                    continue
+                }
+                let e = form_of(b, s, r, c)
+                if e.1 != "" && risky(e.1) {
+                    p.lose("formulas that reach outside the workbook (removed for safety)")
+                    continue
+                }
+                if how == "shared" { shared.push(Shared { no, ex: e.0.clone(), raw: e.1.clone(), r, c }) }
+                let k = Form { ex: e.0.clone(), raw: e.1.clone(), mode: 0 }
+                if how == "array" {
+                    let q = area(span, id) ?? zone_of(id, r, c)
+                    k.mode = if live { 1 } else { 2 }
+                    k.w = q.w()
+                    k.h = q.h()
+                    f = b.add_form(move k)
+                    if !q.one() && q.r0 == r && q.c0 == c && q.h().to_u64() * q.w().to_u64() < 4000000 { blocks.push((q, f)) }
+                } else { f = b.add_form(move k) }
+            } else { deep += 1 }
+        }
+    }
+    if f != 0 {
+        while b.saved.len() < f.to_u64() { b.saved.push(.Empty) }
+        b.saved[f.to_u64() - 1] = std.mem.replace(mut v, .Empty)
+    }
+    place_cell(mut b, at, r, c, look, move v, f)
+}
+
+pub fn place_cell(mut b: Book, at: u64, r: u32, c: u32, look: u32, move v: Val, f: u32) {
+    if v is .Empty && f == 0 && look == b.sheets[at].under(r, c) { return }
+    let i = b.sheets[at].row_mut(r)
+    // Cells nearly always come in order.
+    let k = Slot { col: c, look, v: move v, f }
+    let n = b.sheets[at].rows[i].cells.len()
+    if n == 0 || b.sheets[at].rows[i].cells[n - 1].col < c { b.sheets[at].rows[i].cells.push(move k) } else {
+        let j = b.sheets[at].make(r, c)
+        b.sheets[at].rows[i].cells[j] = move k
+    }
+}
+
+/// The formula that repeats shared formula `no` here.
+priv fn follow(mut b: Book, shared: Vec<Shared>, no: u32, r: u32, c: u32) -> u32 {
+    let i = shared.len()
+    while i > 0 {
+        i -= 1
+        if shared[i].no == no {
+            let s = shared[i]
+            return b.add_form(Form { ex: shifted(s.ex, r.to_i64() - s.r.to_i64(), c.to_i64() - s.c.to_i64()), raw: if s.raw == "" { "" } else { "#REF!" }, mode: 0 })
+        }
+    }
+    0
+}
+
+priv fn inline_text(mut x: writer.Xml) -> str fails { writer.BadPack } {
+    let o = ""
+    let deep: u32 = 0
+    let into = false
+    while x.next()? is .Some(t) { match t.kind {
+        .Text | .Raw => if into { o.push(x.text(t)) }
+        .Open => {
+            deep += 1
+            into = x.is(t, "t")
+        }
+        .Close => {
+            if deep == 0 { break }
+            deep -= 1
+            into = false
+        }
+        .Empty => {}
+    } }
+    unescape(move o)
+}
+
+priv fn read_notes(mut b: Book, at: u64, move d: Vec<u8>) fails { writer.BadPack } {
+    let x = writer.Xml.of(move d)
+    let who: Vec<str> = []
+    let id = b.sheets[at].id
+    while x.next()? is .Some(t) {
+        if t.kind != writer.Mark.Open { continue }
+        if x.is(t, "author") { who.push(inside(mut x)?) } else if x.is(t, "comment") {
+            let (place, w) = (x.attr(t, "ref"), count(x.attr(t, "authorId"), 0).to_u64())
+            let s = inline_text(mut x)?
+            if area(place, id) is .Some(q) { b.sheets[at].notes.push(Note { r: q.r0, c: q.c0, who: if w < who.len() { who[w].clone() } else { "" }, text: s }) }
+        }
+    }
+}
+
+// ---- Pictures and charts ---------------------------------------------------------------------
+
+/// Pixels from the units drawings use.
+priv fn emu(s: str) -> i32 { std.f64.clamp(real(s, 0.0) / 9525.0, -100000.0, 100000.0).round().to_i32() }
+
+/// A row's height in pixels at 96 dots an inch as far as the file says.
+pub fn Sheet.row_px(s: Sheet, r: u32) -> u32 {
+    if r.to_u64() < s.rows.len() {
+        let w = s.rows[r.to_u64()]
+        if w.hide || w.sift { return 0 }
+        if w.h != 0 { return (w.h + 7) / 15 }
+        if w.fit != 0 { return w.fit }
+    }
+    (s.def_h + 7) / 15
+}
+
+priv fn read_drawing(mut b: Book, mut p: Shop, z: writer.Zip, at: u64, path: str) fails { writer.BadPack } {
+    let l = ties(z, path)?
+    let x = writer.Xml.of(z.read(path)?)
+    let from = (0u32, 0u32, 0i32, 0i32)
+    let to = (0u32, 0u32, 0i32, 0i32)
+    let two = false
+    let size = (0i32, 0i32)
+    let end = false
+    let text = ""
+    let (pic, chart, shape) = ("", "", false)
+    while x.next()? is .Some(t) {
+        if t.kind == writer.Mark.Close {
+            if x.is(t, "twoCellAnchor") || x.is(t, "oneCellAnchor") || x.is(t, "absoluteAnchor") {
+                let seat = Seat { r: from.0, c: from.1, x: from.3, y: from.2, w: size.0, h: size.1 }
+                if two {
+                    let (w, h) = (0i32, 0i32)
+                    for c in from.1..std.num.min(to.1, from.1 + 2000) { w += b.sheets[at].col_w(c).to_i32() }
+                    for r in from.0..std.num.min(to.0, from.0 + 5000) { h += b.sheets[at].row_px(r).to_i32() }
+                    seat.w = w + to.3 - from.3
+                    seat.h = h + to.2 - from.2
+                }
+                seat.w = std.num.clamp(seat.w, 4, 20000)
+                seat.h = std.num.clamp(seat.h, 4, 20000)
+                if chart != "" { if tied(l, chart) is .Some(i) { if !l[i].out && z.has(l[i].to) {
+                    let c = read_chart(b, p, z.read(l[i].to)?)?
+                    if c.series.len() > 0 { b.sheets[at].floats.push(Float { seat, chart: .Some(move c) }) } else { p.lose("some kinds of charts") }
+                } } } else if pic != "" { if tied(l, pic) is .Some(i) { if !l[i].out && z.has(l[i].to) {
+                    let data = writer.plain_picture(z.read(l[i].to)?)
+                    let kind = writer.image_kind(data)
+                    if kind == 0 { p.lose("pictures that are not PNG or JPEG") } else {
+                        let n = b.blob_id(kind, move data)
+                        b.sheets[at].floats.push(Float { seat, blob: n })
+                    }
+                } } } else if shape {
+                    if text.trim() != "" { b.sheets[at].floats.push(Float { seat, text: text.trim().clone() }) } else { p.lose("drawn shapes") }
+                }
+            } else if x.is(t, "p") { text.push("\n") }
+            continue
+        }
+        if !starts(t) { continue }
+        match x.name(t) {
+            "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor" => {
+                two = x.is(t, "twoCellAnchor")
+                from = (0, 0, 0, 0)
+                to = from
+                size = (0, 0)
+                pic = ""
+                chart = ""
+                text = ""
+                shape = false
+            }
+            "from" => { end = false }
+            "to" => { end = true }
+            "col" | "row" | "colOff" | "rowOff" => {
+                let n = x.name(t)
+                let s = inside(mut x)?.trim().clone()
+                let q = if end { to } else { from }
+                match n { "col" => { q.1 = std.num.min(count(s, 0), COLS - 1) }, "row" => { q.0 = std.num.min(count(s, 0), ROWS - 1) }, "colOff" => { q.3 = emu(s) }, _ => { q.2 = emu(s) } }
+                if end { to = q } else { from = q }
+            }
+            "pos" => { from = (0, 0, emu(x.attr(t, "y")), emu(x.attr(t, "x"))) }
+            "ext" => if x.attr(t, "cx") != "" && size.0 == 0 { size = (emu(x.attr(t, "cx")), emu(x.attr(t, "cy"))) }
+            "blip" => if pic == "" { pic = x.attr(t, "embed") }
+            "chart" => { chart = x.attr(t, "id") }
+            "sp" | "cxnSp" => { shape = true }
+            "t" => text.push(inside(mut x)?)
+            _ => {}
+        }
+    }
+}
+
+pub fn Book.blob_id(mut b: Book, kind: u32, move data: Vec<u8>) -> u32 {
+    for i in 0..b.blobs.len() { if b.blobs[i].1.len() == data.len() && b.blobs[i].1 == data { return i.to_u32() } }
+    b.blobs.push((kind, move data))
+    (b.blobs.len() - 1).to_u32()
+}
+
+/// A chart of a Word document, which stands on the values kept with it.
+pub fn chart_alone(move d: Vec<u8>) -> Chart fails { writer.BadPack } { read_chart(Book.bare(), Shop { alone: true }, move d)? }
+
+priv fn read_chart(b: Book, p: Shop, move d: Vec<u8>) -> Chart fails { writer.BadPack } {
+    let x = writer.Xml.of(move d)
+    let c = Chart { legend: 0 }
+    let first = true
+    let kind: u8 = 0
+    let s = Series {}
+    let open: Vec<str> = []
+    // Values kept in the chart, for when what it was drawn from is out of reach.
+    let kept: Vec<Val> = []
+    let ref_ex: Option<Ex> = .None
+    let title = ""
+    let axis_title = ""
+    while x.next()? is .Some(t) {
+        if t.kind == writer.Mark.Text || t.kind == writer.Mark.Raw { continue }
+        let n = x.name(t)
+        if t.kind == writer.Mark.Close {
+            let _ = open.pop() catch { _ => "" }
+            match n {
+                "cat" | "xVal" | "val" | "yVal" | "tx" | "bubbleSize" => if open.len() > 0 && open[open.len() - 1] == "ser" {
+                    let e = if ref_ex is .Some(e) { e.clone() } else if kept.len() > 0 { Ex.Grid([Grid { w: 1, h: kept.len().to_u32(), v: kept.clone() }]) } else { Ex.Skip }
+                    match n { "cat" | "xVal" => { s.cats = move e }, "tx" => { s.name = if e is .Grid(g) { if kept.len() > 0 { if kept[0] is .Text(w) { Ex.Str(w.clone()) } else { Ex.Skip } } else { Ex.Skip } } else { e } }, "bubbleSize" => { s.size = move e }, _ => { s.vals = move e } }
+                    ref_ex = .None
+                    kept = []
+                }
+                "ser" => if c.series.len() < 255 { c.series.push(std.mem.replace(mut s, Series {})) }
+                "title" => {
+                    if title == "" { for w in kept { if w is .Text(q) { title.push(q) } } }
+                    if open.len() > 0 && open[open.len() - 1] == "chart" { c.title = title.trim().clone() } else if open.len() > 0 && open[open.len() - 1] == "catAx" || open.len() > 0 && open[open.len() - 1] == "dateAx" { c.xname = title.trim().clone() } else if open.len() > 0 && open[open.len() - 1] == "valAx" { if kind == 5 && c.xname == "" && axis_title == "" {
+                        c.xname = title.trim().clone()
+                        axis_title = "x"
+                    } else { c.yname = title.trim().clone() } }
+                    title = ""
+                    ref_ex = .None
+                    kept = []
+                }
+                _ => {}
+            }
+            continue
+        }
+        let k: u8 = match n { "barChart" | "bar3DChart" => 0, "lineChart" | "line3DChart" | "stockChart" => 2, "pieChart" | "pie3DChart" | "ofPieChart" => 3, "areaChart" | "area3DChart" | "surfaceChart" => 4, "scatterChart" => 5, "doughnutChart" => 6, "radarChart" => 7, "bubbleChart" => 8, _ => 255 }
+        if k != 255 {
+            kind = k
+            if first { c.kind = k }
+            first = false
+        }
+        let up = if open.len() > 0 { open[open.len() - 1].clone() } else { "" }
+        match n {
+            "barDir" => if x.attr(t, "val") == "bar" {
+                kind = 1
+                if c.series.len() == 0 { c.kind = 1 }
+            }
+            "grouping" => { c.stack = match x.attr(t, "val") { "stacked" => 1, "percentStacked" => 2, _ => 0 } }
+            "ser" => { s = Series { kind: if kind == c.kind { 255 } else { kind } } }
+            "srgbClr" | "schemeClr" => if (up == "solidFill" || up == "gs") && open.len() > 2 && s.color == NONE {
+                let q = open[if up == "gs" { std.num.max(open.len(), 5) - 5 } else { open.len() - 3 }]
+                if q == "ser" || (open.len() > 3 && q == "spPr" && open[open.len() - 4] == "ser") { s.color = if n == "srgbClr" { hex(x.attr(t, "val")) ?? NONE } else { p.scheme(x.attr(t, "val")) } }
+            }
+            "legend" => { c.legend = 1 }
+            "legendPos" => { c.legend = match x.attr(t, "val") { "b" => 2, "t" => 3, "l" => 4, _ => 1 } }
+            "showVal" | "showPercent" => if x.attr(t, "val") == "1" { c.labels = true }
+            "smooth" => if x.attr(t, "val") != "0" { c.smooth = true }
+            "symbol" => if x.attr(t, "val") == "none" && kind == 2 { c.dots = false }
+            "f" => if t.kind == writer.Mark.Open {
+                let w = inside(mut x)?
+                let e = form_of(b, w, 0, 0)
+                if e.1 == "" && !p.alone { if up != "" { ref_ex = .Some(e.0.clone()) } }
+                continue
+            }
+            "v" => if t.kind == writer.Mark.Open {
+                let w = inside(mut x)?
+                let number = open.len() > 1 && (open[open.len() - 2] == "numCache" || open[open.len() - 2] == "numLit")
+                if kept.len() < 100000 { kept.push(if number { Val.Num(real(w.trim().clone(), 0.0)) } else { Val.Text(w) }) }
+                continue
+            }
+            "t" => if t.kind == writer.Mark.Open {
+                title.push(inside(mut x)?)
+                continue
+            }
+            _ => {}
+        }
+        if t.kind == writer.Mark.Open { open.push(n) }
+    }
+    c
+}
+
+pub fn Shop.scheme(p: Shop, s: str) -> u32 {
+    let i: u64 = match s { "bg1" | "lt1" => 0, "tx1" | "dk1" => 1, "bg2" | "lt2" => 2, "tx2" | "dk2" => 3, "accent1" => 4, "accent2" => 5, "accent3" => 6, "accent4" => 7, "accent5" => 8, "accent6" => 9, _ => 99 }
+    if i < p.theme.len() { p.theme[i] } else { NONE }
+}

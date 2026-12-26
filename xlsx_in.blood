@@ -1,0 +1,513 @@
+/// Opening Excel workbooks (XLSX, XLSM, XLTX). Macros, links to other files, data connections and
+/// embedded programs are never looked at, let alone run.
+namespace calc
+
+/// The parts of a workbook that its sheets share.
+pub struct Shop {
+    /// Texts, by number.
+    texts: Vec<str> = []
+    /// The look of each cell style.
+    looks: Vec<u32> = []
+    dxfs: Vec<Tint> = []
+    /// Colours of the theme, light first as files count them.
+    theme: Vec<u32> = [0xFFFFFF, 0, 0xE7E6E6, 0x44546A, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72]
+    lost: Vec<str> = []
+    /// Whether there are no cells behind what is read.
+    alone: bool = false
+}
+
+/// Id, target and kind of what a part refers to, and whether it is outside the file.
+priv struct Tie { id: str, to: str, kind: str, out: bool }
+
+pub fn Shop.lose(mut p: Shop, what: str) {
+    for x in p.lost { if x == what { return } }
+    p.lost.push(what.clone())
+}
+
+pub fn read_xlsx(bytes: [u8]) -> Book fails { writer.BadFile } {
+    try { read_parts(bytes)? } catch {
+        _ => fail writer.BadFile { why: "This is not an Excel workbook, or it is damaged or password-protected." }
+    }
+}
+
+/// Where a part named in another part is: `to` from the folder of `from`.
+priv fn path_of(from: str, to: str) -> str {
+    if to.starts_with("/") { return to[1..].clone() }
+    let at = last_byte(from, '/')
+    let dir = if at is .Some(i) { from[..i].clone() } else { "" }
+    let rest = to.clone()
+    while rest.starts_with("../") {
+        rest = rest[3..].clone()
+        dir = if last_byte(dir, '/') is .Some(i) { dir[..i].clone() } else { "" }
+    }
+    if rest.starts_with("./") { rest = rest[2..].clone() }
+    if dir == "" { rest } else { "${dir}/${rest}" }
+}
+
+priv fn last_byte(s: str, c: u8) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == c { return .Some(i) }
+    }
+    .None
+}
+
+/// What the part at `path` refers to.
+priv fn ties(z: writer.Zip, path: str) -> Vec<Tie> fails { writer.BadPack } {
+    let at = if last_byte(path, '/') is .Some(i) { i + 1 } else { 0u64 }
+    let name = "${path[..at]}_rels/${path[at..]}.rels"
+    let out: Vec<Tie> = []
+    if !z.has(name) { return out }
+    let x = writer.Xml.of(z.read(name)?)
+    while x.next()? is .Some(t) {
+        if (t.kind == writer.Mark.Open || t.kind == writer.Mark.Empty) && x.is(t, "Relationship") {
+            let far = x.attr(t, "TargetMode") == "External"
+            let to = x.attr(t, "Target")
+            let kind = x.attr(t, "Type")
+            let k = if last_byte(kind, '/') is .Some(i) { kind[i + 1..].clone() } else { kind }
+            out.push(Tie { id: x.attr(t, "Id"), to: if far { to } else { path_of(path, to) }, kind: k, out: far })
+        }
+    }
+    out
+}
+
+priv fn tied(l: Vec<Tie>, id: str) -> Option<u64> {
+    for i in 0..l.len() { if l[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn starts(t: writer.Bit) -> bool { t.kind == writer.Mark.Open || t.kind == writer.Mark.Empty }
+
+priv fn yes(s: str) -> bool { s == "1" || s == "true" }
+priv fn real(s: str, other: f64) -> f64 { std.num.parse_f64(s) catch { _ => other } }
+priv fn count(s: str, other: u32) -> u32 { if s == "" || !digit(s.byte(0)) { other } else { writer.whole(s) } }
+
+/// The text up to the end of the tag just opened.
+priv fn inside(mut x: writer.Xml) -> str fails { writer.BadPack } {
+    let o = ""
+    let deep: u32 = 0
+    while x.next()? is .Some(t) { match t.kind {
+        .Text | .Raw => o.push(x.text(t))
+        .Open => { deep += 1 }
+        .Close => {
+            if deep == 0 { break }
+            deep -= 1
+        }
+        .Empty => {}
+    } }
+    o
+}
+
+priv fn read_parts(bytes: [u8]) -> Book fails { writer.BadPack } {
+    let z = writer.Zip.open(bytes)?
+    let main = "xl/workbook.xml"
+    for t in ties(z, "")? { if t.kind == "officeDocument" { main = t.to.clone() } }
+    let b = Book.bare()
+    let p = Shop {}
+    let l = ties(z, main)?
+    let strings = ""
+    for t in l {
+        if t.out { continue }
+        match t.kind {
+            "theme" => if z.has(t.to) { p.read_theme(z.read(t.to)?)? }
+            "sharedStrings" => { strings = t.to.clone() }
+            "vbaProject" | "xlMacrosheet" | "xlIntlMacrosheet" => p.lose("macros (removed for safety)")
+            "externalLink" => p.lose("links to other files (their last results are kept)")
+            "connections" => p.lose("connections to outside data")
+            "pivotCacheDefinition" => p.lose("pivot tables (their results are kept as cells)")
+            _ => {}
+        }
+    }
+    let styled = false
+    for t in l { if t.kind == "styles" && z.has(t.to) {
+        p.read_styles(mut b, z.read(t.to)?)?
+        styled = true
+    } }
+    if !styled || b.looks.len() == 0 {
+        b.looks = [Look {}]
+        b.fonts = ["Calibri"]
+        p.looks = [0]
+    }
+    if strings != "" && z.has(strings) { p.read_texts(z.read(strings)?)? }
+    // The sheets by name first, since formulas may point ahead.
+    let files: Vec<(u32, str)> = []
+    let names: Vec<(str, u32, bool, str)> = []
+    let x = writer.Xml.of(z.read(main)?)
+    let active: u32 = 0
+    while x.next()? is .Some(t) {
+        if !starts(t) { continue }
+        if x.is(t, "workbookPr") { b.mac = yes(x.attr(t, "date1904")) } else if x.is(t, "workbookView") { active = count(x.attr(t, "activeTab"), 0) } else if x.is(t, "sheet") {
+            let i = tied(l, x.attr(t, "id")) ?? 0
+            if l.len() == 0 { continue }
+            let name = x.attr(t, "name")
+            if b.sheets.len() > 2000 { fail writer.BadPack {} }
+            let id = b.add_sheet(name)
+            let at = b.sheets.len() - 1
+            b.sheets[at].hide = match x.attr(t, "state") { "hidden" => 1, "veryHidden" => 2, _ => 0 }
+            files.push((id, if l[i].out || l[i].kind == "xlMacrosheet" || l[i].kind == "dialogsheet" { "" } else { l[i].to.clone() }))
+            if l[i].kind == "chartsheet" { p.lose("whole-page chart sheets (shown as an ordinary sheet)") }
+        } else if x.is(t, "definedName") {
+            let (n, s, h) = (x.attr(t, "name"), x.attr(t, "localSheetId"), yes(x.attr(t, "hidden")))
+            if t.kind == writer.Mark.Open { names.push((n, if s == "" { OWN } else { count(s, 0) }, h, inside(mut x)?)) }
+        } else if x.is(t, "fileSharing") || x.is(t, "workbookProtection") {}
+    }
+    if b.sheets.len() == 0 { fail writer.BadPack {} }
+    // Tables next, for formulas that name them.
+    for f in files { for t in ties(z, f.1)? { if t.kind == "table" && !t.out && z.has(t.to) { read_table(mut b, f.0, z.read(t.to)?)? } } }
+    for n in names {
+        let own = n.1
+        if own != OWN { own = if own.to_u64() < files.len() { files[own.to_u64()].0 } else { OWN } }
+        if n.0.starts_with("_xlnm.") && n.0 != "_xlnm.Print_Area" && n.0 != "_xlnm.Print_Titles" { continue }
+        let raw = ""
+        let e = read_formula(b, n.3, 0, 0) catch { _ => {
+            raw = n.3.clone()
+            Ex.Err(E_NAME)
+        } }
+        if risky(raw) { continue }
+        b.names.push(Name { name: n.0.clone(), s: own, ex: move e, raw, hide: n.2 })
+    }
+    for i in 0..files.len() { if files[i].1 != "" && z.has(files[i].1) { read_sheet(mut b, mut p, z, i, files[i].1)? } }
+    while b.saved.len() < b.forms.len() { b.saved.push(.Empty) }
+    b.at = if active.to_u64() < b.sheets.len() { active } else { 0 }
+    // A hidden sheet cannot be the one in front.
+    if b.sheets[b.at.to_u64()].hide != 0 { for i in 0..b.sheets.len() { if b.sheets[i].hide == 0 {
+        b.at = i.to_u32()
+        break
+    } } }
+    b.lost = ""
+    for w in p.lost {
+        if b.lost != "" { b.lost.push(", ") }
+        b.lost.push(w)
+    }
+    b
+}
+
+/// Formulas that could reach outside the workbook. They are dropped, not kept as text.
+pub fn risky(raw: str) -> bool {
+    if raw == "" { return false }
+    let up = upper_str(raw)
+    if up.contains("|") { return true }
+    for w in ["CALL(", "REGISTER", "EXEC(", "WEBSERVICE(", "RTD(", "FOPEN(", "DDE", "EVALUATE("] { if up.contains(w) { return true } }
+    false
+}
+
+// ---- Colours, texts and styles ---------------------------------------------------------------
+
+pub fn Shop.read_theme(mut p: Shop, move d: Vec<u8>) fails { writer.BadPack } {
+    let x = writer.Xml.of(move d)
+    let at: Option<u64> = .None
+    while x.next()? is .Some(t) {
+        if !starts(t) { continue }
+        let i: u64 = match x.name(t) { "lt1" => 0, "dk1" => 1, "lt2" => 2, "dk2" => 3, "accent1" => 4, "accent2" => 5, "accent3" => 6, "accent4" => 7, "accent5" => 8, "accent6" => 9, "hlink" => 10, "folHlink" => 11, "fontScheme" => 98, _ => 99 }
+        if i == 98 { break }
+        if i < 12 { at = .Some(i) } else if at is .Some(k) {
+            let v = if x.is(t, "srgbClr") { x.attr(t, "val") } else if x.is(t, "sysClr") { x.attr(t, "lastClr") } else { "" }
+            if v != "" {
+                if hex(v) is .Some(c) { p.theme[k] = c }
+                at = .None
+            }
+        }
+    }
+}
+
+priv fn hex(s: str) -> Option<u32> {
+    let t = if s.len() == 8 { s[2..].clone() } else { s.clone() }
+    if t.len() != 6 { return .None }
+    let v = std.num.parse_u64_radix(t, 16) catch { _ => return .None }
+    .Some(v.to_u32())
+}
+
+/// Lighter for `t` above 0 and darker below, as themes shade their colours.
+pub fn tinted(c: u32, t: f64) -> u32 {
+    if t == 0.0 { return c }
+    let (r, g, b) = ((c >> 16 & 255).to_f64() / 255.0, (c >> 8 & 255).to_f64() / 255.0, (c & 255).to_f64() / 255.0)
+    let (hi, lo) = (std.f64.max(r, std.f64.max(g, b)), std.f64.min(r, std.f64.min(g, b)))
+    let l = (hi + lo) / 2.0
+    let d = hi - lo
+    let s = if d == 0.0 { 0.0 } else if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h = if d == 0.0 { 0.0 } else if hi == r { (g - b) / d + (if g < b { 6.0 } else { 0.0 }) } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    let n = std.f64.clamp(if t < 0.0 { l * (1.0 + t) } else { l * (1.0 - t) + t }, 0.0, 1.0)
+    let q = if n < 0.5 { n * (1.0 + s) } else { n + s - n * s }
+    let p = 2.0 * n - q
+    let out: u32 = 0
+    for k in 0..3u32 {
+        let x = h / 6.0 + (match k { 0 => 1.0 / 3.0, 1 => 0.0, _ => -1.0 / 3.0 })
+        if x < 0.0 { x += 1.0 }
+        if x > 1.0 { x -= 1.0 }
+        let v = if s == 0.0 { n } else if x < 1.0 / 6.0 { p + (q - p) * 6.0 * x } else if x < 0.5 { q } else if x < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - x) * 6.0 } else { p }
+        out = out << 8 | (v * 255.0).round().to_u32()
+    }
+    out
+}
+
+/// The colour a tag gives by value, theme or number.
+pub fn Shop.color(p: Shop, x: writer.Xml, t: writer.Bit) -> Option<u32> {
+    let shade = real(x.attr(t, "tint"), 0.0)
+    let v = x.attr(t, "rgb")
+    if v != "" { if hex(v) is .Some(c) { return .Some(tinted(c, shade)) } }
+    let th = x.attr(t, "theme")
+    if th != "" {
+        let i = count(th, 99).to_u64()
+        return if i < p.theme.len() { .Some(tinted(p.theme[i], shade)) } else { .None }
+    }
+    let n = x.attr(t, "indexed")
+    if n != "" {
+        let i = count(n, 64)
+        // The first eight repeat the next eight; 64 and 65 mean the usual colours.
+        if i >= 64 { return .None }
+        return .Some(INDEXED[(if i >= 8 { i - 8 } else { i }).to_u64()])
+    }
+    .None
+}
+
+pub fn Shop.read_texts(mut p: Shop, move d: Vec<u8>) fails { writer.BadPack } {
+    let x = writer.Xml.of(move d)
+    let o = ""
+    let (into, skip, runs) = (false, false, 0u32)
+    while x.next()? is .Some(t) {
+        match t.kind {
+            .Text | .Raw => if into && !skip { o.push(x.text(t)) }
+            .Open => {
+                if x.is(t, "t") { into = true } else if x.is(t, "si") {
+                    o = ""
+                    runs = 0
+                } else if x.is(t, "rPh") { skip = true } else if x.is(t, "r") {
+                    runs += 1
+                    if runs == 2 { p.lose("different formatting inside one cell") }
+                }
+            }
+            .Close => { if x.is(t, "t") { into = false } else if x.is(t, "rPh") { skip = false } else if x.is(t, "si") { p.texts.push(unescape(std.mem.replace(mut o, ""))) } }
+            .Empty => if x.is(t, "si") { p.texts.push("") }
+        }
+    }
+}
+
+/// Files write odd characters as _x000D_ and the like.
+priv fn unescape(move s: str) -> str {
+    if s.contains("\r") { s = s.replace("\r\n", "\n").replace("\r", "\n") }
+    if !s.contains("_x") { return s }
+    let o = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i + 7 <= s.len() {
+        if s.byte(i) == '_' && s.byte(i + 1) == 'x' && s.byte(i + 6) == '_' {
+            let v = std.num.parse_u64_radix(s[i + 2..i + 6].clone(), 16) catch { _ => 0xFFFFF }
+            if v < 0xD800 {
+                o.push(s[from..i])
+                if v != 13 && v != 0 { o.push_scalar(v.to_u32()) }
+                i += 7
+                from = i
+                continue
+            }
+        }
+        i += 1
+    }
+    o.push(s[from..])
+    o
+}
+
+priv fn edge_no(s: str) -> u32 { match s { "thin" => 1, "medium" => 2, "dashed" => 3, "dotted" => 4, "thick" => 5, "double" => 6, "hair" => 7, "mediumDashed" => 8, "dashDot" => 9, "mediumDashDot" => 10, "dashDotDot" => 11, "mediumDashDotDot" => 12, "slantDashDot" => 13, _ => 0 } }
+
+pub fn Shop.read_styles(mut p: Shop, mut b: Book, move d: Vec<u8>) fails { writer.BadPack } {
+    let x = writer.Xml.of(move d)
+    let fmts: Vec<(u32, str)> = []
+    let fonts: Vec<Look> = []
+    let fills: Vec<u32> = []
+    let edges: Vec<(u32, u32, u32, u32)> = []
+    // Which list is being read: 1 formats, 2 fonts, 3 fills, 4 borders, 5 styles, 6 conditions.
+    let part: u32 = 0
+    let k = Look {}
+    let tint = Tint {}
+    let (solid, fore, back) = (false, NONE, NONE)
+    let e = (0u32, 0u32, 0u32, 0u32)
+    let side: u32 = 0
+    while x.next()? is .Some(t) {
+        if t.kind == writer.Mark.Text || t.kind == writer.Mark.Raw { continue }
+        let n = x.name(t)
+        if starts(t) {
+            match n {
+                "numFmts" => { part = 1 }
+                "fonts" => { part = 2 }
+                "fills" => { part = 3 }
+                "borders" => { part = 4 }
+                "cellXfs" => { part = 5 }
+                "dxfs" => { part = 6 }
+                "cellStyleXfs" | "cellStyles" | "colors" | "tableStyles" => { part = 0 }
+                "numFmt" => if part == 1 { fmts.push((count(x.attr(t, "numFmtId"), 0), x.attr(t, "formatCode"))) }
+                "font" => { k = Look {} }
+                "b" | "i" | "strike" | "u" | "shadow" | "outline" => {
+                    let v = x.attr(t, "val")
+                    let bit = match n { "b" => BOLD, "i" => ITALIC, "strike" => STRIKE, "u" => if v.starts_with("double") { DOUBLE } else { UNDER }, _ => 0 }
+                    if v != "0" && v != "false" && v != "none" { k.flags = k.flags | bit }
+                }
+                "sz" => { k.size = std.num.clamp((real(x.attr(t, "val"), 11.0) * 100.0).round().to_i64(), 100, 40900).to_u32() }
+                "name" => if part == 2 { k.font = b.font_id(x.attr(t, "val")) }
+                "vertAlign" => match x.attr(t, "val") { "superscript" => { k.flags = k.flags | RAISED }, "subscript" => { k.flags = k.flags | LOWERED }, _ => {} }
+                "color" => {
+                    let c = p.color(x, t)
+                    if side > 0 {
+                        if c is .Some(v) { match side { 1 => { e.0 = e.0 & 0xFF000000 | v }, 2 => { e.1 = e.1 & 0xFF000000 | v }, 3 => { e.2 = e.2 & 0xFF000000 | v }, 4 => { e.3 = e.3 & 0xFF000000 | v }, _ => {} } }
+                    } else {
+                        k.color = c ?? 0
+                        tint.color = c ?? NONE
+                    }
+                }
+                "patternFill" => {
+                    solid = x.attr(t, "patternType") != "none" && (x.attr(t, "patternType") != "" || part == 6)
+                    fore = NONE
+                    back = NONE
+                }
+                "gradientFill" => { solid = true }
+                "stop" => {}
+                "fgColor" => { fore = p.color(x, t) ?? NONE }
+                "bgColor" => { back = p.color(x, t) ?? NONE }
+                "fill" => {
+                    solid = false
+                    fore = NONE
+                    back = NONE
+                }
+                "border" => { e = (0, 0, 0, 0) }
+                "left" | "start" | "right" | "end" | "top" | "bottom" | "diagonal" | "vertical" | "horizontal" => {
+                    side = match n { "left" | "start" => 1, "right" | "end" => 2, "top" => 3, "bottom" => 4, _ => 5 }
+                    let v = edge_no(x.attr(t, "style")) << 24
+                    match side { 1 => { e.0 = v }, 2 => { e.1 = v }, 3 => { e.2 = v }, 4 => { e.3 = v }, _ => {} }
+                    if t.kind == writer.Mark.Empty { side = 0 }
+                }
+                "dxf" => {
+                    k = Look { flags: 0 }
+                    tint = Tint {}
+                    solid = false
+                    fore = NONE
+                    back = NONE
+                    e = (0, 0, 0, 0)
+                }
+                "xf" => if part == 5 {
+                    let (fi, li, ei, ni) = (count(x.attr(t, "fontId"), 0).to_u64(), count(x.attr(t, "fillId"), 0).to_u64(), count(x.attr(t, "borderId"), 0).to_u64(), count(x.attr(t, "numFmtId"), 0))
+                    k = if fi < fonts.len() { fonts[fi] } else { Look {} }
+                    if li < fills.len() { k.fill = fills[li] }
+                    if ei < edges.len() {
+                        k.l = edges[ei].0
+                        k.r = edges[ei].1
+                        k.t = edges[ei].2
+                        k.b = edges[ei].3
+                    }
+                    let code = built_in(ni)
+                    for f in fmts { if f.0 == ni { code = f.1.clone() } }
+                    k.fmt = b.fmt_id(code)
+                }
+                "alignment" => if part == 5 {
+                    k.across = match x.attr(t, "horizontal") { "left" => 1, "center" => 2, "right" => 3, "fill" => 4, "justify" | "distributed" => 5, "centerContinuous" => 6, _ => 0 }
+                    k.down = match x.attr(t, "vertical") { "center" | "justify" | "distributed" => 1, "top" => 2, _ => 0 }
+                    k.indent = std.num.min(count(x.attr(t, "indent"), 0), 100).to_u8()
+                    let a = count(x.attr(t, "textRotation"), 0).to_i32()
+                    k.turn = if a == 255 { 255 } else if a > 90 { 90 - std.num.min(a, 180) } else { a }
+                    if yes(x.attr(t, "wrapText")) { k.flags = k.flags | WRAP }
+                    if yes(x.attr(t, "shrinkToFit")) { k.flags = k.flags | SHRINK }
+                }
+                "protection" => if part == 5 && (x.attr(t, "locked") == "0" || x.attr(t, "locked") == "false") { k.flags = k.flags | OPEN }
+                _ => {}
+            }
+        }
+        if t.kind == writer.Mark.Close || t.kind == writer.Mark.Empty {
+            match n {
+                "font" => if part == 2 { fonts.push(k) }
+                "fill" => if part == 3 { fills.push(if !solid { NONE } else if fore != NONE { fore } else { back }) } else if part == 6 && solid { tint.fill = if back != NONE { back } else { fore } }
+                "border" => if part == 4 { edges.push(e) } else if part == 6 { tint.edge = if e.0 != 0 { e.0 } else if e.3 != 0 { e.3 } else { e.2 } }
+                "left" | "start" | "right" | "end" | "top" | "bottom" | "diagonal" | "vertical" | "horizontal" => { side = 0 }
+                "xf" => if part == 5 {
+                    // The first is what cells without a style have, so it stays first.
+                    if p.looks.len() == 0 {
+                        b.looks = [k]
+                        p.looks.push(0)
+                    } else { p.looks.push(b.look_id(k)) }
+                }
+                "dxf" => {
+                    tint.flags = k.flags
+                    p.dxfs.push(tint)
+                }
+                _ => {}
+            }
+        }
+    }
+    if b.fonts.len() == 0 { b.fonts = ["Calibri"] }
+}
+
+priv fn read_table(mut b: Book, s: u32, move d: Vec<u8>) fails { writer.BadPack } {
+    let x = writer.Xml.of(move d)
+    let t0 = Table { name: "", zone: zone_of(s, 0, 0), cols: [] }
+    let good = false
+    while x.next()? is .Some(t) {
+        if !starts(t) { continue }
+        if x.is(t, "table") && !good {
+            t0.name = x.attr(t, "displayName")
+            if t0.name == "" { t0.name = x.attr(t, "name") }
+            if area(x.attr(t, "ref"), s) is .Some(z) {
+                t0.zone = z
+                good = true
+            }
+            t0.heads = x.attr(t, "headerRowCount") != "0"
+            t0.totals = count(x.attr(t, "totalsRowCount"), 0) > 0
+        } else if x.is(t, "tableColumn") { t0.cols.push(unescape(x.attr(t, "name"))) } else if x.is(t, "tableStyleInfo") {
+            t0.band = yes(x.attr(t, "showRowStripes"))
+            t0.color = style_color(x.attr(t, "name"))
+        }
+    }
+    if good { b.tables.push(move t0) }
+}
+
+/// The accent a built-in table style is named for; `NONE` for a table without a style.
+priv fn style_color(name: str) -> u32 {
+    let at = 0u64
+    while at < name.len() && !digit(name.byte(at)) { at += 1 }
+    if at == name.len() { return NONE }
+    let n = writer.whole(name[at..].clone())
+    let accents = [0x4472C4u32, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47]
+    if n % 7 == 1 { 0x404040 } else { accents[((n + 5) % 7 % 6).to_u64()] }
+}
+
+/// A1 or A1:C5 as a block.
+pub fn area(s: str, id: u32) -> Option<Zone> {
+    let u = std.bytes.of_str(s)
+    let i: u64 = 0
+    let got: [u32; 4] = [0, 0, 0, 0]
+    let k: u64 = 0
+    while k < 4 {
+        if i < u.len() && u[i] == '$' { i += 1 }
+        let (c, any) = (0u32, false)
+        while i < u.len() && letter(u[i]) && c < 20000 {
+            c = c * 26 + (u[i] & 31).to_u32()
+            i += 1
+            any = true
+        }
+        if i < u.len() && u[i] == '$' { i += 1 }
+        let (r, num_there) = (0u32, false)
+        while i < u.len() && digit(u[i]) && r < 2000000 {
+            r = r * 10 + (u[i] - '0').to_u32()
+            i += 1
+            num_there = true
+        }
+        if (!any && !num_there) || c > COLS || r > ROWS || (num_there && r == 0) { return .None }
+        got[k] = if num_there { r - 1 } else if k == 0 { 0 } else { ROWS - 1 }
+        got[k + 1] = if any { c - 1 } else if k == 0 { 0 } else { COLS - 1 }
+        k += 2
+        if k == 2 {
+            if i == u.len() {
+                got[2] = got[0]
+                got[3] = got[1]
+                break
+            }
+            if u[i] != ':' { return .None }
+            i += 1
+        }
+    }
+    if i != u.len() { return .None }
+    .Some(span_zone(id, got[0], got[1], got[2], got[3]))
+}
+
+/// Several blocks with spaces between.
+priv fn areas(s: str, id: u32) -> Vec<Zone> {
+    let out: Vec<Zone> = []
+    for w in std.text.split(s, " ") { if w != "" { if area(w, id) is .Some(z) { out.push(z) } } }
+    out
+}

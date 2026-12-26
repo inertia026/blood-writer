@@ -1,0 +1,224 @@
+/// Functions of dates and times.
+namespace calc
+
+/// The year it is now.
+pub fn Calc.year(c: Calc) -> i64 { date_of(c.now.floor().to_i64()).0 }
+
+/// A date number from an argument, which may also be text such as 3/4/2024.
+pub fn day_arg(b: Book, v: Val) -> i64 fails { Fault } {
+    let n = num(v)?.floor()
+    if b.mac { n += 1462.0 }
+    need(n >= 0.0 && n < 2958466.0, E_NUM)?
+    n.to_i64()
+}
+
+pub fn as_day(b: Book, n: i64) -> Val fails { Fault } {
+    let k = if b.mac { n - 1462 } else { n }
+    need(k >= 0 && k < 2958466, E_NUM)?
+    Val.Num(k.to_f64())
+}
+
+/// The same day some months on, or the last of a shorter month.
+pub fn months_on(n: i64, k: i64) -> i64 {
+    let (y, m, d) = date_of(n)
+    let t = y * 12 + m - 1 + k
+    let (yy, mm) = (t / 12, t % 12 + 1)
+    if t < 0 { return -1 }
+    date_no(yy, mm, std.num.min(d, month_days(yy, mm)))
+}
+
+/// Days between two dates counted as 30 a month.
+pub fn days_30(a: i64, z: i64, europe: bool) -> i64 {
+    let (y0, m0, d0) = date_of(a)
+    let (y1, m1, d1) = date_of(z)
+    if europe {
+        d0 = std.num.min(d0, 30)
+        d1 = std.num.min(d1, 30)
+    } else {
+        if d0 == month_days(y0, m0) && (m0 != 2 || true) { if m0 == 2 || d0 == 31 { d0 = 30 } }
+        if d1 == 31 {
+            if d0 < 30 {
+                d1 = 1
+                m1 += 1
+            } else { d1 = 30 }
+        }
+    }
+    (y1 - y0) * 360 + (m1 - m0) * 30 + d1 - d0
+}
+
+/// The part of a year between two dates. `basis`: 0 30/360, 1 as it is, 2 of 360, 3 of 365,
+/// 4 European 30/360.
+pub fn year_part(a0: i64, z0: i64, basis: i64) -> f64 {
+    let (a, z) = (std.num.min(a0, z0), std.num.max(a0, z0))
+    let days = (z - a).to_f64()
+    match basis {
+        0 => {
+            let (y0, m0, d0) = date_of(a)
+            let (y1, m1, d1) = date_of(z)
+            let (l0, l1) = (m0 == 2 && d0 == month_days(y0, 2), m1 == 2 && d1 == month_days(y1, 2))
+            if l0 && l1 { d1 = 30 }
+            if l0 { d0 = 30 }
+            if d1 == 31 && d0 >= 30 { d1 = 30 }
+            if d0 == 31 { d0 = 30 }
+            ((y1 - y0) * 360 + (m1 - m0) * 30 + d1 - d0).to_f64() / 360.0
+        }
+        1 => {
+            let (y0, m0, d0) = date_of(a)
+            let (y1, m1, d1) = date_of(z)
+            if y0 == y1 { return days / (if month_days(y0, 2) == 29 { 366.0 } else { 365.0 }) }
+            if y1 == y0 + 1 && (m1 < m0 || (m1 == m0 && d1 <= d0)) {
+                let leap = (month_days(y0, 2) == 29 && (m0 < 2 || (m0 == 2 && d0 <= 29))) || (month_days(y1, 2) == 29 && (m1 > 2 || (m1 == 2 && d1 == 29)))
+                return days / (if leap { 366.0 } else { 365.0 })
+            }
+            let all = date_no(y1 + 1, 1, 1) - date_no(y0, 1, 1)
+            days / (all.to_f64() / (y1 - y0 + 1).to_f64())
+        }
+        2 => days / 360.0
+        3 => days / 365.0
+        _ => days_30(a, z, true).to_f64() / 360.0
+    }
+}
+
+/// Which days of the week are free, from Monday, by number or a text such as 0000011.
+priv fn week_ends(v: Val) -> [bool; 7] fails { Fault } {
+    let w: [bool; 7] = [false, false, false, false, false, false, false]
+    if v is .Text(s) {
+        need(s.len() == 7, E_VALUE)?
+        let all = true
+        for i in 0..7u64 {
+            need(s.byte(i) == '0' || s.byte(i) == '1', E_VALUE)?
+            w[i] = s.byte(i) == '1'
+            if !w[i] { all = false }
+        }
+        need(!all, E_VALUE)?
+        return w
+    }
+    let k = if v is .Skip | .Empty { 1 } else { cut(v)? }
+    if k >= 1 && k <= 7 {
+        w[((k + 4) % 7).to_u64()] = true
+        w[((k + 5) % 7).to_u64()] = true
+    } else if k >= 11 && k <= 17 { w[((k - 11 + 6) % 7).to_u64()] = true } else { fail Fault { code: E_NUM } }
+    w
+}
+
+pub fn Calc.fx_date(mut c: Calc, b: Book, h: Host, n: str, a: Vec<Val>) -> Val fails { Fault } {
+    let _ = h
+    match n {
+        "TODAY" => as_day(b, c.now.floor().to_i64())?
+        "NOW" => Val.Num(if b.mac { c.now - 1462.0 } else { c.now })
+        "DATE" => {
+            let (y, m, d) = (cut(a[0])?, cut(a[1])?, cut(a[2])?)
+            if y >= 0 && y < 1900 { y += 1900 }
+            need(y >= 1900 && y <= 9999 && m.abs() < 100000 && d.abs() < 4000000, E_NUM)?
+            as_day(b, date_no(y, m, d))?
+        }
+        "TIME" => {
+            let t = cut(a[0])? * 3600 + cut(a[1])? * 60 + cut(a[2])?
+            need(t >= 0, E_NUM)?
+            Val.Num((t % 86400).to_f64() / 86400.0)
+        }
+        "DATEVALUE" | "TIMEVALUE" => {
+            let .Text(s) = a[0] else { fail Fault { code: if a[0] is .Err(k) { k } else { E_VALUE } } }
+            let .Some(p) = typed_num(s, c.year()) else { fail Fault { code: E_VALUE } }
+            need(p.1 != "" && is_date(p.1), E_VALUE)?
+            if n == "DATEVALUE" { as_day(b, p.0.floor().to_i64())? } else { Val.Num(p.0 - p.0.floor()) }
+        }
+        "YEAR" => Val.Num(date_of(day_arg(b, a[0])?).0.to_f64())
+        "MONTH" => Val.Num(date_of(day_arg(b, a[0])?).1.to_f64())
+        "DAY" => Val.Num(date_of(day_arg(b, a[0])?).2.to_f64())
+        "HOUR" | "MINUTE" | "SECOND" => {
+            let v = num(a[0])?
+            need(v >= 0.0, E_NUM)?
+            let t = ((v - v.floor()) * 86400.0 + 0.5 + 1e-6).floor().to_i64()
+            // Hours and minutes do not wait for the half second.
+            let q = if n == "SECOND" { t } else { ((v - v.floor()) * 86400.0 + 1e-4).floor().to_i64() }
+            Val.Num((match n { "HOUR" => q / 3600 % 24, "MINUTE" => q / 60 % 60, _ => q % 60 }).to_f64())
+        }
+        "DAYS" => Val.Num((day_arg(b, a[0])? - day_arg(b, a[1])?).to_f64())
+        "DAYS360" => Val.Num(days_30(day_arg(b, a[0])?, day_arg(b, a[1])?, arg_flag(a, 2, false)?).to_f64())
+        "EDATE" => as_day(b, months_on(day_arg(b, a[0])?, cut(a[1])?))?
+        "EOMONTH" => {
+            let (y, m, _) = date_of(day_arg(b, a[0])?)
+            let t = y * 12 + m - 1 + cut(a[1])?
+            need(t >= 1900 * 12 && t < 120000, E_NUM)?
+            as_day(b, date_no(t / 12, t % 12 + 1, month_days(t / 12, t % 12 + 1)))?
+        }
+        "WEEKDAY" => {
+            let d = week_day(day_arg(b, a[0])?)
+            let k = arg_whole(a, 1, 1)?
+            Val.Num((match k { 1 | 17 => d + 1, 2 | 11 => (d + 6) % 7 + 1, 3 => (d + 6) % 7, 12 | 13 | 14 | 15 | 16 => (d + 7 - (k - 10)) % 7 + 1, _ => fail Fault { code: E_NUM } }).to_f64())
+        }
+        "WEEKNUM" | "ISOWEEKNUM" => {
+            let d = day_arg(b, a[0])?
+            let k = arg_whole(a, 1, 1)?
+            if n == "ISOWEEKNUM" || k == 21 {
+                // The week belongs to the year its Thursday is in.
+                let th = d - (week_day(d) + 6) % 7 + 3
+                return Val.Num(((th - date_no(date_of(th).0, 1, 1)) / 7 + 1).to_f64())
+            }
+            let first: i64 = match k { 1 | 17 => 0, 2 | 11 => 1, 12 | 13 | 14 | 15 | 16 => k - 10, _ => fail Fault { code: E_NUM } }
+            let new = date_no(date_of(d).0, 1, 1)
+            Val.Num(((d - new + (week_day(new) + 7 - first) % 7) / 7 + 1).to_f64())
+        }
+        "DATEDIF" => {
+            let (s, e) = (day_arg(b, a[0])?, day_arg(b, a[1])?)
+            need(s <= e, E_NUM)?
+            let (y0, m0, d0) = date_of(s)
+            let (y1, m1, d1) = date_of(e)
+            let months = (y1 - y0) * 12 + m1 - m0 - (if d1 < d0 { 1 } else { 0 })
+            Val.Num((match upper_str(text(a[2])?) {
+                "D" => e - s
+                "M" => months
+                "Y" => months / 12
+                "YM" => months % 12
+                "MD" => if d1 >= d0 { d1 - d0 } else { e - months_on(s, months) }
+                "YD" => {
+                    let k = date_no(if m1 > m0 || (m1 == m0 && d1 >= d0) { y1 } else { y1 - 1 }, m0, d0)
+                    e - k
+                }
+                _ => fail Fault { code: E_NUM }
+            }).to_f64())
+        }
+        "YEARFRAC" => {
+            let k = arg_whole(a, 2, 0)?
+            need(k >= 0 && k <= 4, E_NUM)?
+            Val.Num(year_part(day_arg(b, a[0])?, day_arg(b, a[1])?, k))
+        }
+        "NETWORKDAYS" | "NETWORKDAYS.INTL" | "WORKDAY" | "WORKDAY.INTL" => {
+            let own = n.ends_with("INTL")
+            let ends = week_ends(if own && a.len() > 2 { a[2].clone() } else { Val.Skip })?
+            let at: u64 = if own { 3 } else { 2 }
+            let free: Vec<i64> = []
+            if a.len() > at { for v in c.every(b, [a[at].clone()])? { if !(v is .Empty | .Skip) { free.push(day_arg(b, v)?) } } }
+            free.sort()
+            free.dedup()
+            let s = day_arg(b, a[0])?
+            let work = 0i64
+            for w in ends { if !w { work += 1 } }
+            if n.starts_with("NETWORK") {
+                let e = day_arg(b, a[1])?
+                let (lo, hi) = (std.num.min(s, e), std.num.max(s, e))
+                let t = (hi - lo + 1) / 7 * work
+                for d in hi - (hi - lo + 1) % 7 + 1..hi + 1 { if !ends[((week_day(d) + 6) % 7).to_u64()] { t += 1 } }
+                for f in free { if f >= lo && f <= hi && !ends[((week_day(f) + 6) % 7).to_u64()] { t -= 1 } }
+                return Val.Num((if s > e { -t } else { t }).to_f64())
+            }
+            let k = cut(a[1])?
+            need(k.abs() < 3000000, E_NUM)?
+            let d = s
+            let left = k.abs()
+            while left > 0 {
+                d += if k > 0 { 1 } else { -1 }
+                need(d >= 0 && d < 2958466, E_NUM)?
+                if !ends[((week_day(d) + 6) % 7).to_u64()] && !is_in(free, d) { left -= 1 }
+            }
+            as_day(b, d)?
+        }
+        _ => fail Fault { code: E_NAME }
+    }
+}
+
+priv fn is_in(l: Vec<i64>, d: i64) -> bool {
+    let _ = l.binary_search(d) catch { _ => return false }
+    true
+}

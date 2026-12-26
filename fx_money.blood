@@ -1,0 +1,553 @@
+/// Financial functions.
+namespace calc
+
+/// The payment that brings `pv` to `fv` in `n` steps.
+priv fn pay(r: f64, n: f64, pv: f64, fv: f64, start: f64) -> f64 {
+    if r == 0.0 { return 0.0 - (pv + fv) / n }
+    let k = (1.0 + r).pow(n)
+    0.0 - (pv * k + fv) * r / ((1.0 + r * start) * (k - 1.0))
+}
+
+priv fn future(r: f64, n: f64, p: f64, pv: f64, start: f64) -> f64 {
+    if r == 0.0 { return 0.0 - (pv + p * n) }
+    let k = (1.0 + r).pow(n)
+    0.0 - (pv * k + p * (1.0 + r * start) * (k - 1.0) / r)
+}
+
+/// The interest in payment number `k`.
+priv fn interest(r: f64, k: f64, n: f64, pv: f64, fv: f64, start: f64) -> f64 {
+    let p = pay(r, n, pv, fv, start)
+    if k == 1.0 { return if start == 1.0 { 0.0 } else { 0.0 - pv * r } }
+    let left = future(r, k - 1.0, p, pv, start)
+    if start == 1.0 { future(r, k - 2.0, p, pv, 1.0) * r - p * r } else { left * r }
+}
+
+/// Which rule a rate is searched for.
+@derive(Copy)
+priv enum Aim {
+    Loan { n: f64, p: f64, pv: f64, fv: f64, start: f64 }
+    Flow
+    Dated
+    Bond { s: i64, m: i64, rate: f64, red: f64, freq: i64, basis: i64 }
+    OddFirst { s: i64, m: i64, i: i64, f: i64, rate: f64, red: f64, freq: i64, basis: i64 }
+}
+
+priv fn Aim.at(k: Aim, r: f64, v: [f64], d: [f64]) -> f64 {
+    match k {
+        .Loan { n, p, pv, fv, start } => {
+            if r.abs() < 1e-11 { return pv + p * n + fv }
+            let q = (1.0 + r).pow(n)
+            pv * q + p * (1.0 + r * start) * (q - 1.0) / r + fv
+        }
+        .Flow => {
+            let (t, q) = (0.0f64, 1.0f64)
+            for x in v {
+                t += x / q
+                q *= 1.0 + r
+            }
+            t
+        }
+        .Dated => {
+            let t: f64 = 0.0
+            for i in 0..v.len() { t += v[i] / (1.0 + r).pow(d[i]) }
+            t
+        }
+        .Bond { s, m, rate, red, freq, basis } => bond_price(s, m, rate, r, red, freq, basis)
+        .OddFirst { s, m, i, f, rate, red, freq, basis } => odd_first(s, m, i, f, rate, r, red, freq, basis)
+    }
+}
+
+/// Finds the rate that gives `goal`: quick steps from a guess, then halving if those run away.
+priv fn Aim.find(k: Aim, goal: f64, guess: f64, v: [f64], d: [f64]) -> f64 fails { Fault } {
+    let x = guess
+    let scale: f64 = 1.0
+    for y in v { scale = std.f64.max(scale, y.abs()) }
+    for _ in 0..60u32 {
+        let y = k.at(x, v, d) - goal
+        if y == 0.0 { return x }
+        let e = std.f64.max(x.abs(), 1e-3) * 1e-6
+        let slope = (k.at(x + e, v, d) - k.at(x - e, v, d)) / (2.0 * e)
+        if !slope.is_finite() || slope == 0.0 { break }
+        let next = x - y / slope
+        if !next.is_finite() || next <= -1.0 { break }
+        if (next - x).abs() < 1e-14 * std.f64.max(1.0, x.abs()) || ((next - x).abs() < 1e-11 && y.abs() < scale * 1e-9) { return next }
+        x = next
+    }
+    // Look for a change of sign, near the guess first.
+    let spots = [-0.99f64, -0.9, -0.7, -0.5, -0.3, -0.2, -0.1, -0.05, -0.01, 0.0, 0.01, 0.03, 0.05, 0.1, 0.2, 0.3, 0.5, 0.8, 1.0, 2.0, 5.0, 10.0, 100.0, 1000.0]
+    let best = (-1.0f64, 0.0f64, 0.0f64)
+    for i in 1..spots.len() {
+        let (p, q) = (k.at(spots[i - 1], v, d) - goal, k.at(spots[i], v, d) - goal)
+        if !p.is_finite() || !q.is_finite() || (p > 0.0) == (q > 0.0) { continue }
+        let far = ((spots[i - 1] + spots[i]) / 2.0 - guess).abs()
+        if best.0 < 0.0 || far < best.0 { best = (far, spots[i - 1], spots[i]) }
+    }
+    need(best.0 >= 0.0, E_NUM)?
+    let (lo, hi) = (best.1, best.2)
+    let up = k.at(hi, v, d) - goal > 0.0
+    for _ in 0..200u32 {
+        let m = (lo + hi) / 2.0
+        if ((k.at(m, v, d) - goal) > 0.0) == up { hi = m } else { lo = m }
+    }
+    (lo + hi) / 2.0
+}
+
+// ---- Coupons ---------------------------------------------------------------------------------
+
+/// The coupon day `k` coupons before maturity. A bond ending on a month's last day keeps to it.
+priv fn coupon(m: i64, k: i64, freq: i64) -> i64 {
+    let (y, mo, d) = date_of(m)
+    let x = months_on(m, 0 - k * 12 / freq)
+    if d == month_days(y, mo) {
+        let (yy, mm, _) = date_of(x)
+        return date_no(yy, mm, month_days(yy, mm))
+    }
+    x
+}
+
+/// The coupon days around settlement and how many are left.
+priv fn around(s: i64, m: i64, freq: i64) -> (i64, i64, i64) {
+    let k: i64 = 1
+    while coupon(m, k, freq) > s { k += 1 }
+    (coupon(m, k, freq), coupon(m, k - 1, freq), k)
+}
+
+priv fn day_gap(a: i64, z: i64, basis: i64) -> f64 { (match basis { 0 => days_30(a, z, false), 4 => days_30(a, z, true), _ => z - a }).to_f64() }
+
+/// Days in the coupon period.
+priv fn period(p: i64, n: i64, freq: i64, basis: i64) -> f64 { match basis { 1 => (n - p).to_f64(), 3 => 365.0 / freq.to_f64(), _ => 360.0 / freq.to_f64() } }
+
+priv fn bond_price(s: i64, m: i64, rate: f64, y: f64, red: f64, freq: i64, basis: i64) -> f64 {
+    let (p, n, k) = around(s, m, freq)
+    let f = freq.to_f64()
+    let e = period(p, n, freq, basis)
+    let a = day_gap(p, s, basis)
+    let left = if basis == 0 || basis == 4 || basis == 2 || basis == 3 { if basis == 2 || basis == 3 { (n - s).to_f64() } else { e - a } } else { (n - s).to_f64() }
+    let w = left / e
+    let c = 100.0 * rate / f
+    if k == 1 { return (red + c) / (1.0 + w * y / f) - c * a / e }
+    let q = 1.0 + y / f
+    let t = red / q.pow((k - 1).to_f64() + w)
+    for i in 0..k { t += c / q.pow(i.to_f64() + w) }
+    t - c * a / e
+}
+
+/// A bond whose first period is longer or shorter than the rest.
+priv fn odd_first(s: i64, m: i64, iss: i64, fc: i64, rate: f64, y: f64, red: f64, freq: i64, basis: i64) -> f64 {
+    let f = freq.to_f64()
+    let step = 12 / freq
+    let e_last = months_on(fc, -step)
+    let q = 1.0 + y / f
+    let c = 100.0 * rate / f
+    // Coupons from the first regular one to maturity.
+    let n: i64 = 0
+    while months_on(fc, n * step) < m { n += 1 }
+    if iss >= e_last {
+        let e = period(e_last, fc, freq, basis)
+        let dfc = day_gap(iss, fc, basis)
+        let dsc = day_gap(s, fc, basis)
+        let a = day_gap(iss, s, basis)
+        let w = dsc / e
+        let t = red / q.pow(n.to_f64() + w) + c * dfc / e / q.pow(w)
+        for k in 1..n + 1 { t += c / q.pow(k.to_f64() + w) }
+        return t - c * a / e
+    }
+    // A long first period is taken as several usual ones.
+    let (whole_part, held) = (0.0f64, 0.0f64)
+    let end = fc
+    let (w, extra) = (0.0f64, 0.0f64)
+    for _ in 0..1000u32 {
+        let start = months_on(end, -step)
+        let e = period(start, end, freq, basis)
+        let from = std.num.max(start, iss)
+        whole_part += day_gap(from, end, basis) / e
+        if s > from { held += day_gap(from, std.num.min(s, end), basis) / e }
+        if s < end { if s >= start { w = day_gap(s, end, basis) / e } else { extra += 1.0 } }
+        if s >= end { extra += 0.0 }
+        end = start
+        if start <= iss { break }
+    }
+    let t = red / q.pow(n.to_f64() + extra + w) + c * whole_part / q.pow(extra + w)
+    for k in 1..n + 1 { t += c / q.pow(k.to_f64() + extra + w) }
+    t - c * held
+}
+
+/// The sums an odd last period adds up: its length, what has passed and what is left, in periods.
+priv fn odd_last(s: i64, m: i64, li: i64, freq: i64, basis: i64) -> (f64, f64, f64) {
+    let (dc, a, dsc) = (0.0f64, 0.0f64, 0.0f64)
+    let start = li
+    let k: i64 = 1
+    while start < m && k < 10000 {
+        let end = months_on(li, k * 12 / freq)
+        let e = period(start, end, freq, basis)
+        let stop = std.num.min(end, m)
+        dc += day_gap(start, stop, basis) / e
+        if s > start { a += day_gap(start, std.num.min(s, stop), basis) / e }
+        if s < stop { dsc += day_gap(std.num.max(s, start), stop, basis) / e }
+        start = end
+        k += 1
+    }
+    (dc, a, dsc)
+}
+
+/// Declining balance in one step of a longer life, for DDB and VDB.
+priv fn declining(cost: f64, salvage: f64, life: f64, at: f64, factor: f64) -> f64 {
+    let r = factor / life
+    let (old, new) = if r >= 1.0 { (if at == 1.0 { cost } else { 0.0 }, 0.0f64) } else { (cost * (1.0 - r).pow(at - 1.0), cost * (1.0 - r).pow(at)) }
+    if r >= 1.0 { r = 1.0 }
+    std.f64.max(if new < salvage { old - salvage } else { old - new }, 0.0)
+}
+
+priv fn vdb_part(cost: f64, salvage: f64, life: f64, life1: f64, upto: f64, factor: f64) -> f64 {
+    let (t, left, line, end, term) = (0.0f64, cost - salvage, 0.0f64, upto.ceil(), 0.0f64)
+    let i: f64 = 1.0
+    let flat = false
+    while i <= end {
+        if flat { term = line } else {
+            let d = declining(cost, salvage, life, i, factor)
+            line = left / (life1 - (i - 1.0))
+            if line > d {
+                term = line
+                flat = true
+            } else {
+                term = d
+                left -= d
+            }
+        }
+        if i == end { term *= upto + 1.0 - end }
+        t += term
+        i += 1.0
+    }
+    t
+}
+
+pub fn Calc.fx_money(mut c: Calc, b: Book, h: Host, n: str, a: Vec<Val>) -> Val fails { Fault } {
+    let _ = h
+    match n {
+        "NPV" => {
+            let r = num(a[0])?
+            need(r != -1.0, E_DIV)?
+            let (t, q) = (0.0f64, 1.0 + r)
+            for x in c.numbers(b, a.view_of()[1..])? {
+                t += x / q
+                q *= 1.0 + r
+            }
+            return give(t)?
+        }
+        "IRR" => {
+            let v = c.numbers(b, [a[0].clone()])?
+            let (up, down) = (false, false)
+            for x in v {
+                if x > 0.0 { up = true }
+                if x < 0.0 { down = true }
+            }
+            need(up && down, E_NUM)?
+            return give(Aim.Flow.find(0.0, arg(a, 1, 0.1)?, v, [])?)?
+        }
+        "MIRR" => {
+            let v = c.numbers(b, [a[0].clone()])?
+            let (f, r) = (num(a[1])?, num(a[2])?)
+            let (up, down, k) = (0.0f64, 0.0f64, v.len().to_f64() - 1.0)
+            for i in 0..v.len() { if v[i] > 0.0 { up += v[i] * (1.0 + r).pow(k - i.to_f64()) } else { down += v[i] / (1.0 + f).pow(i.to_f64()) } }
+            need(down != 0.0 && k > 0.0, E_DIV)?
+            return give((up / -down).pow(1.0 / k) - 1.0)?
+        }
+        "XNPV" | "XIRR" => {
+            let first: u64 = if n == "XNPV" { 1 } else { 0 }
+            let v = c.numbers(b, [a[first].clone()])?
+            let dates = c.numbers(b, [a[first + 1].clone()])?
+            need(v.len() == dates.len() && v.len() > 0, E_NUM)?
+            let d = [(x.floor() - dates[0].floor()) / 365.0 for x in dates]
+            if n == "XNPV" {
+                let r = num(a[0])?
+                need(r > -1.0, E_NUM)?
+                return give(Aim.Dated.at(r, v, d))?
+            }
+            let (up, down) = (false, false)
+            for x in v {
+                if x > 0.0 { up = true }
+                if x < 0.0 { down = true }
+            }
+            need(up && down, E_NUM)?
+            return give(Aim.Dated.find(0.0, arg(a, 2, 0.1)?, v, d)?)?
+        }
+        "FVSCHEDULE" => {
+            let t = num(a[0])?
+            for r in c.numbers(b, [a[1].clone()])? { t *= 1.0 + r }
+            return give(t)?
+        }
+        _ => {}
+    }
+    let x = num(a[0])?
+    let y = arg(a, 1, 0.0)?
+    let z = arg(a, 2, 0.0)?
+    let w = arg(a, 3, 0.0)?
+    let u = arg(a, 4, 0.0)?
+    let v = match n {
+        "PMT" => {
+            need(y != 0.0, E_NUM)?
+            pay(x, y, z, w, if u != 0.0 { 1.0f64 } else { 0.0 })
+        }
+        "FV" => future(x, y, z, w, if u != 0.0 { 1.0f64 } else { 0.0 })
+        "PV" => {
+            let s = if u != 0.0 { 1.0f64 } else { 0.0 }
+            if x == 0.0 { 0.0 - (w + z * y) } else {
+                let k = (1.0 + x).pow(y)
+                0.0 - (w + z * (1.0 + x * s) * (k - 1.0) / x) / k
+            }
+        }
+        "NPER" => {
+            let s = if u != 0.0 { 1.0f64 } else { 0.0 }
+            if x == 0.0 {
+                need(y != 0.0, E_NUM)?
+                0.0 - (z + w) / y
+            } else {
+                let k = y * (1.0 + x * s)
+                let q = (k - w * x) / (k + z * x)
+                need(q > 0.0, E_NUM)?
+                q.ln() / x.log1p()
+            }
+        }
+        "RATE" => {
+            let s = if u != 0.0 { 1.0f64 } else { 0.0 }
+            need(x > 0.0, E_NUM)?
+            Aim.Loan { n: x, p: y, pv: z, fv: w, start: s }.find(0.0, arg(a, 5, 0.1)?, [], [])?
+        }
+        "IPMT" | "PPMT" => {
+            let (fv, s) = (u, if arg(a, 5, 0.0)? != 0.0 { 1.0f64 } else { 0.0 })
+            need(y >= 1.0 && y < z + 1.0, E_NUM)?
+            let i = interest(x, y.floor(), z, w, fv, s)
+            if n == "IPMT" { i } else { pay(x, z, w, fv, s) - i }
+        }
+        "CUMIPMT" | "CUMPRINC" => {
+            let (from, to, s) = (w.floor(), u.floor(), arg(a, 5, 0.0)?)
+            need(x > 0.0 && y >= 1.0 && z > 0.0 && from >= 1.0 && to >= from && to <= y && (s == 0.0 || s == 1.0), E_NUM)?
+            let p = pay(x, y, z, 0.0, s)
+            let (t, k) = (0.0f64, from)
+            while k <= to {
+                let i = interest(x, k, y, z, 0.0, s)
+                t += if n == "CUMIPMT" { i } else { p - i }
+                k += 1.0
+            }
+            t
+        }
+        "ISPMT" => {
+            need(z != 0.0, E_DIV)?
+            w * x * (y / z - 1.0)
+        }
+        "EFFECT" | "NOMINAL" => {
+            let k = y.floor()
+            need(x > 0.0 && k >= 1.0, E_NUM)?
+            if n == "EFFECT" { (1.0 + x / k).pow(k) - 1.0 } else { ((1.0 + x).pow(1.0 / k) - 1.0) * k }
+        }
+        "RRI" => {
+            need(x > 0.0 && y != 0.0, E_NUM)?
+            (z / y).pow(1.0 / x) - 1.0
+        }
+        "PDURATION" => {
+            need(x > 0.0 && y > 0.0 && z > 0.0, E_NUM)?
+            (z.ln() - y.ln()) / x.log1p()
+        }
+        "SLN" => {
+            need(z != 0.0, E_DIV)?
+            (x - y) / z
+        }
+        "SYD" => {
+            need(z > 0.0 && w >= 1.0 && w <= z, E_NUM)?
+            (x - y) * (z - w + 1.0) * 2.0 / (z * (z + 1.0))
+        }
+        "DB" => {
+            let m = arg(a, 4, 12.0)?.floor()
+            need(x >= 0.0 && y >= 0.0 && z > 0.0 && w >= 1.0 && m >= 1.0 && m <= 12.0 && w <= z + 1.0, E_NUM)?
+            if x == 0.0 { return Val.Num(0.0) }
+            let r = round_at(1.0 - (y / x).pow(1.0 / z), 3)
+            let (t, d, k) = (x * r * m / 12.0, x * r * m / 12.0, 2.0f64)
+            while k <= w {
+                d = if k == z + 1.0 { (x - t) * r * (12.0 - m) / 12.0 } else { (x - t) * r }
+                t += d
+                k += 1.0
+            }
+            d
+        }
+        "DDB" => {
+            let f = arg(a, 4, 2.0)?
+            need(x >= 0.0 && y >= 0.0 && z > 0.0 && w >= 1.0 && w <= z && f > 0.0, E_NUM)?
+            declining(x, y, z, w, f)
+        }
+        "VDB" => {
+            let f = arg(a, 5, 2.0)?
+            let stay = arg_flag(a, 6, false)?
+            need(x >= 0.0 && y >= 0.0 && z > 0.0 && w >= 0.0 && u >= w && u <= z && f > 0.0, E_NUM)?
+            let (s, e) = (w.floor(), u.ceil())
+            let t: f64 = 0.0
+            if stay {
+                let k = s + 1.0
+                while k <= e {
+                    let d = declining(x, y, z, k, f)
+                    if k == s + 1.0 { d *= std.f64.min(u, s + 1.0) - w } else if k == e { d *= u + 1.0 - e }
+                    t += d
+                    k += 1.0
+                }
+            } else {
+                let base = x
+                if w > 0.0 { base = x - vdb_part(x, y, z, z, w, f) }
+                t = vdb_part(base, y, z, z - w, u - w, f)
+            }
+            t
+        }
+        "DOLLARDE" | "DOLLARFR" => {
+            let k = y.floor()
+            need(k >= 0.0, E_NUM)?
+            need(k >= 1.0, E_DIV)?
+            let p = 10.0f64.pow(k.log10().ceil())
+            let i = x.trunc()
+            if n == "DOLLARDE" { i + (x - i) * p / k } else { i + (x - i) * k / p }
+        }
+        "TBILLEQ" | "TBILLPRICE" | "TBILLYIELD" => {
+            let (s, m) = (day_arg(b, a[0])?, day_arg(b, a[1])?)
+            let d = (m - s).to_f64()
+            need(d > 0.0 && d <= 366.0 && z > 0.0, E_NUM)?
+            match n {
+                "TBILLPRICE" => 100.0 * (1.0 - z * d / 360.0)
+                "TBILLYIELD" => (100.0 - z) / z * 360.0 / d
+                _ => {
+                    if d <= 182.0 { 365.0 * z / (360.0 - z * d) } else {
+                        let p = 1.0 - z * d / 360.0
+                        let k = d / (if d == 366.0 { 366.0 } else { 365.0 })
+                        (0.0 - 2.0 * k + 2.0 * (k * k - (2.0 * k - 1.0) * (1.0 - 1.0 / p)).sqrt()) / (2.0 * k - 1.0)
+                    }
+                }
+            }
+        }
+        "DISC" | "INTRATE" | "RECEIVED" | "PRICEDISC" | "YIELDDISC" => {
+            let (s, m, k) = (day_arg(b, a[0])?, day_arg(b, a[1])?, arg_whole(a, 4, 0)?)
+            need(s < m && k >= 0 && k <= 4 && z > 0.0 && w > 0.0, E_NUM)?
+            let t = if k == 0 || k == 4 { day_gap(s, m, k) / 360.0 } else { year_part(s, m, k) }
+            match n { "DISC" => (w - z) / w / t, "INTRATE" => (w - z) / z / t, "RECEIVED" => z / (1.0 - w * t), "PRICEDISC" => w - z * w * t, _ => (w / z - 1.0) / t }
+        }
+        "ACCRINTM" => {
+            let (s, m, k) = (day_arg(b, a[0])?, day_arg(b, a[1])?, u.floor().to_i64())
+            let par = arg(a, 3, 1000.0)?
+            need(s < m && z > 0.0 && par > 0.0 && k >= 0 && k <= 4, E_NUM)?
+            par * z * year_part(s, m, k)
+        }
+        "PRICEMAT" | "YIELDMAT" => {
+            let (s, m, i, k) = (day_arg(b, a[0])?, day_arg(b, a[1])?, day_arg(b, a[2])?, arg_whole(a, 5, 0)?)
+            need(s < m && i <= s && w >= 0.0 && k >= 0 && k <= 4, E_NUM)?
+            let (dim, dis, dsm) = (year_part(i, m, k), year_part(i, s, k), year_part(s, m, k))
+            if n == "PRICEMAT" { (100.0 + dim * w * 100.0) / (1.0 + dsm * u) - dis * w * 100.0 } else {
+                need(u > 0.0, E_NUM)?
+                (1.0 + dim * w - (u / 100.0 + dis * w)) / (u / 100.0 + dis * w) / dsm
+            }
+        }
+        "COUPDAYBS" | "COUPDAYS" | "COUPDAYSNC" | "COUPNCD" | "COUPNUM" | "COUPPCD" => {
+            let (s, m, f, k) = (day_arg(b, a[0])?, day_arg(b, a[1])?, z.floor().to_i64(), arg_whole(a, 3, 0)?)
+            need(s < m && (f == 1 || f == 2 || f == 4) && k >= 0 && k <= 4, E_NUM)?
+            let (p, q, left) = around(s, m, f)
+            match n {
+                "COUPPCD" => { return as_day(b, p)? }
+                "COUPNCD" => { return as_day(b, q)? }
+                "COUPNUM" => left.to_f64()
+                "COUPDAYBS" => day_gap(p, s, k)
+                "COUPDAYS" => period(p, q, f, k)
+                _ => if k == 0 || k == 4 { period(p, q, f, k) - day_gap(p, s, k) } else { (q - s).to_f64() }
+            }
+        }
+        "PRICE" | "YIELD" => {
+            let (s, m) = (day_arg(b, a[0])?, day_arg(b, a[1])?)
+            let (red, f, k) = (u, arg_whole(a, 5, 2)?, arg_whole(a, 6, 0)?)
+            need(s < m && (f == 1 || f == 2 || f == 4) && k >= 0 && k <= 4 && z >= 0.0 && red > 0.0, E_NUM)?
+            if n == "PRICE" {
+                need(w >= 0.0, E_NUM)?
+                bond_price(s, m, z, w, red, f, k)
+            } else {
+                need(w > 0.0, E_NUM)?
+                Aim.Bond { s, m, rate: z, red, freq: f, basis: k }.find(w, std.f64.max(z, 0.05), [], [])?
+            }
+        }
+        "DURATION" | "MDURATION" => {
+            let (s, m, f, k) = (day_arg(b, a[0])?, day_arg(b, a[1])?, u.floor().to_i64(), arg_whole(a, 5, 0)?)
+            need(s < m && (f == 1 || f == 2 || f == 4) && z >= 0.0 && w >= 0.0 && k >= 0 && k <= 4, E_NUM)?
+            let (p, q, left) = around(s, m, f)
+            let e = period(p, q, f, k)
+            let part = (if k == 0 || k == 4 { e - day_gap(p, s, k) } else { (q - s).to_f64() }) / e
+            let r = 1.0 + w / f.to_f64()
+            let (t, all) = (0.0f64, 0.0f64)
+            for i in 0..left {
+                let when = i.to_f64() + part
+                let cash = (100.0 * z / f.to_f64() + (if i == left - 1 { 100.0 } else { 0.0 })) / r.pow(when)
+                t += when * cash
+                all += cash
+            }
+            let d = t / all / f.to_f64()
+            if n == "MDURATION" { d / r } else { d }
+        }
+        "ACCRINT" => {
+            let (i, fi, s) = (day_arg(b, a[0])?, day_arg(b, a[1])?, day_arg(b, a[2])?)
+            let (par, f, k) = (arg(a, 4, 1000.0)?, arg_whole(a, 5, 2)?, arg_whole(a, 6, 0)?)
+            let whole_time = arg_flag(a, 7, true)?
+            need(i < s && w > 0.0 && par > 0.0 && (f == 1 || f == 2 || f == 4) && k >= 0 && k <= 4, E_NUM)?
+            let from = if whole_time || s <= fi { i } else { fi }
+            // Add up the periods between, each by its own length.
+            let step = 12 / f
+            let end = fi
+            while end < s { end = months_on(end, step) }
+            while months_on(end, -step) >= s { end = months_on(end, -step) }
+            let t: f64 = 0.0
+            while end > from {
+                let start = months_on(end, -step)
+                t += day_gap(std.num.max(start, from), std.num.min(end, s), k) / period(start, end, f, k)
+                end = start
+            }
+            par * w / f.to_f64() * t
+        }
+        "ODDFPRICE" | "ODDFYIELD" => {
+            let (s, m, i, fc) = (day_arg(b, a[0])?, day_arg(b, a[1])?, day_arg(b, a[2])?, day_arg(b, a[3])?)
+            let (y1, red, f, k) = (arg(a, 5, 0.0)?, arg(a, 6, 100.0)?, arg_whole(a, 7, 2)?, arg_whole(a, 8, 0)?)
+            need(i < s && s < fc && fc < m && (f == 1 || f == 2 || f == 4) && u >= 0.0 && y1 >= 0.0 && red > 0.0 && k >= 0 && k <= 4, E_NUM)?
+            if n == "ODDFPRICE" { odd_first(s, m, i, fc, u, y1, red, f, k) } else { Aim.OddFirst { s, m, i, f: fc, rate: u, red, freq: f, basis: k }.find(y1, std.f64.max(u, 0.05), [], [])? }
+        }
+        "ODDLPRICE" | "ODDLYIELD" => {
+            let (s, m, l) = (day_arg(b, a[0])?, day_arg(b, a[1])?, day_arg(b, a[2])?)
+            let (red, f, k) = (arg(a, 5, 100.0)?, arg_whole(a, 6, 2)?, arg_whole(a, 7, 0)?)
+            need(l < s && s < m && (f == 1 || f == 2 || f == 4) && w >= 0.0 && u >= 0.0 && red > 0.0 && k >= 0 && k <= 4, E_NUM)?
+            let (dc, past, ds) = odd_last(s, m, l, f, k)
+            let q = 100.0 * w / f.to_f64()
+            if n == "ODDLPRICE" { (red + dc * q) / (ds * u / f.to_f64() + 1.0) - past * q } else { ((red + dc * q) - (u + past * q)) / (u + past * q) * f.to_f64() / ds }
+        }
+        "AMORLINC" | "AMORDEGRC" => {
+            let (d, e) = (day_arg(b, a[1])?, day_arg(b, a[2])?)
+            let (per, r, k) = (u.floor(), arg(a, 5, 0.0)?, arg_whole(a, 6, 0)?)
+            need(d <= e && r > 0.0 && w >= 0.0 && x >= w && per >= 0.0 && k >= 0 && k <= 4, E_NUM)?
+            let first = year_part(d, e, k)
+            if n == "AMORLINC" {
+                let one = x * r
+                let p0 = first * r * x
+                let full = ((x - w - p0) / one).floor()
+                if per == 0.0 { p0 } else if per <= full { one } else if per == full + 1.0 { x - w - one * full - p0 } else { 0.0 }
+            } else {
+                let life = 1.0 / r
+                let co = if life < 3.0 { 1.0 } else if life < 5.0 { 1.5 } else if life <= 6.0 { 2.0 } else { 2.5 }
+                let q = r * co
+                let cost = x
+                let nr = (first * q * cost + 0.5).floor()
+                cost -= nr
+                let rest = cost - w
+                let i: f64 = 0.0
+                while i < per {
+                    nr = (q * cost + 0.5).floor()
+                    rest -= nr
+                    if rest < 0.0 {
+                        if per - i == 0.0 || per - i == 1.0 { return Val.Num((cost * 0.5 + 0.5).floor()) }
+                        return Val.Num(0.0)
+                    }
+                    cost -= nr
+                    i += 1.0
+                }
+                nr
+            }
+        }
+        _ => fail Fault { code: E_NAME }
+    }
+    give(v)?
+}

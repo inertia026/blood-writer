@@ -1,0 +1,211 @@
+/// What sits on or beside the cells: pictures, charts, notes, links, rules and printing settings.
+namespace calc
+
+/// A value typed in a dialog as part of a formula: a number, a text or a formula after `=`.
+pub fn Work.operand(w: Work, t: str) -> Ex fails { Fault } {
+    let e = entry_of(w.b, t, w.at.r, w.at.c, w.year, false)?
+    match e {
+        .Nothing => .Skip
+        .Formula(x) => x.clone()
+        .Plain { v, fmt: _, mark: _ } => match v { .Num(n) => .Num(n), .Bool(b) => .Bool(b), .Text(s) => .Str(s.clone()), .Err(k) => .Err(k), _ => .Skip }
+    }
+}
+
+/// Adds a colour rule to the selected cells. The newest rule goes first.
+pub fn Work.add_cond(mut w: Work, move c: Cond) {
+    let f = w.frame()
+    c.zones = w.zones()
+    let l: Vec<Cond> = [move c]
+    l.append_move(std.mem.replace(mut f.conds, []))
+    f.conds = move l
+    w.reframe(move f)
+}
+
+/// The parts of `z` that `o` leaves uncovered.
+priv fn less(z: Zone, o: Zone) -> Vec<Zone> {
+    if !z.meets(o) { return [z] }
+    let out: Vec<Zone> = []
+    if o.r0 > z.r0 { out.push(Zone { r1: o.r0 - 1, ..z }) }
+    if o.r1 < z.r1 { out.push(Zone { r0: o.r1 + 1, ..z }) }
+    let (r0, r1) = (std.num.max(z.r0, o.r0), std.num.min(z.r1, o.r1))
+    if o.c0 > z.c0 { out.push(Zone { r0, r1, c1: o.c0 - 1, ..z }) }
+    if o.c1 < z.c1 { out.push(Zone { r0, r1, c0: o.c1 + 1, ..z }) }
+    out
+}
+
+priv fn without(l: Vec<Zone>, cut: Vec<Zone>) -> Vec<Zone> {
+    let now = l.clone()
+    for o in cut {
+        let next: Vec<Zone> = []
+        for z in now { next.append_move(less(z, o)) }
+        now = move next
+    }
+    now
+}
+
+/// Takes colour rules off the selected cells, or off the whole sheet.
+pub fn Work.clear_conds(mut w: Work, all: bool) {
+    let f = w.frame()
+    if all { f.conds = [] } else {
+        let cut = w.zones()
+        for i in 0..f.conds.len() { f.conds[i].zones = without(f.conds[i].zones, cut) }
+        f.conds.retain(|c| c.zones.len() > 0)
+    }
+    w.reframe(move f)
+}
+
+/// Sets what may be typed in the selected cells; `None` allows anything.
+pub fn Work.set_check(mut w: Work, move c: Option<Check>) {
+    let f = w.frame()
+    let cut = w.zones()
+    for i in 0..f.checks.len() { f.checks[i].zones = without(f.checks[i].zones, cut) }
+    f.checks.retain(|q| q.zones.len() > 0)
+    if move c is .Some(q) {
+        let one = q.clone()
+        one.zones = move cut
+        f.checks.push(move one)
+    }
+    w.reframe(move f)
+}
+
+pub fn Work.note_at(w: Work, r: u32, c: u32) -> Option<u64> {
+    for i in 0..w.sheet().notes.len() { if w.sheet().notes[i].r == r && w.sheet().notes[i].c == c { return .Some(i) } }
+    .None
+}
+
+pub fn Work.set_note(mut w: Work, text: str) {
+    let (r, c) = (w.at.r, w.at.c)
+    let f = w.frame()
+    f.notes.retain(|n| n.r != r || n.c != c)
+    if text != "" { f.notes.push(Note { r, c, who: "", text: text.clone() }) }
+    w.reframe(move f)
+}
+
+pub fn Work.link_at(w: Work, r: u32, c: u32) -> Option<str> {
+    for k in w.sheet().links { if k.zone.has(r, c) { return .Some(k.url.clone()) } }
+    .None
+}
+
+/// Links the selected cells to an address; an empty one takes the link away.
+pub fn Work.set_url(mut w: Work, url: str) fails { Refused } {
+    let z = w.zone()
+    let f = w.frame()
+    f.links.retain(|k| !k.zone.meets(z))
+    if url != "" { f.links.push(Link { zone: z, url: url.clone() }) }
+    w.begin()
+    w.act(.Frame([move f]))
+    if url != "" {
+        if !w.any_at(z.r0, z.c0) { w.put([(z.r0, z.c0, Val.Text(url.clone()))]) }
+    }
+    w.done()
+    if url != "" {
+        w.dress(.Flag { bit: UNDER, on: true })?
+        w.join()
+        w.dress(.Color(0x0563C1))?
+        w.join()
+    }
+}
+
+/// Makes the last two changes one step back.
+pub fn Work.join(mut w: Work) {
+    let n = w.undo.len()
+    if n < 2 { return }
+    let last = pull<Change>(mut w.undo, n - 1)
+    for one in move last {
+        let Change { parts, from: _, to } = move one
+        // Parts take effect in order, so the later change is undone first.
+        let l = move parts
+        l.append_move(std.mem.replace(mut w.undo[n - 2].parts, []))
+        w.undo[n - 2].parts = move l
+        w.undo[n - 2].to = move to
+    }
+}
+
+pub fn Work.set_floats(mut w: Work, move l: Vec<Float>) {
+    let f = w.frame()
+    f.floats = move l
+    w.reframe(move f)
+}
+
+pub fn Work.add_picture(mut w: Work, kind: u32, move data: Vec<u8>, pw: i32, ph: i32) {
+    w.b.blobs.push((kind, move data))
+    let l = w.sheet().floats.clone()
+    l.push(Float { seat: Seat { r: w.at.r, c: w.at.c, x: 2, y: 2, w: pw, h: ph }, blob: (w.b.blobs.len() - 1).to_u32() })
+    w.set_floats(move l)
+}
+
+/// The colours charts take in turn.
+pub const CHART_INKS: [u32; 10] = [0x4472C4, 0xED7D31, 0x70AD47, 0xFFC000, 0x5B9BD5, 0xA5A5A5, 0x8064A2, 0xC0504D, 0x2E9C8F, 0x7F6000]
+
+priv fn block_ref(s: u32, r0: u32, c0: u32, r1: u32, c1: u32) -> Ex { .Ref(Ref { s, r0, c0, r1, c1, lock: 15, kind: if r0 == r1 && c0 == c1 { 0 } else { 1 } }) }
+
+/// A chart of the selected list: names from its headings, and labels from its first column.
+pub fn Work.add_chart(mut w: Work, kind: u8, stack: u8) fails { Refused } {
+    let z = w.target()
+    let any = false
+    for r in z.r0..z.r1 + 1 { for c in z.c0..z.c1 + 1 { if w.c.fetch(w.b, z.s, r, c) is .Num(_) { any = true } } }
+    if !any { fail Refused { why: "Select cells with numbers for the chart first" } }
+    // More rows than columns means a series to each column.
+    let down = z.h() >= z.w()
+    let (long, wide) = if down { (z.h(), z.w()) } else { (z.w(), z.h()) }
+    let names = w.no_number(z, down, true)
+    let cats = wide > 1 && (kind == 5 || kind == 8 || w.no_number(z, down, false) || (names && w.pick_at(z, down, 0, 0) is .Empty))
+    let from: u32 = if names && long > 1 { 1 } else { 0 }
+    let first: u32 = if cats { 1 } else { 0 }
+    let l: Vec<Series> = []
+    let k = first
+    while k < wide && l.len() < 60 {
+        let q = Series { vals: line_ref(z, down, k, from, long - 1), color: CHART_INKS[l.len() % 10] }
+        if names { q.name = line_ref(z, down, k, 0, 0) }
+        if cats { q.cats = line_ref(z, down, 0, from, long - 1) }
+        if kind == 8 && k + 1 < wide {
+            q.size = line_ref(z, down, k + 1, from, long - 1)
+            k += 1
+        }
+        l.push(move q)
+        k += 1
+        if kind == 3 { break }
+    }
+    let title = if l.len() == 1 && names { l[0].name.clone() } else { Ex.Skip }
+    let c = Chart { kind, stack, title_ex: move title, legend: if l.len() > 1 || kind == 3 || kind == 6 { if kind == 3 || kind == 6 { 1 } else { 2 } } else { 0 }, labels: kind == 3 || kind == 6, dots: kind != 2, series: move l }
+    if c.title_ex is .Skip { c.title = "Chart title" }
+    let all = w.sheet().floats.clone()
+    all.push(Float { seat: Seat { r: z.r0, c: std.num.min(z.c1 + 1, COLS - 9), x: 24, y: 6, w: 480, h: 290 }, chart: .Some(move c) })
+    w.set_floats(move all)
+}
+
+priv fn line_ref(z: Zone, down: bool, k: u32, a: u32, b: u32) -> Ex { if down { block_ref(z.s, z.r0 + a, z.c0 + k, z.r0 + b, z.c0 + k) } else { block_ref(z.s, z.r0 + k, z.c0 + a, z.r0 + k, z.c0 + b) } }
+
+priv fn Work.pick_at(mut w: Work, z: Zone, down: bool, k: u32, i: u32) -> Val { if down { w.c.fetch(w.b, z.s, z.r0 + i, z.c0 + k) } else { w.c.fetch(w.b, z.s, z.r0 + k, z.c0 + i) } }
+
+/// Whether the first line across (or along) the series holds something other than numbers.
+priv fn Work.no_number(mut w: Work, z: Zone, down: bool, across: bool) -> bool {
+    let (long, wide) = if down { (z.h(), z.w()) } else { (z.w(), z.h()) }
+    let n = std.num.min(if across { wide } else { long }, 200)
+    let words = false
+    for i in 0..n {
+        let v = if across { w.pick_at(z, down, i, 0) } else { w.pick_at(z, down, 0, i) }
+        if v is .Text(_) { words = true }
+        // A heading may be a year; a date in the first column is a label too.
+        if v is .Num(_) && i > 0 {
+            let (r1, c1) = if across { if down { (z.r0, z.c0 + i) } else { (z.r0 + i, z.c0) } } else { if down { (z.r0 + i, z.c0) } else { (z.r0, z.c0 + i) } }
+            if is_date(w.b.fmt_of(w.b.look(w.sheet().look_at(r1, c1)).fmt).to_owned()) { words = true } else { return false }
+        }
+    }
+    words
+}
+
+/// Fills cells from the selected ones on, by a rule the fill handle would follow.
+pub fn Work.fill_down(mut w: Work) fails { Refused } {
+    let z = w.fill_reach()
+    let from = w.zone()
+    if z == from { fail Refused { why: "Nothing beside these cells shows how far to fill" } }
+    w.fill(from, z, false)?
+    w.select(z)
+}
+
+pub fn Work.set_frame(mut w: Work, what: u32, on: bool) {
+    let f = w.frame()
+    match what { 0 => f.lines = on, 1 => f.heads = on, 2 => f.zeros = on, 3 => f.wide = on, 4 => f.print_lines = on, _ => f.lock = on }
+    w.reframe(move f)
+}

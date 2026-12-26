@@ -1,9 +1,9 @@
-/// Run after a build: adds the logo to the `Blood Writer.exe` in the current folder.
+/// Run after a build: adds the logo to the `RedInk Office.exe` in the current folder.
 namespace brand
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let name = "Blood Writer.exe"
+        let name = "RedInk Office.exe"
         let .Some(out) = writer.with_logo(std.sys.Fs.read(name) ?? []) else { return 1 }
         try { std.sys.Fs.write_atomic(name, out)? } catch { _ => { return 2 } }
         0

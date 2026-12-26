@@ -1,0 +1,653 @@
+/// Functions of arithmetic and trigonometry.
+namespace calc
+
+pub const PI: f64 = 3.141592653589793
+
+/// The number an argument gives, or `d` when it was left out.
+@inline(never)
+pub fn arg(a: Vec<Val>, i: u64, d: f64) -> f64 fails { Fault } {
+    if i >= a.len() || a[i] is .Skip { d } else { num(a[i])? }
+}
+
+@inline(never)
+pub fn arg_flag(a: Vec<Val>, i: u64, d: bool) -> bool fails { Fault } {
+    if i >= a.len() || a[i] is .Skip { d } else { truth(a[i])? }
+}
+
+@inline(never)
+pub fn arg_whole(a: Vec<Val>, i: u64, d: i64) -> i64 fails { Fault } {
+    if i >= a.len() || a[i] is .Skip { d } else { cut(a[i])? }
+}
+
+/// A finished number, or #NUM! when it is out of range.
+@inline(never)
+pub fn give(v: f64) -> Val fails { Fault } {
+    if !v.is_finite() { fail Fault { code: E_NUM } }
+    Val.Num(v)
+}
+
+@inline(never)
+pub fn need(ok: bool, code: u8) fails { Fault } { if !ok { fail Fault { code } } }
+
+/// Rounds half away from zero at `n` decimal places, as people do on paper.
+pub fn round_at(v: f64, n: i64) -> f64 {
+    if n > 300 || v == 0.0 { return v }
+    if n < -300 { return 0.0 }
+    let m = v.abs()
+    if n >= 0 && n <= 15 {
+        let p = POWERS[n.to_u64()]
+        let x = m * p
+        if x < 1e15 {
+            let f = x.floor()
+            // 1.005 is stored a little below itself; what is as good as a half goes up.
+            let up = x - f >= 0.5 - std.f64.max(x * 2.3e-16, 1e-300) * 2.0
+            let r = (if up { f + 1.0 } else { f }) / p
+            return if v < 0.0 { -r } else { r }
+        }
+        return v
+    }
+    let p = 10.0f64.pow(n.abs().to_f64())
+    let x = if n > 0 { m * p } else { m / p }
+    if !x.is_finite() || x > 1e15 { return v }
+    let f = (x + 0.5 + x * 2.3e-16).floor()
+    let r = if n > 0 { f / p } else { f * p }
+    if v < 0.0 { -r } else { r }
+}
+
+pub const POWERS: [f64; 16] = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0, 1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0]
+
+/// Cuts after `n` places, towards zero or away from it.
+pub fn cut_at(v: f64, n: i64, up: bool) -> f64 {
+    if v == 0.0 || n > 300 { return v }
+    if n < -300 { return 0.0 }
+    let p = 10.0f64.pow(n.abs().to_f64())
+    let m = v.abs()
+    let x = if n >= 0 { m * p } else { m / p }
+    if x > 1e15 { return v }
+    let f = x.floor()
+    let near = x.round()
+    // What is whole but for the last digit counts as whole.
+    if (x - near).abs() < std.f64.max(x, 1.0) * 1e-15 * 4.0 { f = near } else if up { f += 1.0 }
+    let r = if n >= 0 { f / p } else { f * p }
+    if v < 0.0 { -r } else { r }
+}
+
+/// Whether `x / y` is whole but for rounding, and the quotient's floor.
+priv fn steps(x: f64, y: f64) -> f64 {
+    let q = x / y
+    let n = q.round()
+    if (q - n).abs() < std.f64.max(q.abs(), 1.0) * 1e-15 * 2.0 { n } else { q.floor() }
+}
+
+pub fn factorial(n: f64) -> f64 {
+    let (v, k) = (1.0f64, 2.0f64)
+    while k <= n {
+        v *= k
+        k += 1.0
+    }
+    v
+}
+
+pub fn choose(n: f64, k0: f64) -> f64 {
+    let k = std.f64.min(k0, n - k0)
+    if k < 0.0 { return 0.0 }
+    let (v, i) = (1.0f64, 1.0f64)
+    while i <= k {
+        v = v * (n - k + i) / i
+        i += 1.0
+        if !v.is_finite() { break }
+    }
+    if v < 1e15 { v.round() } else { v }
+}
+
+priv fn common(a: f64, b: f64) -> f64 {
+    let (x, y) = (a, b)
+    while y >= 1.0 {
+        let t = x - (x / y).floor() * y
+        x = y
+        y = t
+    }
+    x
+}
+
+priv const ROMANS: [(i64, str); 13] = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+/// The shorter spellings each further form of ROMAN allows.
+priv const ROMANS_1: [(i64, str); 4] = [(950, "LM"), (450, "LD"), (95, "VC"), (45, "VL")]
+priv const ROMANS_2: [(i64, str); 2] = [(990, "XM"), (490, "XD")]
+priv const ROMANS_3: [(i64, str); 2] = [(995, "VM"), (495, "VD")]
+priv const ROMANS_4: [(i64, str); 2] = [(999, "IM"), (499, "ID")]
+priv const ROMANS_2B: [(i64, str); 2] = [(99, "IC"), (49, "IL")]
+
+priv fn roman(n0: i64, form: i64) -> str {
+    let o = ""
+    let n = n0
+    while n > 0 {
+        let best = (0i64, "")
+        for k in ROMANS { if k.0 <= n && k.0 > best.0 { best = (k.0, k.1.clone()) } }
+        if form >= 1 { for k in ROMANS_1 { if k.0 <= n && k.0 > best.0 { best = (k.0, k.1.clone()) } } }
+        if form >= 2 {
+            for k in ROMANS_2 { if k.0 <= n && k.0 > best.0 { best = (k.0, k.1.clone()) } }
+            for k in ROMANS_2B { if k.0 <= n && k.0 > best.0 { best = (k.0, k.1.clone()) } }
+        }
+        if form >= 3 { for k in ROMANS_3 { if k.0 <= n && k.0 > best.0 { best = (k.0, k.1.clone()) } } }
+        if form >= 4 { for k in ROMANS_4 { if k.0 <= n && k.0 > best.0 { best = (k.0, k.1.clone()) } } }
+        o.push(best.1)
+        n -= best.0
+    }
+    o
+}
+
+/// Digits of a whole number in any base up to 36.
+pub fn in_base(v: u64, base: u64) -> str {
+    let out: Vec<u8> = []
+    let n = v
+    loop {
+        let d = (n % base).to_u8()
+        out.push(if d < 10 { d + '0' } else { d - 10 + 'A' })
+        n = n / base
+        if n == 0 { break }
+    }
+    out.reverse()
+    std.text.from_utf8_lossy(out)
+}
+
+/// A table of numbers, for work with matrices.
+pub fn Calc.matrix(mut c: Calc, b: Book, v: Val) -> (Vec<f64>, u64, u64) fails { Fault } {
+    c.hold(b, v)
+    let (h, w) = c.size(v)
+    need(h.to_u64() * w.to_u64() <= 1000000, E_VALUE)?
+    let out: Vec<f64> = []
+    for i in 0..h { for j in 0..w {
+        match c.item(b, v, i, j) { .Num(n) => out.push(n), .Err(k) => fail Fault { code: k }, _ => fail Fault { code: E_VALUE } }
+    } }
+    (out, h.to_u64(), w.to_u64())
+}
+
+pub fn table_of(m: [f64], w: u64) -> Val {
+    let v: Vec<Val> = []
+    for x in m { v.push(if x.is_finite() { Val.Num(x) } else { Val.Err(E_NUM) }) }
+    grid(w.to_u32(), (m.len() / w).to_u32(), move v)
+}
+
+/// Solves a system in place by elimination; gives the determinant, 0 when there is no answer.
+pub fn solve(mut m: Vec<f64>, n: u64, mut r: Vec<f64>, k: u64) -> f64 {
+    let det: f64 = 1.0
+    for i in 0..n {
+        let best = i
+        for j in i + 1..n { if m[j * n + i].abs() > m[best * n + i].abs() { best = j } }
+        if m[best * n + i].abs() < 1e-300 { return 0.0 }
+        if best != i {
+            for j in 0..n { m.swap(i * n + j, best * n + j) }
+            for j in 0..k { r.swap(i * k + j, best * k + j) }
+            det = -det
+        }
+        let d = m[i * n + i]
+        det *= d
+        for j in i + 1..n {
+            let f = m[j * n + i] / d
+            if f == 0.0 { continue }
+            for q in i..n { m[j * n + q] = m[j * n + q] - f * m[i * n + q] }
+            for q in 0..k { r[j * k + q] = r[j * k + q] - f * r[i * k + q] }
+        }
+    }
+    for back in 0..n {
+        let i = n - 1 - back
+        for q in 0..k {
+            let s = r[i * k + q]
+            for j in i + 1..n { s -= m[i * n + j] * r[j * k + q] }
+            r[i * k + q] = s / m[i * n + i]
+        }
+    }
+    det
+}
+
+pub fn unit_matrix(n: u64) -> Vec<f64> {
+    let r: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n { r[i * n + i] = 1.0 }
+    r
+}
+
+/// Adds numbers so that small ones are not lost among large ones.
+pub fn total(v: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for x in v { s += x }
+    s
+}
+
+/// Which places of a block fit every pair of range and condition from argument `from` on.
+pub fn Calc.sift(mut c: Calc, b: Book, a: Vec<Val>, from: u64) -> Vec<(u32, u32)> fails { Fault } {
+    let i = from
+    let (h, w) = (0u32, 0u32)
+    let kept: Vec<(u32, u32)> = []
+    while i + 1 < a.len() {
+        c.hold(b, a[i])
+        if !(a[i] is .Zone(_) | .Grid(_)) { fail Fault { code: E_VALUE } }
+        let t = test_of(a[i + 1])
+        let z = c.size(a[i])
+        if i == from {
+            h = z.0
+            w = z.1
+            for r in 0..h { for k in 0..w { if t.fits(c.item(b, a[i], r, k)) { kept.push((r, k)) } } }
+        } else {
+            need(z.0 == h && z.1 == w, E_VALUE)?
+            let next: Vec<(u32, u32)> = []
+            for p in kept { if t.fits(c.item(b, a[i], p.0, p.1)) { next.push(p) } }
+            kept = move next
+        }
+        i += 2
+    }
+    kept
+}
+
+/// A block as large as another, starting where `v` does: SUMIF only looks at its first cell.
+pub fn Calc.like_shape(c: Calc, v: Val, like: Val) -> Val {
+    let (h, w) = c.size(like)
+    match v {
+        .Zone(z) => Val.Zone(Zone { r1: std.num.min(z.r0 + h - 1, ROWS - 1), c1: std.num.min(z.c0 + w - 1, COLS - 1), ..z })
+        _ => v.clone()
+    }
+}
+
+/// SUBTOTAL and AGGREGATE pass over rows a filter hides and other subtotals.
+priv fn Calc.shown_only(mut c: Calc, b: Book, a: [Val], no: i64, rows_too: bool, no_errors: bool, no_nested: bool) -> Vec<Val> fails { Fault } {
+    let out: Vec<Val> = []
+    for v in a {
+        let l: Vec<Zone> = match v { .Zone(z) => [z], .Zones(l) => l.clone(), .Grid(g) => {
+            for x in g[0].v { if !(no_errors && x is .Err(_)) { out.push(x.clone()) } }
+            continue
+        }, _ => fail Fault { code: E_VALUE } }
+        for z0 in l {
+            let z = c.clamp(z0)
+            let at = b.find(z.s)
+            need(at != NONE, E_REF)?
+            for r in z.r0..z.r1 + 1 {
+                let rows = b.sheets[at.to_u64()].rows
+                if r.to_u64() < rows.len() && (rows[r.to_u64()].sift || (rows_too && rows[r.to_u64()].hide)) { continue }
+                for k in z.c0..z.c1 + 1 {
+                    if no_nested { if b.sheets[at.to_u64()].slot(r, k) is .Some(q) { if q.f != 0 && nested_total(b.forms[q.f.to_u64() - 1].ex) { continue } } }
+                    let x = c.fetch(b, z.s, r, k)
+                    if no_errors && x is .Err(_) { continue }
+                    if !(x is .Empty) { out.push(move x) }
+                }
+            }
+        }
+    }
+    let _ = no
+    out
+}
+
+priv fn nested_total(e: Ex) -> bool {
+    match e {
+        .Call { f, a } => {
+            let k = FUNCS[f.to_u64()]
+            let n = k.0
+            if n == "SUBTOTAL" || n == "AGGREGATE" { return true }
+            for x in a { if nested_total(x) { return true } }
+            false
+        }
+        .Un { x, .. } => nested_total(x)
+        .Bin { l, r, .. } => nested_total(l) || nested_total(r)
+        _ => false
+    }
+}
+
+priv const TOTALS: [str; 20] = ["", "AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "PRODUCT", "STDEV.S", "STDEV.P", "SUM", "VAR.S", "VAR.P", "MEDIAN", "MODE.SNGL", "LARGE", "SMALL", "PERCENTILE.INC", "QUARTILE.INC", "PERCENTILE.EXC", "QUARTILE.EXC"]
+
+pub fn Calc.fx_math(mut c: Calc, b: Book, h: Host, n: str, a: Vec<Val>) -> Val fails { Fault } {
+    match n {
+        "SUM" => {
+            let v = c.numbers(b, a)?
+            let t = total(v)
+            // A total that all but cancels out is 0.
+            if t != 0.0 && t.abs() < 1e-9 {
+                let most: f64 = 0.0
+                for x in v { most = std.f64.max(most, x.abs()) }
+                if t.abs() < most * 1e-15 { t = 0.0 }
+            }
+            return give(t)?
+        }
+        "PRODUCT" => {
+            let v = c.numbers(b, a)?
+            if v.len() == 0 { return Val.Num(0.0) }
+            let t: f64 = 1.0
+            for x in v { t *= x }
+            return give(t)?
+        }
+        "SUMSQ" => {
+            let t: f64 = 0.0
+            for x in c.numbers(b, a)? { t += x * x }
+            return give(t)?
+        }
+        "SUMIF" | "SUMIFS" => {
+            let one = n == "SUMIF"
+            let kept = if one { c.sift(b, [a[0].clone(), a[1].clone()], 0)? } else { c.sift(b, a, 1)? }
+            let src = if one { if a.len() > 2 && !(a[2] is .Skip) { c.like_shape(a[2], a[0]) } else { a[0].clone() } } else { a[0].clone() }
+            c.hold(b, src)
+            if !one { need(c.size(a[0]) == c.size(a[1]), E_VALUE)? }
+            let t: f64 = 0.0
+            for p in kept { match c.item(b, src, p.0, p.1) { .Num(x) => { t += x }, .Err(k) => fail Fault { code: k }, _ => {} } }
+            return give(t)?
+        }
+        "SUMPRODUCT" => {
+            for v in a { c.hold(b, v) }
+            let (h0, w0) = c.size(a[0])
+            for v in a { need(c.size(v) == (h0, w0), E_VALUE)? }
+            let t: f64 = 0.0
+            for i in 0..h0 { for j in 0..w0 {
+                let p: f64 = 1.0
+                for v in a { match c.item(b, v, i, j) { .Num(x) => { p *= x }, .Err(k) => fail Fault { code: k }, _ => { p = 0.0 } } }
+                t += p
+            } }
+            return give(t)?
+        }
+        "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2" => {
+            let (x, y) = c.two_lists(b, a[0], a[1])?
+            let t: f64 = 0.0
+            need(x.len() > 0, E_DIV)?
+            for i in 0..x.len() { t += match n { "SUMX2MY2" => x[i] * x[i] - y[i] * y[i], "SUMX2PY2" => x[i] * x[i] + y[i] * y[i], _ => (x[i] - y[i]) * (x[i] - y[i]) } }
+            return give(t)?
+        }
+        "PERCENTOF" => {
+            let x = total(c.numbers(b, [a[0].clone()])?)
+            let y = total(c.numbers(b, [a[1].clone()])?)
+            need(y != 0.0, E_DIV)?
+            return give(x / y)?
+        }
+        "SUBTOTAL" => {
+            let k = cut(a[0])?
+            let f = if k > 100 { k - 100 } else { k }
+            need(f >= 1 && f <= 11, E_VALUE)?
+            let v = c.shown_only(b, a.view_of()[1..], f, k > 100, false, true)?
+            let name = TOTALS[f.to_u64()]
+            let g: Vec<Val> = [grid(1, std.num.max(v.len(), 1).to_u32(), if v.len() == 0 { [Val.Empty] } else { move v })]
+            return if f == 6 || f == 9 { c.fx_math(b, h, name, g)? } else { c.fx_stat(b, h, name, g)? }
+        }
+        "AGGREGATE" => {
+            let f = cut(a[0])?
+            let how = cut(a[1])?
+            need(f >= 1 && f <= 19 && how >= 0 && how <= 7, E_VALUE)?
+            let last = if f >= 14 { a.len() - 1 } else { a.len() }
+            need(f < 14 || a.len() >= 4, E_VALUE)?
+            let v = c.shown_only(b, a.view_of()[2..last], f, how == 1 || how == 3 || how == 5 || how == 7, how == 2 || how == 3 || how == 6 || how == 7, how < 4)?
+            let name = TOTALS[f.to_u64()]
+            let g: Vec<Val> = [grid(1, std.num.max(v.len(), 1).to_u32(), if v.len() == 0 { [Val.Empty] } else { move v })]
+            if f >= 14 { g.push(c.single(b, h, a[last].clone())) }
+            return if f == 6 || f == 9 { c.fx_math(b, h, name, g)? } else { c.fx_stat(b, h, name, g)? }
+        }
+        "GCD" | "LCM" => {
+            let t: f64 = if n == "GCD" { 0.0 } else { 1.0 }
+            for x0 in c.numbers(b, a)? {
+                let x = x0.floor()
+                need(x >= 0.0 && x < 9e15, E_NUM)?
+                if n == "GCD" { t = common(x, t) } else if x == 0.0 { return Val.Num(0.0) } else { t = t / common(t, x) * x }
+            }
+            return give(t)?
+        }
+        "MULTINOMIAL" => {
+            let (s, t) = (0.0f64, 1.0f64)
+            for x in c.numbers(b, a)? {
+                need(x >= 0.0, E_NUM)?
+                s += x.floor()
+                t *= choose(s, x.floor())
+            }
+            return give(t.round())?
+        }
+        "MDETERM" => {
+            let (m, r, w) = c.matrix(b, a[0])?
+            need(r == w && r <= 200, E_VALUE)?
+            let none: Vec<f64> = []
+            return give(solve(mut m, r, mut none, 0))?
+        }
+        "MINVERSE" => {
+            let (m, r, w) = c.matrix(b, a[0])?
+            need(r == w && r <= 200, E_VALUE)?
+            let out = unit_matrix(r)
+            let d = solve(mut m, r, mut out, r)
+            need(d != 0.0, E_NUM)?
+            return table_of(out, r)
+        }
+        "MMULT" => {
+            let (x, r0, w0) = c.matrix(b, a[0])?
+            let (y, r1, w1) = c.matrix(b, a[1])?
+            need(w0 == r1 && r0 * w1 * w0 <= 50000000, E_VALUE)?
+            let out: Vec<f64> = Vec.filled(r0 * w1, 0.0)
+            for i in 0..r0 { for k in 0..w0 {
+                let q = x[i * w0 + k]
+                for j in 0..w1 { out[i * w1 + j] = out[i * w1 + j] + q * y[k * w1 + j] }
+            } }
+            return table_of(out, w1)
+        }
+        "MUNIT" => {
+            let k = cut(a[0])?
+            need(k >= 1 && k <= 1000, E_VALUE)?
+            return table_of(unit_matrix(k.to_u64()), k.to_u64())
+        }
+        "SEQUENCE" => {
+            let (r, w) = (arg_whole(a, 0, 1)?, arg_whole(a, 1, 1)?)
+            need(r >= 1 && w >= 1 && r <= ROWS.to_i64() && w <= COLS.to_i64() && r * w <= 4000000, E_VALUE)?
+            let (x, d) = (arg(a, 2, 1.0)?, arg(a, 3, 1.0)?)
+            let out: Vec<Val> = []
+            for i in 0..r * w { out.push(Val.Num(x + d * i.to_f64())) }
+            return grid(w.to_u32(), r.to_u32(), move out)
+        }
+        "RAND" => { return Val.Num(c.random()) }
+        "RANDBETWEEN" => {
+            let (lo, hi) = (num(a[0])?.ceil(), num(a[1])?.floor())
+            need(lo <= hi, E_NUM)?
+            return Val.Num(lo + (c.random() * (hi - lo + 1.0)).floor())
+        }
+        "RANDARRAY" => {
+            let (r, w) = (arg_whole(a, 0, 1)?, arg_whole(a, 1, 1)?)
+            let (lo, hi) = (arg(a, 2, 0.0)?, arg(a, 3, 1.0)?)
+            let only_whole = arg_flag(a, 4, false)?
+            need(r >= 1 && w >= 1 && r * w <= 1000000 && lo <= hi, E_VALUE)?
+            let out: Vec<Val> = []
+            for _ in 0..r * w { out.push(Val.Num(if only_whole { lo + (c.random() * (hi - lo + 1.0)).floor() } else { lo + c.random() * (hi - lo) })) }
+            return grid(w.to_u32(), r.to_u32(), move out)
+        }
+        "SERIESSUM" => {
+            let (x, p, m) = (num(a[0])?, num(a[1])?, num(a[2])?)
+            let t: f64 = 0.0
+            let k: f64 = 0.0
+            for q in c.numbers(b, [a[3].clone()])? {
+                t += q * x.pow(p + k * m)
+                k += 1.0
+            }
+            return give(t)?
+        }
+        "PI" => { return Val.Num(PI) }
+        "ARABIC" => {
+            let s = upper_str(text(a[0])?.trim())
+            let minus = s.starts_with("-")
+            let (t, last, i) = (0i64, 0i64, s.len())
+            let from: u64 = if minus { 1 } else { 0 }
+            while i > from {
+                i -= 1
+                let d: i64 = match s.byte(i) { 'I' => 1, 'V' => 5, 'X' => 10, 'L' => 50, 'C' => 100, 'D' => 500, 'M' => 1000, _ => fail Fault { code: E_VALUE } }
+                if d < last { t -= d } else {
+                    t += d
+                    last = d
+                }
+            }
+            return Val.Num((if minus { -t } else { t }).to_f64())
+        }
+        "BASE" => {
+            let (v, r) = (cut(a[0])?, cut(a[1])?)
+            let len = arg_whole(a, 2, 0)?
+            need(v >= 0 && r >= 2 && r <= 36 && len >= 0 && len <= 255, E_NUM)?
+            let s = in_base(v.to_u64(), r.to_u64())
+            while s.len() < len.to_u64() { s = "0${s}" }
+            return Val.Text(move s)
+        }
+        "DECIMAL" => {
+            let s = upper_str(text(a[0])?.trim())
+            let r = cut(a[1])?
+            need(r >= 2 && r <= 36, E_NUM)?
+            let t: f64 = 0.0
+            for i in 0..s.len() {
+                let k = s.byte(i)
+                let d = if digit(k) { (k - '0').to_i64() } else if k >= 'A' && k <= 'Z' { (k - 'A').to_i64() + 10 } else { 99 }
+                need(d < r, E_NUM)?
+                t = t * r.to_f64() + d.to_f64()
+            }
+            return give(t)?
+        }
+        "ROMAN" => {
+            let v = cut(a[0])?
+            let form = if a.len() > 1 { match a[1] { .Bool(x) => if x { 0i64 } else { 4 }, _ => arg_whole(a, 1, 0)? } } else { 0 }
+            need(v >= 0 && v <= 3999 && form >= 0 && form <= 4, E_VALUE)?
+            return Val.Text(roman(v, form))
+        }
+        _ => {}
+    }
+    let x = num(a[0])?
+    let y = arg(a, 1, 0.0)?
+    let v = match n {
+        "ABS" => x.abs()
+        "ROUND" => round_at(x, cut(a[1])?)
+        "ROUNDDOWN" | "TRUNC" => cut_at(x, arg_whole(a, 1, 0)?, false)
+        "ROUNDUP" => cut_at(x, arg_whole(a, 1, 0)?, true)
+        "INT" => x.floor()
+        "MOD" => {
+            need(y != 0.0, E_DIV)?
+            let q = (x / y).floor()
+            need(q.abs() < 1e15, E_NUM)?
+            let r = x - y * q
+            if r.abs() < y.abs() * 1e-15 { 0.0 } else { r }
+        }
+        "SIGN" => if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }
+        "SQRT" => {
+            need(x >= 0.0, E_NUM)?
+            x.sqrt()
+        }
+        "SQRTPI" => {
+            need(x >= 0.0, E_NUM)?
+            (x * PI).sqrt()
+        }
+        "POWER" => { return power(x, y) }
+        "EXP" => x.exp()
+        "LN" | "LOG10" => {
+            need(x > 0.0, E_NUM)?
+            if n == "LN" { x.ln() } else { x.log10() }
+        }
+        "LOG" => {
+            let k = arg(a, 1, 10.0)?
+            need(x > 0.0 && k > 0.0, E_NUM)?
+            need(k != 1.0, E_DIV)?
+            if k == 10.0 { x.log10() } else if k == 2.0 { x.log2() } else { x.ln() / k.ln() }
+        }
+        "SIN" | "COS" | "TAN" | "COT" | "CSC" | "SEC" => {
+            need(x.abs() < 134217728.0, E_NUM)?
+            let (s, k) = (x.sin(), x.cos())
+            if n == "COT" || n == "CSC" { need(s != 0.0, E_DIV)? }
+            match n { "SIN" => s, "COS" => k, "TAN" => x.tan(), "COT" => 1.0 / x.tan(), "CSC" => 1.0 / s, _ => 1.0 / k }
+        }
+        "ASIN" | "ACOS" => {
+            need(x.abs() <= 1.0, E_NUM)?
+            if n == "ASIN" { x.asin() } else { x.acos() }
+        }
+        "ATAN" => x.atan()
+        "ATAN2" => {
+            need(x != 0.0 || y != 0.0, E_DIV)?
+            y.atan2(x)
+        }
+        "ACOT" => PI / 2.0 - x.atan()
+        "SINH" => x.sinh()
+        "COSH" => x.cosh()
+        "TANH" => x.tanh()
+        "COTH" | "CSCH" => {
+            need(x != 0.0, E_DIV)?
+            if n == "COTH" { 1.0 / x.tanh() } else { 1.0 / x.sinh() }
+        }
+        "SECH" => 1.0 / x.cosh()
+        "ASINH" => if x < 0.0 { 0.0 - ((x * x + 1.0).sqrt() - x).ln() } else { (x + (x * x + 1.0).sqrt()).ln() }
+        "ACOSH" => {
+            need(x >= 1.0, E_NUM)?
+            (x + (x * x - 1.0).sqrt()).ln()
+        }
+        "ATANH" => {
+            need(x.abs() < 1.0, E_NUM)?
+            0.5 * (x.log1p() - (0.0 - x).log1p())
+        }
+        "ACOTH" => {
+            need(x.abs() > 1.0, E_NUM)?
+            0.5 * ((x + 1.0) / (x - 1.0)).ln()
+        }
+        "DEGREES" => x / PI * 180.0
+        "RADIANS" => x / 180.0 * PI
+        "FACT" => {
+            need(x >= 0.0 && x < 171.0, E_NUM)?
+            factorial(x.floor())
+        }
+        "FACTDOUBLE" => {
+            need(x >= -1.0 && x < 301.0, E_NUM)?
+            let (t, k) = (1.0f64, x.floor())
+            while k > 1.0 {
+                t *= k
+                k -= 2.0
+            }
+            t
+        }
+        "COMBIN" => {
+            need(x >= 0.0 && y >= 0.0 && x.floor() >= y.floor(), E_NUM)?
+            choose(x.floor(), y.floor())
+        }
+        "COMBINA" => {
+            need(x >= 0.0 && y >= 0.0, E_NUM)?
+            if x < 1.0 && y < 1.0 { 1.0 } else { choose(x.floor() + y.floor() - 1.0, y.floor()) }
+        }
+        "QUOTIENT" => {
+            need(y != 0.0, E_DIV)?
+            (x / y).trunc()
+        }
+        "MROUND" => {
+            if y == 0.0 { return Val.Num(0.0) }
+            need(x == 0.0 || (x > 0.0) == (y > 0.0), E_NUM)?
+            (x / y + 0.5 + 1e-13).floor() * y
+        }
+        "EVEN" => {
+            let k = cut_at(x.abs() / 2.0, 0, true) * 2.0
+            if x < 0.0 { -k } else { k }
+        }
+        "ODD" => {
+            if x == 0.0 { return Val.Num(1.0) }
+            let k = std.f64.max(cut_at((x.abs() - 1.0) / 2.0, 0, true), 0.0) * 2.0 + 1.0
+            if x < 0.0 { -k } else { k }
+        }
+        "CEILING" | "FLOOR" => {
+            if x == 0.0 { return Val.Num(0.0) }
+            if y == 0.0 { if n == "CEILING" { return Val.Num(0.0) } else { fail Fault { code: E_DIV } } }
+            need(!(x > 0.0 && y < 0.0), E_NUM)?
+            let up = n == "CEILING"
+            // With both below zero the direction turns round.
+            if x < 0.0 && y > 0.0 { if up { (0.0 - steps(0.0 - x, y)) * y } else { steps(x, y) * y } } else if up { (0.0 - steps(0.0 - x, y)) * y } else { steps(x, y) * y }
+        }
+        "CEILING.MATH" | "FLOOR.MATH" | "CEILING.PRECISE" | "FLOOR.PRECISE" | "ISO.CEILING" => {
+            let k = arg(a, 1, 1.0)?.abs()
+            if k == 0.0 || x == 0.0 { return Val.Num(0.0) }
+            let away = a.len() > 2 && num(a[2])? != 0.0 && x < 0.0
+            let up = (n.starts_with("CEILING") || n == "ISO.CEILING") != away
+            if up { (0.0 - steps(0.0 - x, k)) * k } else { steps(x, k) * k }
+        }
+        _ => fail Fault { code: E_NAME }
+    }
+    give(v)?
+}
+
+/// Two lists of the same length, as CORREL and its like take them: pairs with text or an empty
+/// cell in them are passed over.
+pub fn Calc.two_lists(mut c: Calc, b: Book, x: Val, y: Val) -> (Vec<f64>, Vec<f64>) fails { Fault } {
+    let p = c.every(b, [x.clone()])?
+    let q = c.every(b, [y.clone()])?
+    need(p.len() == q.len(), E_NA)?
+    let (u, v): (Vec<f64>, Vec<f64>) = ([], [])
+    for i in 0..p.len() {
+        if p[i] is .Err(k) { fail Fault { code: k } }
+        if q[i] is .Err(k) { fail Fault { code: k } }
+        if p[i] is .Num(s) { if q[i] is .Num(t) {
+            u.push(s)
+            v.push(t)
+        } }
+    }
+    (u, v)
+}

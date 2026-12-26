@@ -34,6 +34,7 @@ priv struct Streams {
     zero: Vec<u8> = []
     one: Vec<u8> = []
     data: Vec<u8> = []
+    book: Vec<u8> = []
 }
 
 priv fn streams_of(b: [u8]) -> Option<Streams> {
@@ -78,17 +79,19 @@ priv fn streams_of(b: [u8]) -> Option<Streams> {
         let size = le32(dir, at + 120)
         let from = le32(dir, at + 116)
         let name = from16(name)
-        if !(name == "WordDocument" || name == "0Table" || name == "1Table" || name == "Data") { continue }
+        if !(name == "WordDocument" || name == "0Table" || name == "1Table" || name == "Data" || same_name(name, "Workbook") || same_name(name, "Book")) { continue }
         let s = if size < le32(b, 56) { chain(small, small_next, from, 6, 0) } else { chain(b, next, from, shift, 1) }
         if s.len() > size { s.truncate(size) }
         match name {
             "WordDocument" => { got.main = move s }
             "0Table" => { got.zero = move s }
             "1Table" => { got.one = move s }
+            q if same_name(q, "Workbook") => { got.book = move s }
+            q if same_name(q, "Book") => { if got.book.len() == 0 { got.book = move s } }
             _ => { got.data = move s }
         }
     }
-    if got.main.len() < 100 { .None } else { .Some(move got) }
+    if got.main.len() < 100 && got.book.len() < 100 { .None } else { .Some(move got) }
 }
 
 // ---- What formatting is kept -----------------------------------------------------------------
@@ -956,6 +959,22 @@ priv fn Old.section(mut w: Old, at: u64, first: bool, heads: Vec<(u64, u64)>) {
 /// Whether a file is in the container old Word files use.
 pub fn is_old(b: [u8]) -> bool { b.len() > 512 && le32(b, 0) == 0xE011CFD0 }
 
+/// Whether an old file holds a workbook rather than a document.
+pub fn has_book(b: [u8]) -> bool { if streams_of(b) is .Some(s) { s.book.len() >= 100 } else { false } }
+
+/// The workbook inside an old Excel file; empty if there is none.
+pub fn book_in(b: [u8]) -> Vec<u8> {
+    let .Some(s) = streams_of(b) else { return [] }
+    let s = move s
+    move s.book
+}
+
+/// The PNG or JPEG file inside a picture's record; it starts after one or two checksums.
+pub fn picture_in(b: [u8], from: u64, stop: u64) -> Option<Vec<u8>> {
+    for a in from + 16..std.num.min(from + 36, stop) { if image_kind(b[a..stop]) != 0 { return .Some(b[a..stop].to_vec()) } }
+    .None
+}
+
 pub fn read_old(b: [u8]) -> Doc fails { BadFile } {
     let .Some(s) = streams_of(b) else { fail BadFile { why: "This is not a Word file, or it is damaged or password-protected." } }
     let s = move s
@@ -1099,12 +1118,13 @@ priv fn only_words(main: [u8]) -> Doc {
     let units: Vec<u16> = []
     let from = le32(main, 24)
     let code = false
+    let page = page_of(le16(main, 6))
     for i in from..std.num.min(from + le32(main, 0x34), main.len()) {
         let c = main[i]
         if c == 0x13 { code = true }
         if c == 0x14 || c == 0x15 { code = false }
         if code { continue }
-        units.push(match c { 7 => 9, 11 | 12 => 13, _ => if c >= 32 || c == 9 || c == 13 { from1252(c).to_u16() } else { 0x200B } })
+        units.push(match c { 7 => 9, 11 | 12 => 13, _ => if c >= 32 || c == 9 || c == 13 { from_page(c, page).to_u16() } else { 0x200B } })
     }
     let kept: Vec<u16> = []
     for c in units { if c != 0x200B { kept.push(c) } }

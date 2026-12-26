@@ -1,0 +1,1192 @@
+/// The commands of the sheet side.
+namespace writer
+
+/// Which files belong to the sheet side.
+pub fn sheet_kind(x: str) -> bool { x == "xlsx" || x == "xls" || x == "xlsm" || x == "xltx" || x == "xltm" || x == "xlt" || x == "csv" || x == "tsv" || x == "tab" }
+/// The kinds a sheet can be saved as.
+pub const SHEET_KINDS: [str; 3] = ["xlsx", "csv", "tsv"]
+pub fn sheet_kind_of(x: str) -> u32 {
+    for i in 0..SHEET_KINDS.len() { if x == SHEET_KINDS[i] { return i.to_u32() } }
+    9
+}
+
+/// Goes to the documents or the sheets.
+pub fn App.switch(mut a: App, sheets: bool) needs { All } {
+    if a.cells == sheets { return }
+    if a.cells && !a.end_typing(false, false) { return }
+    a.cells = sheets
+    // Each side keeps the tab it had open.
+    let was = a.tab
+    a.tab = a.tab2
+    a.tab2 = was
+    a.icons = []
+    a.bar = false
+    a.note = ""
+    a.menu_open = false
+    a.typing_in = .None
+    a.panel_y = 0
+    a.hot = Grip {}
+    if a.tab == 4 { a.fill_heads() }
+    if sheets { a.after() } else { a.settle() }
+    a.retitle()
+    a.save_settings()
+}
+
+/// After anything on the sheet changed or moved.
+@inline(never)
+pub fn App.after(mut a: App) needs { Win, Measure } {
+    if a.k.float is .Some(i) && i >= a.k.w.sheet().floats.len() { a.k.float = .None }
+    if a.k.float is .None { a.show_cell(a.k.w.at.r, a.k.w.at.c) }
+    a.wake_caret()
+    a.retitle()
+    a.repaint()
+}
+
+/// Selects one cell and shows it.
+pub fn App.go_cell(mut a: App, r: u32, c: u32) needs { Win, Measure } {
+    a.k.float = .None
+    a.k.w.pick(r, c)
+    a.k.far = (r, c)
+    a.after()
+}
+
+priv fn App.fill_heads(mut a: App) {
+    a.fields[F_HEAD.to_u64()] = Input.of(a.k.w.sheet().head)
+    a.fields[F_FOOT.to_u64()] = Input.of(a.k.w.sheet().foot)
+}
+
+/// Runs a command on the sheet side. False means the command is the same on both sides.
+pub fn App.sheet_run(mut a: App, id: u32) -> bool needs { All } {
+    if a.k.on && !typing_goes_on(id) && !a.end_typing(false, false) { return true }
+    let bad = try {
+        if !a.sheet_do(id)? { return false }
+        ""
+    } catch {
+        calc.Refused { why } => why
+        calc.Fault { .. } => "That could not be worked out. Check the formula."
+    }
+    if bad != "" { a.warn("That cannot be done", bad) }
+    true
+}
+
+priv fn App.dress(mut a: App, d: calc.Dress) needs { Win, Measure } fails { calc.Refused } {
+    a.k.w.dress(d)?
+    a.after()
+}
+
+priv fn App.flip(mut a: App, bit: u32) needs { Win, Measure } fails { calc.Refused } {
+    let on = a.look_here().flags & bit == 0
+    a.dress(.Flag { bit, on })?
+}
+
+priv fn App.format_as(mut a: App, code: str) needs { Win, Measure } fails { calc.Refused } {
+    let i = a.k.w.b.fmt_id(code)
+    a.dress(.Fmt(i))?
+}
+
+priv fn App.total(mut a: App, name: str) needs { All } fails { calc.Refused, calc.Fault } {
+    if a.k.on { return }
+    let z = a.k.w.zone()
+    let single = a.k.w.sheet().block(z.r0, z.c0) == z
+    if !single {
+        if a.k.w.totals(name)? {
+            a.after()
+            return
+        }
+    }
+    // One cell: the formula is written out, ready to be changed.
+    let t = "=$name()"
+    let (r, c) = (a.k.w.at.r, a.k.w.at.c)
+    let got = a.k.w.sum_range(r, c)
+    if got is .Some(q) { t = "=$name(${calc.zone_name(q)})" }
+    a.start_typing(t, true, false)
+    a.k.text.at = t.len() - 1
+    a.k.text.from = if got is .Some(_) { name.len() + 2 } else { t.len() - 1 }
+}
+
+/// Sets a colour rule that needs nothing asked, or asks.
+priv fn App.colour_rule(mut a: App, n: u32) needs { Win, Measure } {
+    let good = calc.Tint { fill: 0xC6EFCE, color: 0x006100 }
+    let bad = calc.Tint { fill: 0xFFC7CE, color: 0x9C0006 }
+    let q = S_RULE0 + n
+    match n {
+        0 => a.ask_for(q, "Colour cells greater than", ["This value, or a cell such as =B2"], [])
+        1 => a.ask_for(q, "Colour cells less than", ["This value, or a cell such as =B2"], [])
+        2 => a.ask_for(q, "Colour cells between", ["From", "To"], [])
+        3 => a.ask_for(q, "Colour cells equal to", ["This value"], [])
+        4 => a.ask_for(q, "Colour cells that hold", ["These words"], [])
+        14 => a.ask_for(q, "Colour cells by a formula", ["A formula for the first selected cell, such as  =A1>B1"], ["="])
+        5 => a.k.w.add_cond(calc.Cond { kind: 4, tint: bad })
+        6 => a.k.w.add_cond(calc.Cond { kind: 2, rank: 10, tint: good })
+        7 => a.k.w.add_cond(calc.Cond { kind: 2, rank: 10, low: true, tint: bad })
+        8 => a.k.w.add_cond(calc.Cond { kind: 3, tint: good })
+        9 => a.k.w.add_cond(calc.Cond { kind: 3, low: true, tint: bad })
+        10 => a.k.w.add_cond(calc.Cond { kind: 6, stops: [calc.Stop { kind: 0, color: 0xF8696B }, calc.Stop { kind: 4, ex: .Num(50.0), color: 0xFFEB84 }, calc.Stop { kind: 1, color: 0x63BE7B }] })
+        11 => a.k.w.add_cond(calc.Cond { kind: 7, stops: [calc.Stop { kind: 0, color: 0x638EC6 }, calc.Stop { kind: 1, color: 0x638EC6 }] })
+        12 | 13 => a.k.w.add_cond(calc.Cond { kind: 8, text: if n == 12 { "3Arrows" } else { "3TrafficLights1" }, stops: [calc.Stop { kind: 3, ex: .Num(0.0) }, calc.Stop { kind: 3, ex: .Num(33.0) }, calc.Stop { kind: 3, ex: .Num(67.0) }] })
+        _ => a.k.w.clear_conds(n == 16)
+    }
+    if a.dialog.ask == Ask.None { a.after() }
+}
+
+/// What the chart on show is changed to.
+priv fn App.change_chart(mut a: App, id: u32) needs { Win, Measure } {
+    let .Some(i) = a.k.float else { return }
+    let l = a.k.w.sheet().floats.clone()
+    if i >= l.len() { return }
+    let c0: Option<calc.Chart> = l[i].chart.clone()
+    if move c0 is .Some(c1) {
+        let c = c1.clone()
+        match id {
+            S_CHART_LABELS => c.labels = !c.labels
+            S_CHART_KEY => c.legend = match c.legend { 0 => 1, 1 => 2, _ => 0 }
+            S_CHART_GRID => c.grid = !c.grid
+            S_CHART_SMOOTH => c.smooth = !c.smooth
+            S_CHART_STACK => c.stack = (c.stack + 1) % 3
+            _ => {
+                let q = CHARTS[(id - S_CHART0).to_u64()]
+                c.kind = q.2
+                c.stack = q.3
+                c.dots = q.2 != 2
+                if q.2 == 3 || q.2 == 6 { c.legend = 1 }
+                for k in 0..c.series.len() { c.series[k].kind = 255 }
+            }
+        }
+        l[i].chart = .Some(move c)
+        a.k.w.set_floats(move l)
+        a.after()
+    }
+}
+
+/// Changes text cells in place: capitals and spaces.
+priv fn App.recase(mut a: App, id: u32) needs { Win, Measure } fails { calc.Refused } {
+    let l: Vec<(u32, u32, calc.Val)> = []
+    let s = a.k.w.id()
+    for z0 in a.k.w.zones() {
+        a.k.w.guard(z0)?
+        let z = a.k.w.inside(z0)
+        for r in z.r0..z.r1 + 1 {
+            if a.k.w.sheet().sifted(r) { continue }
+            for c in z.c0..z.c1 + 1 {
+                let f = if a.k.w.sheet().slot(r, c) is .Some(k) { k.f } else { 1 }
+                if f != 0 { continue }
+                let v = a.k.w.c.fetch(a.k.w.b, s, r, c)
+                if v is .Text(t) {
+                    let name = match id { S_UPPER => "UPPER", S_LOWER => "LOWER", S_PROPER => "PROPER", _ => "TRIM" }
+                    let e = calc.read_formula(a.k.w.b, "$name(\"${swap_byte(t, '"', "\"\"")}\")", r, c) catch { calc.Fault { .. } => .Skip }
+                    let w = a.k.w.c.judge(a.k.w.b, e, s, r, c)
+                    if w is .Text(_) { l.push((r, c, move w)) }
+                }
+            }
+        }
+    }
+    if l.len() == 0 { return }
+    a.k.w.begin()
+    a.k.w.put(move l)
+    a.k.w.done()
+    a.after()
+}
+
+priv fn App.set_paper(mut a: App, id: u32) needs { Win, Measure } {
+    let f = a.k.w.frame()
+    match id {
+        C_PORTRAIT => f.wide = false
+        C_LANDSCAPE => f.wide = true
+        S_WIDE_PAGE => {
+            f.fit_w = 1
+            f.fit_h = 0
+        }
+        S_ONE_PAGE => {
+            f.fit_w = 1
+            f.fit_h = 1
+        }
+        S_REAL_SIZE => {
+            f.fit_w = 0
+            f.fit_h = 0
+            f.scale = 100
+        }
+        S_HEADFOOT => {
+            f.head = from16(a.fields[F_HEAD.to_u64()].t)
+            f.foot = from16(a.fields[F_FOOT.to_u64()].t)
+        }
+        _ => { if id >= C_MARGIN0 && id < C_MARGIN0 + 3 {
+            let g = SIDE_GAPS[(id - C_MARGIN0).to_u64()]
+            f.margin = [g, g, std.num.max(g, 720), std.num.max(g, 720)]
+        } else { f.paper = PAPER_NOS[(id - C_PAPERSIZE0).to_u64()] } }
+    }
+    a.k.w.reframe(move f)
+    a.after()
+}
+
+priv fn App.freeze(mut a: App, r: u32, c: u32) needs { Win, Measure } {
+    let f = a.k.w.frame()
+    f.froze_r = r
+    f.froze_c = c
+    a.k.w.reframe(move f)
+    a.k.x = 0.0
+    a.k.y = 0.0
+    a.after()
+}
+
+/// The next cell whose value is an error.
+priv fn App.next_error(mut a: App) needs { Win, Measure } {
+    let s = a.k.w.id()
+    let (rows, cols) = (a.k.w.c.rows, a.k.w.c.cols)
+    let (r0, c0) = (a.k.w.at.r, a.k.w.at.c)
+    for pass in 0..2u32 {
+        for r in if pass == 0 { r0 } else { 0 }..rows {
+            for c in 0..cols {
+                if pass == 0 && r == r0 && c <= c0 { continue }
+                if a.k.w.c.fetch(a.k.w.b, s, r, c) is .Err(_) {
+                    a.go_cell(r, c)
+                    return
+                }
+            }
+        }
+    }
+    a.note = "No errors on this sheet"
+    a.repaint()
+}
+
+/// Puts text in a formula being typed, or starts one with it.
+priv fn App.put_function(mut a: App, n: u32) needs { All } {
+    let name = calc.FUNCS[n.to_u64()].0.clone()
+    let none = calc.FUNCS[n.to_u64()].2 == 0
+    if !a.k.on { a.start_typing("=", true, false) }
+    if a.k.text.t.len() == 0 { a.k_put(0, 0, to16("=")) }
+    let (lo, hi) = a.k.span()
+    a.k_put(lo, hi, to16(if none { "$name()" } else { "$name(" }))
+    a.k.hints = []
+    a.repaint()
+}
+
+priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Refused, calc.Fault } {
+    if id >= S_FUN0 && id < S_FUN0 + 600 {
+        a.put_function(id - S_FUN0)
+        return true
+    }
+    if id >= S_FMT0 && id < S_FMT0 + 100 {
+        a.format_as(FORMATS[(id - S_FMT0).to_u64()].1.clone())?
+        return true
+    }
+    if id >= S_GROUP0 && id < S_GROUP0 + 20 {
+        a.sheet_menu(id)
+        return true
+    }
+    if id >= S_RULE0 && id < S_RULE0 + 40 {
+        a.colour_rule(id - S_RULE0)
+        return true
+    }
+    if id >= S_CHART0 && id < S_CHART0 + 40 {
+        if a.k.float is .Some(i) && i < a.k.w.sheet().floats.len() && a.k.w.sheet().floats[i].chart is .Some(_) { a.change_chart(id) } else {
+            let q = CHARTS[(id - S_CHART0).to_u64()]
+            a.k.w.add_chart(q.2, q.3)?
+            a.k.float = .Some(a.k.w.sheet().floats.len() - 1)
+            a.after()
+        }
+        return true
+    }
+    if id >= S_FILL0 && id < S_FILL0 + 40 {
+        a.k.fill = FILLS[(id - S_FILL0).to_u64()]
+        a.dress(.Fill(a.k.fill))?
+        return true
+    }
+    if id >= S_TABCOL0 && id < S_TABCOL0 + 40 {
+        let f = a.k.w.frame()
+        f.tab = FILLS[(id - S_TABCOL0).to_u64()]
+        a.k.w.reframe(move f)
+        a.after()
+        return true
+    }
+    if id >= S_SEEK {
+        a.keep_choice(id)
+        return true
+    }
+    if id >= S_PICK0 && id < S_PICK0 + 400 {
+        for m in a.menu.items.clone() { if m.0 == id { a.k.w.enter([a.k.w.sheet().block(a.k.w.at.r, a.k.w.at.c)], m.2, false)? } }
+        a.after()
+        return true
+    }
+    if id >= S_EDGE0 && id < S_EDGE0 + 60 {
+        let n = id - S_EDGE0
+        if n >= 30 {
+            a.k.w.merge(n - 30)?
+            a.after()
+        } else if n >= 20 { a.dress(.Turn([0i32, 45, -45, 90, -90, 255][(n - 20).to_u64()]))? } else {
+            let (which, line): (u32, u32) = match n { 8 => (2, 0x2000000), 9 => (4, 0x2000000), 10 => (4, 0x6000000), _ => (n, 0x1000000) }
+            a.dress(.Edges { which, line })?
+        }
+        return true
+    }
+    if id >= C_FONT0 && id < C_SIZE0 {
+        for m in a.menu.items.clone() {
+            if m.0 != id { continue }
+            let f = a.k.w.b.font_id(m.2)
+            a.dress(.Font(f))?
+        }
+        return true
+    }
+    if id >= C_SIZE0 && id < C_FIX0 {
+        a.dress(.Size((id - C_SIZE0) * 100))?
+        return true
+    }
+    if id >= C_INK0 && id < C_INK0 + 24 {
+        a.ink = INKS[(id - C_INK0).to_u64()]
+        a.dress(.Color(a.ink))?
+        return true
+    }
+    if id >= C_SYM0 && id < C_SYM0 + 48 {
+        a.type_into_cell(SYMBOLS[(id - C_SYM0).to_u64()].clone())
+        return true
+    }
+    if id == C_TAB0 + 4 {
+        a.fill_heads()
+        return false
+    }
+    if (id >= C_MARGIN0 && id < C_MARGIN0 + 3) || (id >= C_PAPERSIZE0 && id < C_PAPERSIZE0 + 5) {
+        a.set_paper(id)
+        return true
+    }
+    if id >= C_ALIGN && id < C_ALIGN + 3 {
+        let n = (id - C_ALIGN + 1).to_u8()
+        a.dress(.Across(if a.look_here().across == n { 0 } else { n }))?
+        return true
+    }
+    // The same on both sides.
+    if id >= C_FONT0 { return !(id == C_PENDING || (id >= C_THEME0 && id < C_THEME0 + 8) || (id >= C_RECENT0 && id < C_PLACE0 + 300) || id >= C_FILE0) }
+    match id {
+        C_NEW | C_OPEN | C_EXIT | C_CLOSE | C_MIN | C_MAX | C_SAVE | C_SAVE_AS | C_COPY_AS | C_PDF | C_PRINT | C_PRINT_OK | C_AUTOSAVE | C_CANCEL | C_KEEP | C_LEAVE | C_FILE_OK | C_UP | C_SAVE_NOW | C_WRITE | C_BACK | C_MATCH_CASE | C_PICTURE | C_FOCUS | C_PENDING => return false
+        C_UNDO | C_REDO => {
+            if a.k.on { a.stop_typing() } else if a.k.w.step_back(id == C_REDO) {
+                a.k.float = .None
+                a.k.tab0 = std.num.min(a.k.tab0, a.k.w.at.at)
+                a.after()
+            }
+        }
+        C_CUT | C_COPY => a.copy_cells(id == C_CUT)?
+        C_PASTE => a.paste_cells()?
+        C_PASTE_TEXT | S_PASTE_VALUES => a.paste_as(.Values)?
+        S_PASTE_FORMULAS => a.paste_as(.Formulas)?
+        S_PASTE_LOOKS => a.paste_as(.Looks)?
+        S_PASTE_TURNED => a.paste_as(.Turned)?
+        S_PASTE_LINK => a.paste_as(.Link)?
+        S_PASTE_WIDTHS => a.paste_as(.Widths)?
+        C_ALL => {
+            let r = a.k.w.region(a.k.w.at.r, a.k.w.at.c)
+            let all = calc.Zone { s: r.s, r0: 0, c0: 0, r1: calc.ROWS - 1, c1: calc.COLS - 1 }
+            let z = if a.k.w.zone() == r || r.one() { all } else { r }
+            a.k.w.select(z)
+            a.repaint()
+        }
+        C_PAINTER => {
+            a.k.painter = if a.k.painter is .Some(_) { .None } else { .Some(a.look_here()) }
+            a.note = if a.k.painter is .Some(_) { "Now select the cells to give this look" } else { "" }
+            a.repaint()
+        }
+        C_CLEAR => {
+            a.k.w.clear(2)?
+            a.after()
+        }
+        C_BOLD => a.flip(calc.BOLD)?
+        C_ITALIC => a.flip(calc.ITALIC)?
+        C_UNDERLINE => a.flip(calc.UNDER)?
+        C_DOUBLE => a.flip(calc.DOUBLE)?
+        C_STRIKE => a.flip(calc.STRIKE)?
+        C_SUPER => a.flip(calc.RAISED)?
+        C_SUB => a.flip(calc.LOWERED)?
+        S_WRAP => a.flip(calc.WRAP)?
+        C_GROW | C_SHRINK => {
+            let now = a.look_here().size / 100
+            let to = now
+            if id == C_GROW {
+                to = now + 1
+                for z in SIZES { if z > now {
+                    to = z
+                    break
+                } }
+            } else { for z in SIZES { if z < now { to = z } } }
+            a.dress(.Size(std.num.clamp(to, 1, 400) * 100))?
+        }
+        C_INDENT => a.dress(.Indent(1))?
+        C_OUTDENT => a.dress(.Indent(-1))?
+        S_TOP => a.dress(.Down(2))?
+        S_MIDDLE => a.dress(.Down(1))?
+        S_LOW => a.dress(.Down(0))?
+        S_MERGE => {
+            a.k.w.merge(if a.sheet_lit(S_MERGE) { 3 } else { 0 })?
+            a.after()
+        }
+        S_MONEY => a.format_as("$$#,##0.00")?
+        S_PERCENT => a.format_as("0%")?
+        S_COMMA => a.format_as("#,##0.00")?
+        S_MORE => a.dress(.Places(1))?
+        S_FEWER => a.dress(.Places(-1))?
+        C_FONTS | C_SIZES => a.show_menu(id)
+        C_COLOURS | S_FILLS | S_TAB_COLOUR | S_FORMATS | S_EDGES | S_RULES | S_MERGES | S_TURN | S_PASTES | S_INSERT | S_DELETE | S_SIZES | S_NAMES | S_FX => a.sheet_menu(id)
+        S_CUSTOM => {
+            let code = a.k.w.b.fmt_of(a.look_here().fmt).to_owned()
+            a.ask_for(id, "Number format", ["A format such as  #,##0.00  or  dd/mm/yyyy"], [code])
+        }
+        S_NAME_BOX => { for m in a.menu.items.clone() { if m.0 == id && m.2 == a.k.picked {
+            if !a.k.w.go_to(m.2) { a.note = "That name does not point at cells" }
+            a.after()
+        } } }
+        S_TABLE => {
+            a.k.w.make_table(a.k.table_ink())?
+            a.after()
+        }
+        S_TABLE_OFF | S_TABLE_TOTALS => a.change_table(id)?
+        S_SUM => a.total("SUM")?
+        S_AVERAGE => a.total("AVERAGE")?
+        S_COUNT => a.total("COUNT")?
+        S_MAX => a.total("MAX")?
+        S_MIN => a.total("MIN")?
+        S_STATS => {
+            let q = a.k.w.tally()
+            if q.nums == 0 { a.warn("Summary", "Select some cells with numbers first.") } else {
+                let (n, m) = (q.filled, q.nums)
+                let mean = calc.general(calc.clean(q.sum / q.nums.to_f64()))
+                let (sum, lo, hi) = (calc.general(calc.clean(q.sum)), calc.general(q.least), calc.general(q.most))
+                a.warn("Summary of the selected cells", "Filled cells: $n\nNumbers: $m\nSum: $sum\nAverage: $mean\nSmallest: $lo\nLargest: $hi")
+            }
+        }
+        S_ROWS_IN => {
+            let z = a.k.w.zone()
+            a.k.w.insert_rows(z.r0, if z.all_rows() { 1 } else { z.h() })?
+            a.after()
+        }
+        S_COLS_IN => {
+            let z = a.k.w.zone()
+            a.k.w.insert_cols(z.c0, if z.all_cols() { 1 } else { z.w() })?
+            a.after()
+        }
+        S_ROWS_OUT => {
+            let z = a.k.w.zone()
+            if z.all_rows() { fail calc.Refused { why: "A sheet needs some rows. Clear the cells instead." } }
+            a.k.w.delete_rows(z.r0, z.h())?
+            a.after()
+        }
+        S_COLS_OUT => {
+            let z = a.k.w.zone()
+            if z.all_cols() { fail calc.Refused { why: "A sheet needs some columns. Clear the cells instead." } }
+            a.k.w.delete_cols(z.c0, z.w())?
+            a.after()
+        }
+        S_CELLS_RIGHT | S_CELLS_DOWN | S_CELLS_LEFT | S_CELLS_UP => {
+            let z = a.k.w.zone()
+            a.k.w.shift(z, id == S_CELLS_DOWN || id == S_CELLS_UP, id == S_CELLS_RIGHT || id == S_CELLS_DOWN)?
+            a.after()
+        }
+        S_ROW_H => {
+            let h = a.k.w.sheet().row_px(a.k.w.at.r)
+            let pt = calc.general((h.to_f64() * 0.75 * 100.0).round() / 100.0)
+            a.ask_for(id, "Row height", ["Height in points; the usual is 15"], [pt])
+        }
+        S_COL_W => {
+            let w = a.k.w.sheet().col_w(a.k.w.at.c)
+            let n = calc.general(((std.f64.max(w.to_f64() - 5.0, 0.0)) / 7.0 * 100.0).round() / 100.0)
+            a.ask_for(id, "Column width", ["Width in letters; the usual is 8.43"], [n])
+        }
+        S_FIT_COLS => {
+            let l: Vec<(u32, u32)> = []
+            for z0 in a.k.w.zones() {
+                let z = a.k.w.inside(z0)
+                for c in z.c0..z.c1 + 1 { l.push((c, a.best_width(c, z.r0, if z.h() == 1 { calc.ROWS - 1 } else { z.r1 }))) }
+            }
+            for i in 0..l.len() { if l[i].1 == 0 { l[i].1 = a.k.w.sheet().def_w } }
+            a.k.w.set_width(l)
+            a.after()
+        }
+        S_FIT_ROWS => {
+            let z = a.k.w.inside(a.k.w.zone())
+            a.k.w.set_height(z.r0, z.r1, 0)
+            a.after()
+        }
+        S_HIDE_ROWS | S_SHOW_ROWS => {
+            a.k.w.hide_rows(id == S_HIDE_ROWS)
+            a.after()
+        }
+        S_HIDE_COLS | S_SHOW_COLS => {
+            a.k.w.hide_cols(id == S_HIDE_COLS)
+            a.after()
+        }
+        S_WIPE => {
+            if a.k.float is .Some(_) { return a.sheet_do(S_DEL_FLOAT)? }
+            a.k.w.clear(1)?
+            a.after()
+        }
+        S_WIPE_ALL => {
+            a.k.w.clear(3)?
+            a.after()
+        }
+        S_FILL_DOWN | S_FILL_RIGHT => {
+            a.k.w.fill_same(id == S_FILL_DOWN)?
+            a.after()
+        }
+        S_SERIES => {
+            a.k.w.fill_down()?
+            a.after()
+        }
+        S_NOTE => {
+            let was = ""
+            if a.k.w.note_at(a.k.w.at.r, a.k.w.at.c) is .Some(i) { was = a.k.w.sheet().notes[i].text.clone() }
+            a.ask_for(id, "Note on ${calc.cell_name(a.k.w.at.r, a.k.w.at.c)}", ["The note shows when the mouse rests on the cell"], [was])
+        }
+        S_NOTE_OFF => {
+            a.k.w.set_note("")
+            a.after()
+        }
+        C_LINK => a.ask_for(id, "Link", ["A web address, or a place such as  #Sheet2!A1"], [a.k.w.link_at(a.k.w.at.r, a.k.w.at.c) ?? "https://"])
+        S_LINK_OFF => {
+            a.k.w.set_url("")?
+            a.after()
+        }
+        C_OPEN_LINK => a.follow_cell_link(a.k.w.at.r, a.k.w.at.c)
+        S_NEW_SHEET => {
+            a.k.w.new_sheet()
+            a.sheet_moved()
+        }
+        S_COPY_SHEET => {
+            a.k.w.copy_sheet()
+            a.sheet_moved()
+        }
+        S_DROP_SHEET => {
+            a.k.w.drop_sheet(a.k.w.at.at)?
+            a.k.tab0 = std.num.min(a.k.tab0, a.k.w.at.at)
+            a.sheet_moved()
+        }
+        S_NAME_SHEET => a.ask_for(id, "Name this sheet", ["Up to 31 letters"], [a.k.w.sheet().name.clone()])
+        S_HIDE_SHEET => {
+            if a.k.w.shown_sheets() < 2 { fail calc.Refused { why: "At least one sheet has to stay on show" } }
+            let at = a.k.w.at.at
+            let f = a.k.w.frame()
+            f.hide = 1
+            a.k.w.reframe(move f)
+            for i in 0..a.k.w.b.sheets.len().to_u32() { if i != at && a.k.w.b.sheets[i.to_u64()].hide == 0 {
+                a.k.w.go_sheet(i)
+                break
+            } }
+            a.sheet_moved()
+        }
+        S_SHOW_SHEETS => {
+            for i in 0..a.k.w.b.sheets.len().to_u32() {
+                if a.k.w.b.sheets[i.to_u64()].hide == 0 { continue }
+                let f = a.k.w.frame_of(i)
+                f.hide = 0
+                a.k.w.begin()
+                a.k.w.act(.Frame([move f]))
+                a.k.w.done()
+            }
+            a.after()
+        }
+        S_SORT_UP | S_SORT_DOWN => {
+            let z = a.k.w.target()
+            let c = a.k.w.at.c
+            if z.h() > 1 && a.k.w.has_heads(z) { z.r0 += 1 }
+            let was = a.k.w.at.clone()
+            let one = a.k.w.zone().one()
+            a.k.w.sort(z, [(c, id == S_SORT_DOWN)])?
+            if one { a.k.w.at = move was }
+            a.after()
+        }
+        S_SORT_BY => a.ask_for(id, "Sort by several columns", ["First by column (add  down  for Z to A)", "Then by", "Then by"], [calc.col_name(a.k.w.at.c)])
+        S_FILTER => {
+            a.k.w.toggle_filter()?
+            if a.k.w.sheet().filter is .Some(f) {
+                // The arrows are of no use out of sight.
+                if a.sheet_buttons().len() == 0 || a.row_y(f.zone.r0) < a.cells_box().t { a.go_cell(f.zone.r0, std.num.clamp(a.k.w.at.c, f.zone.c0, f.zone.c1)) } else { a.after() }
+                a.note = "Filter is on. Click an arrow in the heading row to choose what to show."
+            } else {
+                a.after()
+                a.note = "Filter is off. All rows are on show."
+            }
+        }
+        S_FILTER_CLEAR | S_FILTER_ALL => {
+            if a.k.w.sheet().filter is .Some(f) {
+                let cols: Vec<u32> = [q.col for q in f.rules]
+                for c in cols { if id == S_FILTER_CLEAR || c == a.k.filter_col { a.k.w.set_rule(c, .None) } }
+            }
+            a.after()
+            a.say_rows()
+        }
+        S_FILTER_UP | S_FILTER_DOWN => {
+            if a.k.w.sheet().filter is .Some(f) {
+                let z = f.zone
+                let c = z.c0 + a.k.filter_col
+                z.r0 += 1
+                let was = a.k.w.at.clone()
+                if z.r1 >= z.r0 { a.k.w.sort(z, [(c, id == S_FILTER_DOWN)])? }
+                a.k.w.at = move was
+            }
+            a.after()
+        }
+        S_FILTER_TEXT => a.ask_for(id, "Show rows where this column", ["is, or is  >  >=  <  <=  <>  something, such as  >100  or  *west*", "and also (may be empty)"], [])
+        S_REPEATS => {
+            let z = a.k.w.target()
+            let n = a.k.w.drop_repeats(z, a.k.w.has_heads(z))?
+            a.after()
+            a.note = if n == 1 { "Removed 1 repeated row" } else { "Removed $n repeated rows" }
+        }
+        S_UPPER | S_LOWER | S_PROPER | S_TRIM => a.recase(id)?
+        S_SPLIT_COMMA | S_SPLIT_SPACE | S_SPLIT_SEMI | S_SPLIT_TAB => {
+            a.k.w.split_text(match id { S_SPLIT_COMMA => ',', S_SPLIT_SPACE => ' ', S_SPLIT_SEMI => ';', _ => 9 })?
+            a.after()
+        }
+        S_LIST => a.ask_for(id, "Choose from a list", ["The choices with commas between, or cells such as  =A1:A9"], [])
+        S_WHOLE | S_DECIMAL => a.ask_for(id, if id == S_WHOLE { "Only whole numbers" } else { "Only numbers" }, ["From", "To"], ["0", "100"])
+        S_LENGTH => a.ask_for(id, "Only short text", ["Letters at least", "Letters at most"], ["0", "20"])
+        S_CHECK_OFF => {
+            a.k.w.set_check(.None)
+            a.after()
+        }
+        S_FREEZE => a.freeze(a.k.w.at.r, a.k.w.at.c)
+        S_FREEZE_ROW => a.freeze(1, 0)
+        S_FREEZE_COL => a.freeze(0, 1)
+        S_UNFREEZE => a.freeze(0, 0)
+        S_LINES | S_HEADS | S_ZEROS | S_PRINT_LINES | S_LOCK => {
+            let on = !a.sheet_lit(id)
+            a.k.w.set_frame(match id { S_LINES => 0, S_HEADS => 1, S_ZEROS => 2, S_PRINT_LINES => 4, _ => 5 }, on)
+            a.after()
+            if id == S_LOCK { a.note = if on { "The sheet is locked; only open cells can be changed" } else { "The sheet can be changed again" } }
+        }
+        S_FORMULAS => {
+            a.k.formulas = !a.k.formulas
+            a.repaint()
+        }
+        S_ERRORS => a.next_error()
+        S_AGAIN => {
+            a.k.w.b.age += 1
+            a.k.w.c.begin(a.k.w.b)
+            a.k.w.turn += 1
+            a.repaint()
+        }
+        S_DEFINE => {
+            let n = from16(a.fields[F_DEFINE.to_u64()].t).trim().clone()
+            a.k.w.name_block(n)?
+            a.typing_in = .None
+            a.after()
+            a.note = "$n now stands for ${calc.zone_name(a.k.w.zone())}"
+        }
+        C_PORTRAIT | C_LANDSCAPE | S_WIDE_PAGE | S_ONE_PAGE | S_REAL_SIZE | S_HEADFOOT => a.set_paper(id)
+        S_ENTIRE => {
+            a.k.entire = !a.k.entire
+            a.repaint()
+        }
+        S_IN_FORMULAS => {
+            a.k.in_formulas = !a.k.in_formulas
+            a.repaint()
+        }
+        S_GO | C_GOTO => a.go_where(F_PAGE)
+        C_FIND => a.find_in_cells()
+        C_NEXT | C_PREV => {
+            let t = from16(a.fields[F_FIND.to_u64()].t)
+            if t == "" { a.find_in_cells() } else {
+                if !a.k.w.hunt(t, a.hunt_how(), id == C_PREV) { a.note = "Not found" }
+                a.after()
+            }
+        }
+        C_REPLACE | C_REPLACE_ALL => {
+            let (t, u) = (from16(a.fields[F_FIND.to_u64()].t), from16(a.fields[F_WITH.to_u64()].t))
+            let n = a.k.w.exchange(t, u, a.hunt_how(), id == C_REPLACE_ALL)
+            if id == C_REPLACE { if !a.k.w.hunt(t, a.hunt_how(), false) { a.note = "Not found" } } else { a.note = if n == 1 { "Changed 1 cell" } else { "Changed $n cells" } }
+            a.after()
+        }
+        C_DATE | C_TIME => {
+            let now = a.k.w.c.now
+            let code = if id == C_DATE { "m/d/yyyy" } else { "h:mm AM/PM" }
+            a.type_into_cell(calc.format(code, .Num(if id == C_DATE { now.floor() } else { now - now.floor() }), false, 30).s)
+        }
+        S_DEL_FLOAT => {
+            if a.k.float is .Some(i) {
+                let l = a.k.w.sheet().floats.clone()
+                let _ = calc.pull<calc.Float>(mut l, i)
+                a.k.float = .None
+                a.k.w.set_floats(move l)
+                a.after()
+            }
+        }
+        S_FRONT | S_BACK => {
+            if a.k.float is .Some(i) {
+                let l = a.k.w.sheet().floats.clone()
+                let one = calc.pull<calc.Float>(mut l, i)
+                if id == S_FRONT {
+                    l.append_move(move one)
+                    a.k.float = .Some(l.len() - 1)
+                } else {
+                    one.append_move(move l)
+                    l = move one
+                    a.k.float = .Some(0)
+                }
+                a.k.w.set_floats(move l)
+                a.after()
+            }
+        }
+        S_PRINT_AREA | S_PRINT_ALL => a.set_print_area(id == S_PRINT_AREA)
+        S_CHART_NAME => {
+            if a.k.float is .Some(i) {
+                if a.k.w.sheet().floats[i].chart is .Some(c) {
+                    let (t, x, y) = (c.title.clone(), c.xname.clone(), c.yname.clone())
+                    a.ask_for(id, "Names on the chart", ["Title", "Along the bottom", "Up the side"], [t, x, y])
+                }
+            }
+        }
+        S_CHART_LABELS | S_CHART_KEY | S_CHART_GRID | S_CHART_STACK | S_CHART_SMOOTH => a.change_chart(id)
+        S_EDIT => a.edit_cell(false)
+        S_LINES_OK => a.lines_done()?
+        C_ZOOM_IN => a.zoom_cells(a.k.zoom / 10 * 10 + 10)
+        C_ZOOM_OUT => a.zoom_cells((a.k.zoom + 9) / 10 * 10 - 10)
+        C_ZOOM_100 => a.zoom_cells(100)
+        C_ZOOM_FIT | C_ZOOM_PAGE => {
+            let z = a.k.w.inside(a.k.w.zone())
+            if z.one() { z = a.k.w.region(z.r0, z.c0) }
+            let q = a.cells_box()
+            let (w, h) = (a.k.lay.x(z.c1 + 1) - a.k.lay.x(z.c0), a.k.lay.y(z.r1 + 1) - a.k.lay.y(z.r0))
+            let f = std.f64.min(q.w().to_f64() / std.f64.max(w, 1.0), q.h().to_f64() / std.f64.max(h, 1.0))
+            a.zoom_cells(std.f64.min(a.k.zoom.to_f64() * f, 200.0).to_i32())
+            a.show_cell(z.r0, z.c0)
+        }
+        _ => {}
+    }
+    true
+}
+
+priv fn App.hunt_how(a: App) -> calc.Hunt { calc.Hunt { caps: a.match_case, entire: a.k.entire, formulas: a.k.in_formulas } }
+
+priv fn App.find_in_cells(mut a: App) needs { Win, Measure } {
+    a.focus_mode = false
+    a.tab = 8
+    a.panel_y = 0
+    a.type_into(F_FIND)
+}
+
+pub fn Board.table_ink(k: Board) -> u32 { [0x4472C4u32, 0x70AD47, 0xED7D31, 0x5B9BD5, 0xFFC000][k.w.b.tables.len() % 5] }
+
+priv fn App.change_table(mut a: App, id: u32) needs { Win, Measure } fails { calc.Refused } {
+    let (r, c, s) = (a.k.w.at.r, a.k.w.at.c, a.k.w.id())
+    let l = a.k.w.b.tables.clone()
+    for i in 0..l.len() {
+        if l[i].zone.s != s || !l[i].zone.has(r, c) { continue }
+        if id == S_TABLE_OFF { let _ = calc.pull<calc.Table>(mut l, i) } else {
+            // Totals go in the row after the table's last.
+            let z = l[i].zone
+            if l[i].totals { fail calc.Refused { why: "This table has totals already" } }
+            for x in z.c0..z.c1 + 1 { if a.k.w.any_at(z.r1 + 1, x) { fail calc.Refused { why: "The row below the table is not empty" } } }
+            let out: Vec<(u32, u32, Vec<calc.Slot>)> = [(z.r1 + 1, z.c0, a.k.w.b.slot_for("Total", z.r1 + 1, z.c0, a.k.w.year, 0))]
+            for x in z.c0 + 1..z.c1 + 1 {
+                if !(a.k.w.c.fetch(a.k.w.b, s, z.r1, x) is .Num(_)) { continue }
+                let q = calc.zone_name(calc.Zone { s, r0: z.r0 + 1, r1: z.r1, c0: x, c1: x })
+                out.push((z.r1 + 1, x, a.k.w.b.slot_for("=SUBTOTAL(109,$q)", z.r1 + 1, x, a.k.w.year, a.k.w.sheet().look_at(z.r1, x))))
+            }
+            l[i].totals = true
+            l[i].zone.r1 += 1
+            a.k.w.begin()
+            a.k.w.act(.Cells { s, l: move out })
+            a.k.w.act(.Names { names: a.k.w.b.names.clone(), tables: move l })
+            a.k.w.done()
+            a.after()
+            return
+        }
+        a.k.w.begin()
+        a.k.w.act(.Names { names: a.k.w.b.names.clone(), tables: move l })
+        a.k.w.done()
+        a.after()
+        return
+    }
+    fail calc.Refused { why: "Select a cell inside a table first" }
+}
+
+/// After going to another sheet.
+pub fn App.sheet_moved(mut a: App) needs { Win, Measure } {
+    a.k.float = .None
+    a.k.x = 0.0
+    a.k.y = 0.0
+    if a.k.w.at.at < a.k.tab0 { a.k.tab0 = a.k.w.at.at }
+    a.k.far = (a.k.w.at.r, a.k.w.at.c)
+    if a.tab == 4 { a.fill_heads() }
+    a.lay_sheet()
+    // The name of the sheet on show is always among those on show.
+    for _ in 0..a.k.w.b.sheets.len() {
+        let seen = false
+        for t in a.tab_boxes() { if t.0 == a.k.w.at.at { seen = true } }
+        if seen || a.k.tab0 >= a.k.w.at.at { break }
+        a.k.tab0 += 1
+    }
+    a.after()
+}
+
+pub fn App.zoom_cells(mut a: App, z: i32) needs { Win, Measure } {
+    let old = a.k.zoom.to_f64()
+    a.k.zoom = std.num.clamp(z, 25, 400)
+    let f = a.k.zoom.to_f64() / old
+    a.k.drawn = []
+    a.lay_sheet()
+    a.scroll_sheet(a.k.x * f, a.k.y * f)
+}
+
+pub fn App.go_where(mut a: App, f: u32) needs { Win, Measure } {
+    let t = from16(a.fields[f.to_u64()].t).trim().clone()
+    a.typing_in = .None
+    if t == "" { return }
+    let sheet = a.k.w.at.at
+    a.k.float = .None
+    if a.k.w.go_to(t) {
+        if a.k.w.at.at != sheet { a.sheet_moved() }
+        a.after()
+        return
+    }
+    if f == F_CELL {
+        // A new word in the name box names the selection.
+        let bad = try {
+            a.k.w.name_block(t)?
+            ""
+        } catch { calc.Refused { why } => why }
+        a.note = if bad == "" { "$t now stands for ${calc.zone_name(a.k.w.zone())}" } else { bad }
+    } else { a.note = "There is no cell or name like that" }
+    a.repaint()
+}
+
+/// Follows a cell's link: inside the workbook, or a web or mail address.
+pub fn App.follow_cell_link(mut a: App, r: u32, c: u32) needs { Win, Measure } {
+    let .Some(u) = a.k.w.link_at(r, c) else { return }
+    if u.starts_with("#") {
+        let sheet = a.k.w.at.at
+        if a.k.w.go_to(u[1..].clone()) {
+            if a.k.w.at.at != sheet { a.sheet_moved() }
+            a.after()
+        } else { a.note = "The place this link goes to is not there" }
+        return
+    }
+    if u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:") { a.open_link(u) } else {
+        a.note = "For safety, only web and mail links are opened"
+        a.repaint()
+    }
+}
+
+/// The three text boxes of a dialog.
+priv fn App.told(a: App, i: u64) -> str { from16(a.fields[F_A.to_u64() + i].t).trim().clone() }
+
+/// Does what a dialog with text boxes was for.
+priv fn App.lines_done(mut a: App) needs { All } fails { calc.Refused, calc.Fault } {
+    let what = a.dialog.what
+    let (x, y, z) = (a.told(0), a.told(1), a.told(2))
+    a.close_dialog()
+    match what {
+        S_CUSTOM => a.format_as(if x == "" { "General" } else { x })?
+        S_ROW_H => {
+            let v = calc.typed_num(x, 2025) ?? (15.0, "")
+            let q = a.k.w.inside(a.k.w.zone())
+            a.k.w.set_height(q.r0, q.r1, std.num.clamp((v.0 * 20.0).round().to_i32(), 0, 8190).to_u32())
+            a.after()
+        }
+        S_COL_W => {
+            let v = calc.typed_num(x, 2025) ?? (8.43, "")
+            let w = std.num.clamp((v.0 * 7.0 + 5.0).round().to_i32(), 5, 1790).to_u32()
+            let l: Vec<(u32, u32)> = []
+            for q in a.k.w.zones() { for c in q.c0..std.num.min(q.c1, q.c0 + 2000) + 1 { l.push((c, w)) } }
+            a.k.w.set_width(l)
+            a.after()
+        }
+        S_NOTE => {
+            a.k.w.set_note(x)
+            a.after()
+        }
+        C_LINK => {
+            let u = x.clone()
+            if u != "" && u != "https://" {
+                if !(u.starts_with("#") || u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:")) { u = if u.contains("@") && !u.contains("/") { "mailto:$u" } else { "https://$u" } }
+                a.k.w.set_url(u)?
+            }
+            a.after()
+        }
+        S_NAME_SHEET => {
+            a.k.w.name_sheet(a.k.w.at.at, x)?
+            a.after()
+        }
+        S_SORT_BY => {
+            let q = a.k.w.target()
+            if q.h() > 1 && a.k.w.has_heads(q) { q.r0 += 1 }
+            let keys: Vec<(u32, bool)> = []
+            for t in [x, y, z] {
+                if t == "" { continue }
+                let one = pieces(t, ' ')
+                let name = calc.upper_str(one[0])
+                let .Some(k) = calc.area("${name}1", 0) else { fail calc.Refused { why: "Write a column's letter, such as  B  or  B down" } }
+                keys.push((k.c0, one.len() > 1))
+            }
+            if keys.len() > 0 { a.k.w.sort(q, keys)? }
+            a.after()
+        }
+        S_FILTER_TEXT => {
+            if x != "" {
+                let p = sign_of(x)
+                let r = calc.Rule { col: a.k.filter_col, op: p.0, a: p.1 }
+                if y != "" {
+                    let q = sign_of(y)
+                    r.op2 = q.0
+                    r.b = q.1
+                    r.both = true
+                }
+                a.k.w.set_rule(a.k.filter_col, .Some(move r))
+            }
+            a.after()
+        }
+        S_LIST => {
+            if x != "" {
+                let e = if x.starts_with("=") { a.k.w.operand(x)? } else { calc.Ex.Str(x) }
+                a.k.w.set_check(.Some(calc.Check { kind: 3, a: move e }))
+            }
+            a.after()
+        }
+        S_WHOLE | S_DECIMAL | S_LENGTH => {
+            a.k.w.set_check(.Some(calc.Check { kind: match what { S_WHOLE => 1, S_DECIMAL => 2, _ => 6 }, op: 1, a: a.k.w.operand(x)?, b: a.k.w.operand(y)? }))
+            a.after()
+        }
+        S_CHART_NAME => {
+            if a.k.float is .Some(i) {
+                let l = a.k.w.sheet().floats.clone()
+                if l[i].chart is .Some(c0) {
+                    let c = c0.clone()
+                    if x != "" { c.title_ex = .Skip }
+                    c.title = x
+                    c.xname = y
+                    c.yname = z
+                    l[i].chart = .Some(move c)
+                }
+                a.k.w.set_floats(move l)
+                a.after()
+            }
+        }
+        _ => {
+            if what < S_RULE0 || what > S_RULE0 + 20 || x == "" { return }
+            let bad = calc.Tint { fill: 0xFFC7CE, color: 0x9C0006 }
+            let n = what - S_RULE0
+            let e = a.k.w.operand(x)?
+            let q = match n {
+                0 => calc.Cond { kind: 0, op: 5, a: move e, tint: bad }
+                1 => calc.Cond { kind: 0, op: 6, a: move e, tint: bad }
+                2 => calc.Cond { kind: 0, op: 1, a: move e, b: a.k.w.operand(y)?, tint: bad }
+                3 => calc.Cond { kind: 0, op: 3, a: move e, tint: bad }
+                4 => calc.Cond { kind: 9, text: x, tint: bad }
+                _ => calc.Cond { kind: 1, a: move e, tint: calc.Tint { fill: 0xFFEB9C, color: 0x7F6000 } }
+            }
+            a.k.w.add_cond(move q)
+            a.after()
+        }
+    }
+}
+
+/// A comparison's sign, as in `calc.Cond`, and what follows it.
+priv fn sign_of(t: str) -> (u8, str) {
+    for s in [("<>", 4u8), (">=", 7), ("<=", 8), (">", 5), ("<", 6), ("=", 3)] { if t.starts_with(s.0) { return (s.1, t[s.0.len()..].trim().clone()) } }
+    (3, t.clone())
+}
+
+// ---- Filter lists ----------------------------------------------------------------------------
+
+/// The list under a filter button.
+pub fn App.open_filter(mut a: App, c: u32, x: i32, y: i32) needs { Win, Measure } {
+    let .Some(f) = a.k.w.sheet().filter else { return }
+    a.k.filter_col = c - f.zone.c0
+    a.k.choices = a.k.w.choices(c)
+    a.k.sought = []
+    a.menu = Menu { items: [], x, y, w: 320 }
+    a.list_choices()
+    a.open_menu(x, y, 320, 0, std.mem.replace(mut a.menu.items, []))
+    a.menu.pin = 6
+    a.menu.foot = 1
+    // Kept inside the window, now that its lines are known.
+    let r = a.menu_box()
+    if r.b > a.h - a.px(6) { a.menu.y = std.num.max(a.h - a.px(6) - r.h(), 0) }
+}
+
+/// Whether each value of the filter's list holds the words searched for.
+priv fn App.matching(a: App) -> Vec<bool> {
+    let t = calc.fold_str(from16(a.k.sought))
+    [t == "" || calc.fold_str(q.0).contains(t) for q in a.k.choices]
+}
+
+/// Writes the lines of the filter's list again.
+priv fn App.list_choices(mut a: App) {
+    let hits = a.matching()
+    let seek = from16(a.k.sought)
+    let l: Vec<(u32, u64, str)> = [(S_FILTER_UP, I_SORT, "Sort A to Z"), (S_FILTER_DOWN, I_SORT, "Sort Z to A"), (S_FILTER_ALL, I_CLEAR, "Show all"), (S_FILTER_TEXT, I_FILTER, "Compare…"), (0, 0, ""), (S_SEEK, I_FIND, if seek == "" { "Type to search" } else { "$seek|" })]
+    let (on, off) = (0u64, 0u64)
+    let rest: Vec<(u32, u64, str)> = []
+    for i in 0..a.k.choices.len() {
+        if !hits[i] { continue }
+        if a.k.choices[i].1 { on += 1 } else { off += 1 }
+        let t = a.k.choices[i].0.clone()
+        rest.push((S_KEEP0 + 1 + i.to_u32(), if a.k.choices[i].1 { I_CHECK } else { 0 }, if t == "" { "(Empty)" } else { t }))
+    }
+    if on + off == 0 { l.push((0, 0, "Nothing found")) } else { l.push((S_KEEP0, if off == 0 { I_CHECK } else if on == 0 { 0 } else { I_MIN }, if seek == "" { "(Select all)" } else { "(Select all found)" })) }
+    for q in rest { l.push((q.0, q.1, q.2.clone())) }
+    l.push((S_KEEP_OK, 0, if on == 0 && off > 0 { "Tick what you want to see" } else { "OK" }))
+    a.menu.items = move l
+}
+
+/// Adds to the words searched for in the filter's list, or takes the last letter off.
+pub fn App.seek_choice(mut a: App, c: u16) needs { Win, Measure } {
+    if c == 8 { let _ = a.k.sought.pop() ?? 0 } else if a.k.sought.len() < 60 { a.k.sought.push(c) }
+    a.menu.top = 0
+    a.list_choices()
+    a.repaint()
+}
+
+/// Ticks or unticks a value in the filter's list and filters at once.
+pub fn App.keep_choice(mut a: App, id: u32) needs { Win, Measure } {
+    let hits = a.matching()
+    let seeking = a.k.sought.len() > 0
+    let some = false
+    for i in 0..hits.len() { if hits[i] && a.k.choices[i].1 { some = true } }
+    let all = true
+    for i in 0..hits.len() { if hits[i] && !a.k.choices[i].1 { all = false } }
+    if id == S_SEEK {
+        a.menu_open = true
+        a.repaint()
+        return
+    }
+    if id == S_KEEP_OK {
+        // After a search only what was found stays.
+        if !seeking { return }
+        if !some { for i in 0..hits.len() { a.k.choices[i].1 = hits[i] } }
+    } else if id == S_KEEP0 { for i in 0..hits.len() { if hits[i] { a.k.choices[i].1 = !all } } } else {
+        let i = (id - S_KEEP0 - 1).to_u64()
+        if i >= a.k.choices.len() { return }
+        a.k.choices[i].1 = !a.k.choices[i].1
+    }
+    if seeking { for i in 0..hits.len() { if !hits[i] { a.k.choices[i].1 = false } } }
+    let keep: Vec<str> = []
+    for q in a.k.choices { if q.1 { keep.push(q.0.clone()) } }
+    let col = a.k.filter_col
+    // With nothing ticked the rows stay as they are until something is.
+    if keep.len() == a.k.choices.len() { a.k.w.set_rule(col, .None) } else if keep.len() > 0 { a.k.w.set_rule(col, .Some(calc.Rule { col, keep: move keep })) }
+    a.say_rows()
+    if id != S_KEEP_OK {
+        // The list stays open for more ticks.
+        a.list_choices()
+        a.menu_open = true
+    }
+    a.lay_sheet()
+    a.repaint()
+}
+
+/// Says how many rows the filter leaves.
+priv fn App.say_rows(mut a: App) {
+    let .Some(f) = a.k.w.sheet().filter else { return }
+    let end = std.num.min(f.zone.r1 + 1, a.k.w.c.rows)
+    let (n, all) = (0u32, 0u32)
+    for r in f.zone.r0 + 1..end {
+        all += 1
+        if !(r.to_u64() < a.k.w.sheet().rows.len() && a.k.w.sheet().rows[r.to_u64()].sift) { n += 1 }
+    }
+    a.note = "$n of $all rows on show"
+}
+
+// ---- Clipboard -------------------------------------------------------------------------------
+
+priv fn App.copy_cells(mut a: App, cut: bool) needs { Win, Measure } fails { calc.Refused } {
+    if a.k.on {
+        // While typing it is the text that is copied.
+        let (lo, hi) = a.k.span()
+        if lo == hi || Win.open_clip(a.hwnd) == 0 { return }
+        let raw: Vec<u8> = []
+        for i in lo..hi { raw.push_u16_le(a.k.text.t[i]) }
+        let _ = Win.empty_clip()
+        let _ = Win.set_clip(13, global_from(raw, 2))
+        let _ = Win.close_clip()
+        if cut { a.k_put(lo, hi, []) }
+        return
+    }
+    let t = a.k.w.take_copy(cut)?
+    if Win.open_clip(a.hwnd) == 0 { return }
+    let _ = Win.empty_clip()
+    let raw: Vec<u8> = []
+    for c in to16(t) { raw.push_u16_le(c) }
+    let _ = Win.set_clip(13, global_from(raw, 2))
+    // A table for documents, unless it is far too large for a page.
+    if t.len() < 400000 { if a.table_doc() is .Some(d) { let _ = Win.set_clip(Win.clip_format(wide("Rich Text Format")), global_from(write_rtf(d, d.paras), 1)) } }
+    let _ = Win.close_clip()
+    a.repaint()
+}
+
+/// The copied cells as a document with one table.
+pub fn App.table_doc(mut a: App) -> Option<Doc> {
+    let .Some(k) = a.k.w.clip else { return .None }
+    let z = k.zone
+    let rows = k.rows.clone()
+    if z.w() > 40 || rows.len() > 3000 { return .None }
+    let d = Doc.blank()
+    d.insert_table(rows.len().to_u32(), z.w())
+    let n: u64 = 0
+    for p in 0..d.paras.len() {
+        if d.paras[p].f.table == 0 { continue }
+        let (i, j) = (n / z.w().to_u64(), (n % z.w().to_u64()).to_u32())
+        n += 1
+        if i >= rows.len() { break }
+        let look = a.k.w.b.look(a.k.w.sheet().look_at(rows[i], z.c0 + j))
+        let s = Style { font: d.font_id(a.k.w.b.font_of(look).to_owned()), size: std.num.clamp(look.size / 50, 2, 800), flags: (if look.flags & calc.BOLD != 0 { BOLD } else { 0 }) | (if look.flags & calc.ITALIC != 0 { ITALIC } else { 0 }) | (if look.flags & calc.UNDER != 0 { UNDERLINE } else { 0 }), color: look.color, ..d.style(d.paras[p].end) }
+        let id = d.style_id(s)
+        let t = to16(a.k.w.shown(rows[i], z.c0 + j))
+        let st: Vec<u16> = Vec.filled(t.len(), id)
+        d.paras[p].text = move t
+        d.paras[p].st = move st
+        d.paras[p].end = id
+        if look.fill != calc.NONE { d.paras[p].f.fill = look.fill }
+        d.paras[p].f.align = if look.across == 2 { CENTER } else if look.across == 3 || (look.across == 0 && a.k.w.c.fetch(a.k.w.b, z.s, rows[i], z.c0 + j) is .Num(_)) { RIGHT } else { LEFT }
+    }
+    .Some(move d)
+}
+
+priv fn App.paste_as(mut a: App, how: calc.How) needs { Win, Measure } fails { calc.Refused } {
+    if a.k.on { return a.paste_cells()? }
+    if a.own_clip() {
+        a.k.w.paste(how)?
+        a.after()
+        return
+    }
+    a.paste_cells()?
+}
+
+/// Whether the clipboard still holds what was copied here.
+priv fn App.own_clip(a: App) -> bool needs { Win } {
+    let .Some(k) = a.k.w.clip else { return false }
+    from16(a.clip_words()) == k.text
+}
+
+priv fn App.paste_cells(mut a: App) needs { Win, Measure } fails { calc.Refused } {
+    if a.k.on {
+        let t: Vec<u16> = []
+        for c in a.clip_words() { if c >= 32 || c == 10 { t.push(c) } }
+        while t.len() > 0 && t[t.len() - 1] == 10 { t.truncate(t.len() - 1) }
+        let (lo, hi) = a.k.span()
+        a.k_put(lo, hi, t)
+        a.repaint()
+        return
+    }
+    if a.own_clip() {
+        a.k.w.paste(.All)?
+        a.after()
+        return
+    }
+    let words = a.clip_words()
+    if words.len() > 0 {
+        a.k.w.paste_text(from16(words))?
+        a.after()
+        return
+    }
+    let dib = a.clip_data(8)
+    if dib.len() > 40 { a.place_dib(dib) }
+}
+
+/// Puts a picture on the sheet at the selected cell.
+pub fn App.picture_on_sheet(mut a: App, kind: u32, move data: Vec<u8>, w: i32, h: i32) needs { Win, Measure } {
+    let f = std.f64.min(std.f64.min(640.0 / std.num.max(w, 1).to_f64(), 640.0 / std.num.max(h, 1).to_f64()), 1.0)
+    a.k.w.add_picture(kind, move data, std.num.max(near(w.to_f64() * f), 4), std.num.max(near(h.to_f64() * f), 4))
+    a.k.float = .Some(a.k.w.sheet().floats.len() - 1)
+    a.after()
+}
+
+/// Whether a command leaves the cell being typed in open.
+priv fn typing_goes_on(id: u32) -> bool {
+    (id >= S_FUN0 && id < S_FUN0 + 600) || (id >= S_GROUP0 && id < S_GROUP0 + 20) || (id >= C_SYM0 && id < C_SYM0 + 48) || (id >= C_THEME0 && id < C_THEME0 + 8) || (id >= C_TAB0 && id < C_TAB0 + 20) || match id { C_MIN | C_MAX | C_CANCEL | C_COPY | C_CUT | C_PASTE | C_PASTE_TEXT | C_UNDO | C_REDO | C_DATE | C_TIME | S_FX | C_FOCUS | C_ZOOM_IN | C_ZOOM_OUT | C_ZOOM_100 => true, _ => false }
+}

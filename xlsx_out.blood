@@ -1,0 +1,860 @@
+/// Saving Excel workbooks (XLSX).
+namespace calc
+
+priv const HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+priv const MAIN: str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+priv const REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+priv const PKG: str = "http://schemas.openxmlformats.org/package/2006/relationships"
+priv const DRAW: str = "http://schemas.openxmlformats.org/drawingml/2006"
+
+priv fn hex6(mut o: str, c: u32) { for k in 0..6u32 { o.push("0123456789ABCDEF"[(c >> (20 - 4 * k) & 15).to_u64()..(c >> (20 - 4 * k) & 15).to_u64() + 1]) } }
+
+/// Adds ` name="text"`.
+priv fn put_attr(mut o: str, name: str, s: str) {
+    o.push(" ")
+    o.push(name)
+    o.push("=\"")
+    writer.put_xml(mut o, s)
+    o.push("\"")
+}
+
+priv fn put_no(mut o: str, name: str, n: u32) { o.push(" ${name}=\"${n}\"") }
+
+/// Adds text as an element of its own, keeping spaces at its ends.
+priv fn put_text(mut o: str, tag: str, s: str) {
+    o.push("<${tag}")
+    if s.len() > 0 && (s.byte(0) <= 32 || s.byte(s.len() - 1) <= 32) { o.push(" xml:space=\"preserve\"") }
+    o.push(">")
+    writer.put_xml(mut o, s)
+    o.push("</${tag}>")
+}
+
+/// Relations of a part being written.
+priv struct Ties { l: str = "", n: u32 = 0 }
+
+priv fn Ties.add(mut t: Ties, kind: str, to: str, out: bool) -> str {
+    t.n += 1
+    t.l.push("<Relationship Id=\"rId${t.n}\" Type=\"${REL}/${kind}\"")
+    put_attr(mut t.l, "Target", to)
+    if out { t.l.push(" TargetMode=\"External\"") }
+    t.l.push("/>")
+    "rId${t.n}"
+}
+
+priv fn Ties.done(t: Ties) -> str { "${HEAD}<Relationships xmlns=\"${PKG}\">${t.l}</Relationships>" }
+
+priv struct Desk {
+    z: writer.Zipper
+    /// What goes in the list of content types.
+    types: str = ""
+    texts: std.Map<str, u32>
+    list: str = ""
+    count: u32 = 0
+    dxfs: Vec<Tint> = []
+    charts: u32 = 0
+    drawings: u32 = 0
+    tables: u32 = 0
+    notes: u32 = 0
+    media: Vec<u32> = []
+}
+
+priv fn Desk.put(mut k: Desk, name: str, s: str) { k.z.put(name, std.bytes.of_str(s), true) }
+priv fn Desk.kind(mut k: Desk, part: str, kind: str) { k.types.push("<Override PartName=\"/${part}\" ContentType=\"application/${kind}+xml\"/>") }
+
+pub fn write_xlsx(b: Book, mut c: Calc) -> Vec<u8> {
+    c.all(b)
+    let k = Desk { z: writer.Zipper.new(), texts: std.Map.new() }
+    let live = false
+    for f in b.forms { if f.arr && f.mode == 1 { live = true } }
+    let ties = Ties {}
+    let sheets = ""
+    for i in 0..b.sheets.len() {
+        let s = b.sheets[i]
+        let id = ties.add("worksheet", "worksheets/sheet${i + 1}.xml", false)
+        sheets.push("<sheet")
+        put_attr(mut sheets, "name", s.name)
+        sheets.push(" sheetId=\"${i + 1}\"${match s.hide { 1 => " state=\"hidden\"", 2 => " state=\"veryHidden\"", _ => "" }} r:id=\"${id}\"/>")
+        k.sheet(b, c, i)
+        k.kind("xl/worksheets/sheet${i + 1}.xml", "vnd.openxmlformats-officedocument.spreadsheetml.worksheet")
+    }
+    let _ = ties.add("styles", "styles.xml", false)
+    let _ = ties.add("sharedStrings", "sharedStrings.xml", false)
+    let _ = ties.add("theme", "theme/theme1.xml", false)
+    if live {
+        let _ = ties.add("sheetMetadata", "metadata.xml", false)
+        k.kind("xl/metadata.xml", "vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata")
+        k.put("xl/metadata.xml", "${HEAD}<metadata xmlns=\"${MAIN}\" xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\"><metadataTypes count=\"1\"><metadataType name=\"XLDAPR\" minSupportedVersion=\"120000\" copy=\"1\" pasteAll=\"1\" pasteValues=\"1\" merge=\"1\" splitFirst=\"1\" rowColShift=\"1\" clearFormats=\"1\" clearComments=\"1\" assign=\"1\" coerce=\"1\" cellMeta=\"1\"/></metadataTypes><futureMetadata name=\"XLDAPR\" count=\"1\"><bk><extLst><ext uri=\"{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}\"><xda:dynamicArrayProperties fDynamic=\"1\" fCollapsed=\"0\"/></ext></extLst></bk></futureMetadata><cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata></metadata>")
+    }
+    let o = "${HEAD}<workbook xmlns=\"${MAIN}\" xmlns:r=\"${REL}\"><workbookPr${if b.mac { " date1904=\"1\"" } else { "" }}/><bookViews><workbookView activeTab=\"${b.at}\"/></bookViews><sheets>${sheets}</sheets>"
+    if b.names.len() > 0 {
+        o.push("<definedNames>")
+        for n in b.names {
+            o.push("<definedName")
+            put_attr(mut o, "name", n.name)
+            if n.s != OWN {
+                let at = b.find(n.s)
+                if at != NONE { put_no(mut o, "localSheetId", at) }
+            }
+            if n.hide { o.push(" hidden=\"1\"") }
+            o.push(">")
+            writer.put_xml(mut o, if n.raw != "" { n.raw } else { formula_text(b, n.ex, true) })
+            o.push("</definedName>")
+        }
+        o.push("</definedNames>")
+    }
+    o.push("<calcPr calcId=\"191029\"/></workbook>")
+    k.put("xl/workbook.xml", o)
+    k.kind("xl/workbook.xml", "vnd.openxmlformats-officedocument.spreadsheetml.sheet.main")
+    k.put("xl/_rels/workbook.xml.rels", ties.done())
+    k.put("xl/styles.xml", styles_xml(b, k.dxfs))
+    k.kind("xl/styles.xml", "vnd.openxmlformats-officedocument.spreadsheetml.styles")
+    k.put("xl/sharedStrings.xml", "${HEAD}<sst xmlns=\"${MAIN}\" uniqueCount=\"${k.count}\">${k.list}</sst>")
+    k.kind("xl/sharedStrings.xml", "vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings")
+    k.put("xl/theme/theme1.xml", theme_xml())
+    k.kind("xl/theme/theme1.xml", "vnd.openxmlformats-officedocument.theme")
+    let t = "${HEAD}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/>${k.types}</Types>"
+    k.put("[Content_Types].xml", t)
+    k.put("_rels/.rels", "${HEAD}<Relationships xmlns=\"${PKG}\"><Relationship Id=\"rId1\" Type=\"${REL}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+    let z = move k.z
+    z.finish()
+}
+
+/// A plain theme, so that programs know the usual colours and fonts.
+priv fn theme_xml() -> str {
+    let o = "${HEAD}<a:theme xmlns:a=\"${DRAW}/main\" name=\"Office\"><a:themeElements><a:clrScheme name=\"Office\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1>"
+    let l = [("dk2", "44546A"), ("lt2", "E7E6E6"), ("accent1", "4472C4"), ("accent2", "ED7D31"), ("accent3", "A5A5A5"), ("accent4", "FFC000"), ("accent5", "5B9BD5"), ("accent6", "70AD47"), ("hlink", "0563C1"), ("folHlink", "954F72")]
+    for x in l { o.push("<a:${x.0}><a:srgbClr val=\"${x.1}\"/></a:${x.0}>") }
+    let font = "<a:latin typeface=\"Calibri\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/>"
+    let fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>"
+    let line = "<a:ln w=\"6350\">${fill}</a:ln>"
+    let none = "<a:effectStyle><a:effectLst/></a:effectStyle>"
+    o.push("</a:clrScheme><a:fontScheme name=\"Office\"><a:majorFont>${font}</a:majorFont><a:minorFont>${font}</a:minorFont></a:fontScheme><a:fmtScheme name=\"Office\"><a:fillStyleLst>${fill}${fill}${fill}</a:fillStyleLst><a:lnStyleLst>${line}${line}${line}</a:lnStyleLst><a:effectStyleLst>${none}${none}${none}</a:effectStyleLst><a:bgFillStyleLst>${fill}${fill}${fill}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>")
+    o
+}
+
+priv const EDGES: [str; 14] = ["none", "thin", "medium", "dashed", "dotted", "thick", "double", "hair", "mediumDashed", "dashDot", "mediumDashDot", "dashDotDot", "mediumDashDotDot", "slantDashDot"]
+
+/// The place of `x` in `l`, where it is added if it is new.
+priv fn spot<T: std.Eq + std.Clone>(mut l: Vec<T>, x: T) -> u64 {
+    for i in 0..l.len() { if l[i] == x { return i } }
+    l.push(x.clone())
+    l.len() - 1
+}
+
+priv fn put_font(mut o: str, b: Book, k: Look, dxf: bool, color: u32) {
+    o.push("<font>")
+    if k.flags & BOLD != 0 { o.push("<b/>") }
+    if k.flags & ITALIC != 0 { o.push("<i/>") }
+    if k.flags & STRIKE != 0 { o.push("<strike/>") }
+    if k.flags & DOUBLE != 0 { o.push("<u val=\"double\"/>") } else if k.flags & UNDER != 0 { o.push("<u/>") }
+    if k.flags & RAISED != 0 { o.push("<vertAlign val=\"superscript\"/>") } else if k.flags & LOWERED != 0 { o.push("<vertAlign val=\"subscript\"/>") }
+    if !dxf { o.push("<sz val=\"${general(k.size.to_f64() / 100.0)}\"/>") }
+    if color != NONE {
+        o.push("<color rgb=\"FF")
+        hex6(mut o, color)
+        o.push("\"/>")
+    }
+    if !dxf {
+        o.push("<name")
+        put_attr(mut o, "val", b.font_of(k))
+        o.push("/>")
+    }
+    o.push("</font>")
+}
+
+priv fn put_side(mut o: str, tag: str, e: u32) {
+    if e >> 24 == 0 {
+        o.push("<${tag}/>")
+        return
+    }
+    o.push("<${tag} style=\"${EDGES[std.num.min(e >> 24, 13).to_u64()]}\"><color rgb=\"FF")
+    hex6(mut o, e & 0xFFFFFF)
+    o.push("\"/></${tag}>")
+}
+
+priv fn styles_xml(b: Book, dxfs: Vec<Tint>) -> str {
+    let fonts: Vec<(u32, u32, u32, u32)> = []
+    let fills: Vec<u32> = [NONE, NONE - 1]
+    let edges: Vec<(u32, u32, u32, u32)> = [(0, 0, 0, 0)]
+    let (fx, bx) = ("", "")
+    let xfs = ""
+    let fmts = ""
+    let codes: Vec<u32> = []
+    let own: u32 = 164
+    for code in b.fmts {
+        let id: u32 = 0
+        let known = false
+        for i in 0..50u32 { if !known && built_in(i) == code {
+            id = i
+            known = true
+        } }
+        if !known {
+            id = own
+            own += 1
+            fmts.push("<numFmt numFmtId=\"${id}\"")
+            put_attr(mut fmts, "formatCode", code)
+            fmts.push("/>")
+        }
+        codes.push(id)
+    }
+    let kinds = BOLD | ITALIC | STRIKE | DOUBLE | UNDER | RAISED | LOWERED
+    for k in b.looks {
+        let was = fonts.len()
+        let fi = spot<(u32, u32, u32, u32)>(mut fonts, (k.font, k.size, k.flags & kinds, k.color))
+        if fonts.len() > was { put_font(mut fx, b, k, false, k.color) }
+        let li = spot<u32>(mut fills, k.fill)
+        let had = edges.len()
+        let ei = spot<(u32, u32, u32, u32)>(mut edges, (k.l, k.r, k.t, k.b))
+        if edges.len() > had {
+            bx.push("<border>")
+            put_side(mut bx, "left", k.l)
+            put_side(mut bx, "right", k.r)
+            put_side(mut bx, "top", k.t)
+            put_side(mut bx, "bottom", k.b)
+            bx.push("<diagonal/></border>")
+        }
+        xfs.push("<xf numFmtId=\"${if k.fmt.to_u64() < codes.len() { codes[k.fmt.to_u64()] } else { 0u32 }}\" fontId=\"${fi}\" fillId=\"${li}\" borderId=\"${ei}\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"")
+        let align = k.across != 0 || k.down != 0 || k.indent != 0 || k.turn != 0 || k.flags & (WRAP | SHRINK) != 0
+        let open = k.flags & OPEN != 0
+        if !align && !open {
+            xfs.push("/>")
+            continue
+        }
+        if align { xfs.push(" applyAlignment=\"1\"") }
+        if open { xfs.push(" applyProtection=\"1\"") }
+        xfs.push(">")
+        if align {
+            xfs.push("<alignment")
+            if k.across != 0 { xfs.push(" horizontal=\"${match k.across { 1 => "left", 2 => "center", 3 => "right", 4 => "fill", 5 => "justify", _ => "centerContinuous" }}\"") }
+            if k.down != 0 { xfs.push(" vertical=\"${if k.down == 1 { "center" } else { "top" }}\"") }
+            if k.turn != 0 { put_no(mut xfs, "textRotation", if k.turn >= 0 { k.turn.to_u32() } else { (90 - k.turn).to_u32() }) }
+            if k.flags & WRAP != 0 { xfs.push(" wrapText=\"1\"") }
+            if k.flags & SHRINK != 0 { xfs.push(" shrinkToFit=\"1\"") }
+            if k.indent != 0 { put_no(mut xfs, "indent", k.indent.to_u32()) }
+            xfs.push("/>")
+        }
+        if open { xfs.push("<protection locked=\"0\"/>") }
+        xfs.push("</xf>")
+    }
+    let o = "${HEAD}<styleSheet xmlns=\"${MAIN}\">"
+    if own > 164 { o.push("<numFmts count=\"${own - 164}\">${fmts}</numFmts>") }
+    o.push("<fonts count=\"${fonts.len()}\">${fx}</fonts><fills count=\"${fills.len()}\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>")
+    for i in 2..fills.len() {
+        o.push("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF")
+        hex6(mut o, fills[i])
+        o.push("\"/><bgColor indexed=\"64\"/></patternFill></fill>")
+    }
+    o.push("</fills><borders count=\"${edges.len()}\"><border><left/><right/><top/><bottom/><diagonal/></border>${bx}</borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"${b.looks.len()}\">${xfs}</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles><dxfs count=\"${dxfs.len()}\">")
+    for d in dxfs {
+        o.push("<dxf>")
+        if d.color != NONE || d.flags != 0 { put_font(mut o, b, Look { flags: d.flags }, true, d.color) }
+        if d.fill != NONE {
+            o.push("<fill><patternFill patternType=\"solid\"><bgColor rgb=\"FF")
+            hex6(mut o, d.fill)
+            o.push("\"/></patternFill></fill>")
+        }
+        if d.edge != 0 {
+            o.push("<border>")
+            for s in ["left", "right", "top", "bottom"] { put_side(mut o, s, d.edge) }
+            o.push("</border>")
+        }
+        o.push("</dxf>")
+    }
+    o.push("</dxfs></styleSheet>")
+    o
+}
+
+priv fn Desk.text_no(mut k: Desk, s: str) -> u32 {
+    let was = k.texts.get(s) catch { _ => NONE }
+    if was != NONE { return was }
+    k.list.push("<si>")
+    put_text(mut k.list, "t", s)
+    k.list.push("</si>")
+    k.texts.insert(s.clone(), k.count)
+    k.count += 1
+    k.count - 1
+}
+
+priv fn zones_text(l: Vec<Zone>) -> str {
+    let o = ""
+    for z in l {
+        if o != "" { o.push(" ") }
+        o.push(zone_name(z))
+    }
+    o
+}
+
+priv const OPS: [str; 9] = ["", "between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual"]
+priv const RULES: [str; 18] = ["cellIs", "expression", "top10", "aboveAverage", "duplicateValues", "uniqueValues", "colorScale", "dataBar", "iconSet", "containsText", "containsBlanks", "notContainsBlanks", "containsErrors", "notContainsErrors", "notContainsText", "beginsWith", "endsWith", "timePeriod"]
+
+priv fn put_formula(mut o: str, tag: str, b: Book, e: Ex) {
+    if e is .Skip { return }
+    o.push("<${tag}>")
+    writer.put_xml(mut o, formula_text(b, e, true))
+    o.push("</${tag}>")
+}
+
+priv fn inches(v: u32) -> str { std.text.fmt_f64_fixed(v.to_f64() / 1440.0, 4) }
+
+priv fn Desk.sheet(mut k: Desk, b: Book, c: Calc, at: u64) {
+    let s = b.sheets[at]
+    let ties = Ties {}
+    let o = "${HEAD}<worksheet xmlns=\"${MAIN}\" xmlns:r=\"${REL}\"><sheetPr>"
+    if s.tab != NONE {
+        o.push("<tabColor rgb=\"FF")
+        hex6(mut o, s.tab)
+        o.push("\"/>")
+    }
+    if s.fit_w != 0 || s.fit_h != 0 { o.push("<pageSetUpPr fitToPage=\"1\"/>") }
+    o.push("</sheetPr><sheetViews><sheetView workbookViewId=\"0\"")
+    if at == b.at.to_u64() { o.push(" tabSelected=\"1\"") }
+    if !s.lines { o.push(" showGridLines=\"0\"") }
+    if !s.heads { o.push(" showRowColHeaders=\"0\"") }
+    if !s.zeros { o.push(" showZeros=\"0\"") }
+    if s.zoom != 100 { put_no(mut o, "zoomScale", s.zoom) }
+    let froze = s.froze_r > 0 || s.froze_c > 0
+    if !froze && (s.top > 0 || s.left > 0) { put_attr(mut o, "topLeftCell", cell_name(s.top, s.left)) }
+    o.push(">")
+    let pane = if s.froze_r > 0 && s.froze_c > 0 { "bottomRight" } else if s.froze_r > 0 { "bottomLeft" } else { "topRight" }
+    if froze {
+        o.push("<pane")
+        if s.froze_c > 0 { put_no(mut o, "xSplit", s.froze_c) }
+        if s.froze_r > 0 { put_no(mut o, "ySplit", s.froze_r) }
+        o.push(" topLeftCell=\"${cell_name(std.num.max(s.top, s.froze_r), std.num.max(s.left, s.froze_c))}\" activePane=\"${pane}\" state=\"frozen\"/>")
+    }
+    let here = cell_name(s.cur_r, s.cur_c)
+    o.push("<selection${if froze { " pane=\"${pane}\"" } else { "" }} activeCell=\"${here}\" sqref=\"${here}\"/></sheetView></sheetViews><sheetFormatPr defaultColWidth=\"${letters_wide(s.def_w)}\" defaultRowHeight=\"${general(s.def_h.to_f64() / 20.0)}\"/>")
+    if s.cols.len() > 0 {
+        let any = false
+        let i: u64 = 0
+        while i < s.cols.len() {
+            let q = s.cols[i]
+            let e = i
+            while e + 1 < s.cols.len() && s.cols[e + 1] == q { e += 1 }
+            if q.w != 0 || q.look != 0 || q.hide || q.level != 0 {
+                if !any { o.push("<cols>") }
+                any = true
+                o.push("<col min=\"${i + 1}\" max=\"${e + 1}\" width=\"${letters_wide(if q.w == 0 { s.def_w } else { q.w })}\"")
+                if q.w != 0 { o.push(" customWidth=\"1\"") }
+                if q.look != 0 { put_no(mut o, "style", q.look) }
+                if q.hide { o.push(" hidden=\"1\"") }
+                if q.level != 0 { put_no(mut o, "outlineLevel", q.level.to_u32()) }
+                o.push("/>")
+            }
+            i = e + 1
+        }
+        if any { o.push("</cols>") }
+    }
+    o.push("<sheetData>")
+    let last = s.rows.len().to_u32()
+    for q in c.spills { if q.zone.s == s.id && q.f != 0 { last = std.num.max(last, q.zone.r1 + 1) } }
+    for r in 0..last.to_u64() {
+        let filled: Vec<u32> = []
+        for q in c.spills {
+            let z = q.zone
+            if z.s == s.id && q.f != 0 && r.to_u32() >= z.r0 && r.to_u32() <= z.r1 { for i in z.c0..z.c1 + 1 { if r.to_u32() != z.r0 || i != z.c0 { filled.push(i) } } }
+        }
+        if r >= s.rows.len() || filled.len() > 0 {
+            // Results a formula puts in other cells are saved as their values.
+            k.filled_row(mut o, b, c, s, r.to_u32(), move filled)
+            continue
+        }
+        let w = s.rows[r]
+        if w.cells.len() == 0 && w.h == 0 && w.look == 0 && !w.hide && !w.sift && w.level == 0 { continue }
+        put_row(mut o, r + 1, w)
+        for q in w.cells { k.cell(mut o, b, c, r.to_u32(), q) }
+        o.push("</row>")
+    }
+    o.push("</sheetData>")
+    if s.lock { o.push("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"/>") }
+    if s.filter is .Some(f) {
+        // A table keeps its own filter.
+        let apart = true
+        for t in b.tables { if t.zone.meets(f.zone) { apart = false } }
+        if apart { put_filter(mut o, f, f.zone) }
+    }
+    if s.merges.len() > 0 {
+        o.push("<mergeCells count=\"${s.merges.len()}\">")
+        for m in s.merges { o.push("<mergeCell ref=\"${zone_name(m)}\"/>") }
+        o.push("</mergeCells>")
+    }
+    for i in 0..s.conds.len() { k.condition(mut o, b, s.conds[i], i + 1) }
+    if s.checks.len() > 0 {
+        o.push("<dataValidations count=\"${s.checks.len()}\">")
+        for q in s.checks {
+            o.push("<dataValidation type=\"${["none", "whole", "decimal", "list", "date", "time", "textLength", "custom"][std.num.min(q.kind, 7).to_u64()]}\"")
+            if q.kind != 3 && q.kind != 7 && q.kind != 0 { put_attr(mut o, "operator", OPS[std.num.min(q.op, 8).to_u64()]) }
+            if q.style == 1 { o.push(" errorStyle=\"warning\"") } else if q.style == 2 { o.push(" errorStyle=\"information\"") }
+            if q.blank { o.push(" allowBlank=\"1\"") }
+            if q.hint != "" || q.hint_title != "" { o.push(" showInputMessage=\"1\"") }
+            if q.style != 3 { o.push(" showErrorMessage=\"1\"") }
+            for p in [("errorTitle", q.title.clone()), ("error", q.say.clone()), ("promptTitle", q.hint_title.clone()), ("prompt", q.hint.clone())] { if p.1 != "" { put_attr(mut o, p.0, p.1) } }
+            put_attr(mut o, "sqref", zones_text(q.zones))
+            o.push(">")
+            put_formula(mut o, "formula1", b, q.a)
+            put_formula(mut o, "formula2", b, q.b)
+            o.push("</dataValidation>")
+        }
+        o.push("</dataValidations>")
+    }
+    if s.links.len() > 0 {
+        o.push("<hyperlinks>")
+        for l in s.links {
+            o.push("<hyperlink ref=\"${zone_name(l.zone)}\"")
+            if l.url.starts_with("#") { put_attr(mut o, "location", l.url[1..].clone()) } else { put_attr(mut o, "r:id", ties.add("hyperlink", l.url, true)) }
+            o.push("/>")
+        }
+        o.push("</hyperlinks>")
+    }
+    if s.print_lines { o.push("<printOptions gridLines=\"1\"/>") }
+    o.push("<pageMargins left=\"${inches(s.margin[0])}\" right=\"${inches(s.margin[1])}\" top=\"${inches(s.margin[2])}\" bottom=\"${inches(s.margin[3])}\" header=\"0.3\" footer=\"0.3\"/><pageSetup paperSize=\"${s.paper}\"")
+    if s.scale != 100 { put_no(mut o, "scale", s.scale) }
+    if s.fit_w != 0 || s.fit_h != 0 {
+        put_no(mut o, "fitToWidth", s.fit_w)
+        put_no(mut o, "fitToHeight", s.fit_h)
+    }
+    o.push(" orientation=\"${if s.wide { "landscape" } else { "portrait" }}\"/>")
+    if s.head != "" || s.foot != "" {
+        o.push("<headerFooter>")
+        if s.head != "" { put_text(mut o, "oddHeader", s.head) }
+        if s.foot != "" { put_text(mut o, "oddFooter", s.foot) }
+        o.push("</headerFooter>")
+    }
+    if s.floats.len() > 0 {
+        let n = k.drawing(b, s)
+        o.push("<drawing r:id=\"${ties.add("drawing", "../drawings/drawing${n}.xml", false)}\"/>")
+    }
+    if s.notes.len() > 0 {
+        k.write_notes(s)
+        o.push("<legacyDrawing r:id=\"${ties.add("vmlDrawing", "../drawings/vml${k.notes}.vml", false)}\"/>")
+        let _ = ties.add("comments", "../comments${k.notes}.xml", false)
+    }
+    let parts = ""
+    let many: u32 = 0
+    for t in b.tables {
+        if t.zone.s != s.id { continue }
+        many += 1
+        k.table(b, t)
+        parts.push("<tablePart r:id=\"${ties.add("table", "../tables/table${k.tables}.xml", false)}\"/>")
+    }
+    if many > 0 { o.push("<tableParts count=\"${many}\">${parts}</tableParts>") }
+    o.push("</worksheet>")
+    k.put("xl/worksheets/sheet${at + 1}.xml", o)
+    if ties.n > 0 { k.put("xl/worksheets/_rels/sheet${at + 1}.xml.rels", ties.done()) }
+}
+
+priv fn letters_wide(px: u32) -> str { std.text.fmt_f64_fixed(px.to_f64() / 7.0, 4) }
+
+priv fn put_filter(mut o: str, f: Filter, z: Zone) {
+    o.push("<autoFilter ref=\"${zone_name(z)}\"")
+    if f.rules.len() == 0 {
+        o.push("/>")
+        return
+    }
+    o.push(">")
+    for r in f.rules {
+        o.push("<filterColumn colId=\"${r.col}\">")
+        if r.op != 0 {
+            o.push("<customFilters${if r.both { " and=\"1\"" } else { "" }}>")
+            for p in [(r.op, r.a.clone()), (r.op2, r.b.clone())] { if p.0 != 0 {
+                o.push("<customFilter operator=\"${OPS[std.num.min(p.0, 8).to_u64()]}\"")
+                put_attr(mut o, "val", p.1)
+                o.push("/>")
+            } }
+            o.push("</customFilters>")
+        } else {
+            let blank = false
+            for v in r.keep { if v == "" { blank = true } }
+            o.push("<filters${if blank { " blank=\"1\"" } else { "" }}>")
+            for v in r.keep { if v != "" {
+                o.push("<filter")
+                put_attr(mut o, "val", v)
+                o.push("/>")
+            } }
+            o.push("</filters>")
+        }
+        o.push("</filterColumn>")
+    }
+    o.push("</autoFilter>")
+}
+
+priv fn put_row(mut o: str, no: u64, w: Row) {
+    o.push("<row r=\"")
+    o.push_u64(no)
+    o.push("\"")
+    if w.look != 0 { o.push(" s=\"${w.look}\" customFormat=\"1\"") }
+    if w.h != 0 { o.push(" ht=\"${general(w.h.to_f64() / 20.0)}\" customHeight=\"1\"") } else if w.fit != 0 { o.push(" ht=\"${general(w.fit.to_f64() * 0.75)}\"") }
+    if w.hide || w.sift { o.push(" hidden=\"1\"") }
+    if w.level != 0 { put_no(mut o, "outlineLevel", w.level.to_u32()) }
+    o.push(">")
+}
+
+priv fn Desk.filled_row(mut k: Desk, mut o: str, b: Book, c: Calc, s: Sheet, r: u32, move cols: Vec<u32>) {
+    let there = r.to_u64() < s.rows.len()
+    if there {
+        put_row(mut o, r.to_u64() + 1, s.rows[r.to_u64()])
+        for q in s.rows[r.to_u64()].cells { cols.push(q.col) }
+    } else { put_row(mut o, r.to_u64() + 1, Row {}) }
+    cols.sort()
+    let was: u32 = NONE
+    for i in cols {
+        if i == was { continue }
+        was = i
+        if s.slot(r, i) is .Some(q) { if q.f != 0 || !(q.v is .Empty) {
+            k.cell(mut o, b, c, r, q)
+            continue
+        } }
+        let v = c.peek(b, s.id, r, i)
+        k.cell(mut o, b, c, r, Slot { col: i, look: s.look_at(r, i), v: v.to_owned() })
+    }
+    o.push("</row>")
+}
+
+priv fn Desk.cell(mut k: Desk, mut o: str, b: Book, c: Calc, r: u32, q: Slot) {
+    if q.f != 0 && outside(b.forms[q.f.to_u64() - 1].raw) {
+        // A formula about another workbook is left out; its last result stays.
+        let v: Val = if q.f.to_u64() <= c.vals.len() { c.vals[q.f.to_u64() - 1].clone() } else { .Empty }
+        if v is .Grid(g) { v = g[0].v[0].clone() }
+        k.cell(mut o, b, c, r, Slot { col: q.col, look: q.look, v: move v })
+        return
+    }
+    o.push("<c r=\"")
+    o.push(cell_name(r, q.col))
+    o.push("\"")
+    if q.look != 0 {
+        o.push(" s=\"")
+        o.push_u64(q.look.to_u64())
+        o.push("\"")
+    }
+    if q.f == 0 {
+        match q.v {
+            .Empty => o.push("/>")
+            .Text(s) => {
+                o.push(" t=\"s\"><v>")
+                o.push_u64(k.text_no(s).to_u64())
+                o.push("</v></c>")
+            }
+            _ => put_value(mut o, q.v)
+        }
+        return
+    }
+    let f = b.forms[q.f.to_u64() - 1]
+    let v: Val = if q.f.to_u64() <= c.vals.len() { c.vals[q.f.to_u64() - 1].clone() } else { .Empty }
+    let (w, h) = (f.w, f.h)
+    if v is .Grid(g) {
+        if f.mode == 1 {
+            w = g[0].w
+            h = g[0].h
+        }
+    }
+    if v is .Grid(g) { v = g[0].v[0].clone() }
+    if f.arr && f.mode == 1 { o.push(" cm=\"1\"") }
+    let s = "<f"
+    if f.arr { s.push(" t=\"array\" ref=\"${zone_name(Zone { s: 0, r0: r, c0: q.col, r1: std.num.min(r + h, ROWS) - 1, c1: std.num.min(q.col + w, COLS) - 1 })}\"") }
+    s.push(">")
+    writer.put_xml(mut s, if f.raw != "" { f.raw } else { formula_text(b, f.ex, true) })
+    s.push("</f>")
+    let kind = match v { .Text(_) => " t=\"str\"", .Bool(_) => " t=\"b\"", .Err(_) => " t=\"e\"", _ => "" }
+    o.push(kind)
+    o.push(">")
+    o.push(s)
+    match v {
+        .Text(t) => put_text(mut o, "v", t)
+        .Num(n) => {
+            o.push("<v>")
+            o.push(num_text(n))
+            o.push("</v>")
+        }
+        .Bool(t) => o.push(if t { "<v>1</v>" } else { "<v>0</v>" })
+        .Err(e) => o.push("<v>${ERRORS[if e >= E_BUSY { E_VALUE.to_u64() } else { e.to_u64() }]}</v>")
+        _ => {}
+    }
+    o.push("</c>")
+}
+
+priv fn put_value(mut o: str, v: Val) {
+    match v {
+        .Num(n) => {
+            o.push("><v>")
+            o.push(num_text(n))
+            o.push("</v></c>")
+        }
+        .Bool(t) => o.push(if t { " t=\"b\"><v>1</v></c>" } else { " t=\"b\"><v>0</v></c>" })
+        .Err(e) => o.push(" t=\"e\"><v>${ERRORS[if e >= E_BUSY { E_VALUE.to_u64() } else { e.to_u64() }]}</v></c>")
+        _ => o.push("/>")
+    }
+}
+
+priv fn Desk.condition(mut k: Desk, mut o: str, b: Book, q: Cond, rank: u64) {
+    if q.kind > 17 || q.zones.len() == 0 { return }
+    o.push("<conditionalFormatting sqref=\"${zones_text(q.zones)}\"><cfRule type=\"${RULES[q.kind.to_u64()]}\"")
+    let bare = Tint {}
+    if q.tint != bare { o.push(" dxfId=\"${spot<Tint>(mut k.dxfs, q.tint)}\"") }
+    o.push(" priority=\"${rank}\"")
+    if q.halt { o.push(" stopIfTrue=\"1\"") }
+    if q.op != 0 && q.kind == 0 { put_attr(mut o, "operator", OPS[std.num.min(q.op, 8).to_u64()]) }
+    match q.kind {
+        2 => {
+            put_no(mut o, "rank", q.rank)
+            if q.percent { o.push(" percent=\"1\"") }
+            if q.low { o.push(" bottom=\"1\"") }
+        }
+        3 => {
+            if q.low { o.push(" aboveAverage=\"0\"") }
+            if q.equal { o.push(" equalAverage=\"1\"") }
+        }
+        9 | 14 | 15 | 16 => {
+            put_attr(mut o, "operator", match q.kind { 9 => "containsText", 14 => "notContains", 15 => "beginsWith", _ => "endsWith" })
+            put_attr(mut o, "text", q.text)
+        }
+        17 => put_attr(mut o, "timePeriod", q.text)
+        _ => {}
+    }
+    o.push(">")
+    match q.kind {
+        6 | 7 | 8 => {
+            let tag = match q.kind { 6 => "colorScale", 7 => "dataBar", _ => "iconSet" }
+            o.push("<${tag}")
+            if q.kind == 8 { put_attr(mut o, "iconSet", q.text) }
+            if q.kind != 6 && q.percent { o.push(" showValue=\"0\"") }
+            if q.kind == 8 && q.low { o.push(" reverse=\"1\"") }
+            o.push(">")
+            for s in q.stops {
+                o.push("<cfvo type=\"${["min", "max", "num", "percent", "percentile", "formula"][std.num.min(s.kind, 5).to_u64()]}\"")
+                if !(s.ex is .Skip) { put_attr(mut o, "val", formula_text(b, s.ex, true)) }
+                o.push("/>")
+            }
+            if q.kind != 8 { for i in 0..q.stops.len() { if q.kind == 6 || i == 0 {
+                o.push("<color rgb=\"FF")
+                hex6(mut o, q.stops[i].color)
+                o.push("\"/>")
+            } } }
+            o.push("</${tag}>")
+        }
+        _ => {
+            let e = q.a
+            if e is .Skip && q.kind >= 9 && q.zones.len() > 0 {
+                // Programs want a formula that says the same.
+                let p = cell_name(q.zones[0].r0, q.zones[0].c0)
+                let t = quote_text(q.text)
+                let s = match q.kind { 9 => "NOT(ISERROR(SEARCH(${t},${p})))", 14 => "ISERROR(SEARCH(${t},${p}))", 15 => "LEFT(${p},LEN(${t}))=${t}", 16 => "RIGHT(${p},LEN(${t}))=${t}", 10 => "LEN(TRIM(${p}))=0", 11 => "LEN(TRIM(${p}))>0", 12 => "ISERROR(${p})", 13 => "NOT(ISERROR(${p}))", _ => "" }
+                if s != "" {
+                    o.push("<formula>")
+                    writer.put_xml(mut o, s)
+                    o.push("</formula>")
+                }
+            }
+            put_formula(mut o, "formula", b, q.a)
+            put_formula(mut o, "formula", b, q.b)
+        }
+    }
+    o.push("</cfRule></conditionalFormatting>")
+}
+
+priv fn quote_text(s: str) -> str { "\"${writer.swap_byte(s, '"', "\"\"")}\"" }
+
+priv fn Desk.table(mut k: Desk, b: Book, t: Table) {
+    k.tables += 1
+    let z = t.zone
+    let o = "${HEAD}<table xmlns=\"${MAIN}\" id=\"${k.tables}\""
+    put_attr(mut o, "name", t.name)
+    put_attr(mut o, "displayName", t.name)
+    put_attr(mut o, "ref", zone_name(z))
+    if !t.heads { o.push(" headerRowCount=\"0\"") }
+    if t.totals { o.push(" totalsRowCount=\"1\"") } else { o.push(" totalsRowShown=\"0\"") }
+    o.push(">")
+    if t.heads {
+        let q = z
+        if t.totals && q.r1 > q.r0 { q.r1 -= 1 }
+        let own = Filter { zone: q }
+        let at = b.find(z.s)
+        if at != NONE { if b.sheets[at.to_u64()].filter is .Some(f) { if f.zone.meets(q) { own.rules = f.rules.clone() } } }
+        put_filter(mut o, own, q)
+    }
+    o.push("<tableColumns count=\"${t.cols.len()}\">")
+    for i in 0..t.cols.len() {
+        o.push("<tableColumn id=\"${i + 1}\"")
+        put_attr(mut o, "name", t.cols[i])
+        o.push("/>")
+    }
+    let accents = [0x4472C4u32, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47]
+    let n: u64 = 1
+    for i in 0..6u64 { if accents[i] == t.color { n = i + 2 } }
+    o.push("</tableColumns>")
+    if t.color != NONE { o.push("<tableStyleInfo name=\"TableStyleMedium${n}\" showFirstColumn=\"0\" showLastColumn=\"0\" showRowStripes=\"${if t.band { "1" } else { "0" }}\" showColumnStripes=\"0\"/>") }
+    o.push("</table>")
+    k.put("xl/tables/table${k.tables}.xml", o)
+    k.kind("xl/tables/table${k.tables}.xml", "vnd.openxmlformats-officedocument.spreadsheetml.table")
+}
+
+priv fn Desk.write_notes(mut k: Desk, s: Sheet) {
+    k.notes += 1
+    let who: Vec<str> = []
+    let o = "<commentList>"
+    let v = "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><v:shapetype id=\"n\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"/>"
+    for n in s.notes {
+        let a = spot<str>(mut who, n.who)
+        o.push("<comment ref=\"${cell_name(n.r, n.c)}\" authorId=\"${a}\"><text>")
+        put_text(mut o, "t", n.text)
+        o.push("</text></comment>")
+        v.push("<v:shape type=\"#n\" style=\"position:absolute;width:140pt;height:70pt;visibility:hidden\" fillcolor=\"#ffffe1\" o:insetmode=\"auto\"><v:fill color2=\"#ffffe1\"/><v:textbox/><x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/><x:AutoFill>False</x:AutoFill><x:Row>${n.r}</x:Row><x:Column>${n.c}</x:Column></x:ClientData></v:shape>")
+    }
+    let l = ""
+    for w in who { put_text(mut l, "author", w) }
+    k.put("xl/comments${k.notes}.xml", "${HEAD}<comments xmlns=\"${MAIN}\"><authors>${l}</authors>${o}</commentList></comments>")
+    k.kind("xl/comments${k.notes}.xml", "vnd.openxmlformats-officedocument.spreadsheetml.comments")
+    k.put("xl/drawings/vml${k.notes}.vml", "${v}</xml>")
+}
+
+priv fn Desk.drawing(mut k: Desk, b: Book, s: Sheet) -> u32 {
+    k.drawings += 1
+    let no = k.drawings
+    let ties = Ties {}
+    let o = "${HEAD}<xdr:wsDr xmlns:xdr=\"${DRAW}/spreadsheetDrawing\" xmlns:a=\"${DRAW}/main\" xmlns:r=\"${REL}\">"
+    let n: u32 = 1
+    for f in s.floats {
+        n += 1
+        let q = f.seat
+        o.push("<xdr:oneCellAnchor><xdr:from><xdr:col>${q.c}</xdr:col><xdr:colOff>${q.x.to_i64() * 9525}</xdr:colOff><xdr:row>${q.r}</xdr:row><xdr:rowOff>${q.y.to_i64() * 9525}</xdr:rowOff></xdr:from><xdr:ext cx=\"${q.w.to_i64() * 9525}\" cy=\"${q.h.to_i64() * 9525}\"/>")
+        let xf = "<a:off x=\"0\" y=\"0\"/><a:ext cx=\"${q.w.to_i64() * 9525}\" cy=\"${q.h.to_i64() * 9525}\"/>"
+        if f.chart is .Some(c) {
+            k.charts += 1
+            k.put("xl/charts/chart${k.charts}.xml", chart_xml(b, c))
+            k.kind("xl/charts/chart${k.charts}.xml", "vnd.openxmlformats-officedocument.drawingml.chart")
+            let id = ties.add("chart", "../charts/chart${k.charts}.xml", false)
+            o.push("<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"${n}\" name=\"Chart ${n}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm>${xf}</xdr:xfrm><a:graphic><a:graphicData uri=\"${DRAW}/chart\"><c:chart xmlns:c=\"${DRAW}/chart\" r:id=\"${id}\"/></a:graphicData></a:graphic></xdr:graphicFrame>")
+        } else if f.blob != NONE {
+            let p = b.blobs[f.blob.to_u64()]
+            let file = "image${f.blob + 1}.${if p.0 == 1 { "png" } else { "jpeg" }}"
+            let had = k.media.len()
+            let _ = spot<u32>(mut k.media, f.blob)
+            if k.media.len() > had { k.z.put("xl/media/${file}", p.1, false) }
+            let id = ties.add("image", "../media/${file}", false)
+            o.push("<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"${n}\" name=\"Picture ${n}\"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"${id}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm>${xf}</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>")
+        } else {
+            o.push("<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"${n}\" name=\"Text ${n}\"/><xdr:cNvSpPr txBox=\"1\"/></xdr:nvSpPr><xdr:spPr><a:xfrm>${xf}</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"BFBFBF\"/></a:solidFill></a:ln></xdr:spPr><xdr:txBody><a:bodyPr wrap=\"square\"/>")
+            for l in std.text.split(f.text, "\n") {
+                o.push("<a:p><a:r><a:rPr sz=\"1100\"/>")
+                put_text(mut o, "a:t", l)
+                o.push("</a:r></a:p>")
+            }
+            o.push("</xdr:txBody></xdr:sp>")
+        }
+        o.push("<xdr:clientData/></xdr:oneCellAnchor>")
+    }
+    o.push("</xdr:wsDr>")
+    k.put("xl/drawings/drawing${no}.xml", o)
+    k.kind("xl/drawings/drawing${no}.xml", "vnd.openxmlformats-officedocument.drawing")
+    if ties.n > 0 { k.put("xl/drawings/_rels/drawing${no}.xml.rels", ties.done()) }
+    no
+}
+
+// ---- Charts ----------------------------------------------------------------------------------
+
+priv fn put_title(mut o: str, s: str) {
+    o.push("<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr lang=\"en-US\"/>")
+    put_text(mut o, "a:t", s)
+    o.push("</a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title>")
+}
+
+/// What a series takes its labels or values from.
+priv fn put_source(mut o: str, b: Book, tag: str, e: Ex, text: bool) {
+    if e is .Skip { return }
+    o.push("<${tag}>")
+    if e is .Grid(g) {
+        o.push(if text { "<c:strLit>" } else { "<c:numLit>" })
+        o.push("<c:ptCount val=\"${g[0].v.len()}\"/>")
+        for i in 0..g[0].v.len() {
+            let s = match g[0].v[i] { .Text(t) => t.clone(), .Num(n) => num_text(n), _ => "" }
+            if s == "" { continue }
+            o.push("<c:pt idx=\"${i}\">")
+            put_text(mut o, "c:v", s)
+            o.push("</c:pt>")
+        }
+        o.push(if text { "</c:strLit>" } else { "</c:numLit>" })
+    } else {
+        let kind = if text { "str" } else { "num" }
+        o.push("<c:${kind}Ref>")
+        put_formula(mut o, "c:f", b, e)
+        o.push("</c:${kind}Ref>")
+    }
+    o.push("</${tag}>")
+}
+
+priv fn put_paint(mut o: str, color: u32, line: bool) {
+    if color == NONE { return }
+    let c = "<a:solidFill><a:srgbClr val=\""
+    hex6(mut c, color)
+    c.push("\"/></a:solidFill>")
+    o.push(if line { "<c:spPr><a:ln w=\"28575\">${c}</a:ln></c:spPr>" } else { "<c:spPr>${c}</c:spPr>" })
+}
+
+priv fn chart_xml(b: Book, c: Chart) -> str {
+    let o = "${HEAD}<c:chartSpace xmlns:c=\"${DRAW}/chart\" xmlns:a=\"${DRAW}/main\" xmlns:r=\"${REL}\"><c:roundedCorners val=\"0\"/><c:chart>"
+    if c.title != "" { put_title(mut o, c.title) }
+    o.push("<c:autoTitleDeleted val=\"${if c.title == "" { "1" } else { "0" }}\"/><c:plotArea><c:layout/>")
+    let kinds: Vec<u8> = []
+    for s in c.series { let _ = spot<u8>(mut kinds, if s.kind == 255 { c.kind } else { s.kind }) }
+    for k in kinds {
+        let tag = match k { 0 | 1 => "barChart", 2 => "lineChart", 3 => "pieChart", 4 => "areaChart", 5 => "scatterChart", 6 => "doughnutChart", 7 => "radarChart", _ => "bubbleChart" }
+        o.push("<c:${tag}>")
+        if k <= 1 { o.push("<c:barDir val=\"${if k == 1 { "bar" } else { "col" }}\"/>") }
+        if k <= 2 || k == 4 { o.push("<c:grouping val=\"${if k == c.kind && c.stack == 1 { "stacked" } else if k == c.kind && c.stack == 2 { "percentStacked" } else if k <= 1 { "clustered" } else { "standard" }}\"/>") }
+        if k == 5 { o.push("<c:scatterStyle val=\"lineMarker\"/>") }
+        if k == 7 { o.push("<c:radarStyle val=\"marker\"/>") }
+        o.push("<c:varyColors val=\"${if k == 3 || k == 6 { "1" } else { "0" }}\"/>")
+        for i in 0..c.series.len() {
+            let s = c.series[i]
+            if (if s.kind == 255 { c.kind } else { s.kind }) != k { continue }
+            o.push("<c:ser><c:idx val=\"${i}\"/><c:order val=\"${i}\"/>")
+            if s.name is .Str(t) {
+                o.push("<c:tx>")
+                put_text(mut o, "c:v", t)
+                o.push("</c:tx>")
+            } else { put_source(mut o, b, "c:tx", s.name, true) }
+            if k == 5 && !c.smooth && !c.dots { put_paint(mut o, s.color, true) } else if k == 5 { o.push("<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr>") } else { put_paint(mut o, s.color, k == 2 || k == 7) }
+            if k == 2 && !c.dots { o.push("<c:marker><c:symbol val=\"none\"/></c:marker>") }
+            if c.labels { o.push("<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"1\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>") }
+            if k == 5 || k == 8 {
+                put_source(mut o, b, "c:xVal", s.cats, false)
+                put_source(mut o, b, "c:yVal", s.vals, false)
+                if k == 8 { put_source(mut o, b, "c:bubbleSize", s.size, false) }
+            } else {
+                put_source(mut o, b, "c:cat", s.cats, true)
+                put_source(mut o, b, "c:val", s.vals, false)
+            }
+            if k == 2 || k == 5 { o.push("<c:smooth val=\"${if c.smooth { "1" } else { "0" }}\"/>") }
+            o.push("</c:ser>")
+        }
+        match k {
+            0 | 1 => o.push(if c.stack != 0 { "<c:gapWidth val=\"60\"/><c:overlap val=\"100\"/>" } else { "<c:gapWidth val=\"80\"/>" })
+            2 => o.push("<c:marker val=\"1\"/>")
+            3 => o.push("<c:firstSliceAng val=\"0\"/>")
+            6 => o.push("<c:firstSliceAng val=\"0\"/><c:holeSize val=\"55\"/>")
+            _ => {}
+        }
+        if k != 3 && k != 6 { o.push("<c:axId val=\"1001\"/><c:axId val=\"1002\"/>") }
+        o.push("</c:${tag}>")
+    }
+    if c.kind != 3 && c.kind != 6 {
+        let side = c.kind == 1
+        let points = c.kind == 5 || c.kind == 8
+        let first = if points { "c:valAx" } else { "c:catAx" }
+        o.push("<${first}><c:axId val=\"1001\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"${if side { "l" } else { "b" }}\"/>")
+        if c.xname != "" { put_title(mut o, c.xname) }
+        o.push("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"low\"/><c:crossAx val=\"1002\"/><c:crosses val=\"autoZero\"/></${first}><c:valAx><c:axId val=\"1002\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"${if side { "b" } else { "l" }}\"/>")
+        if c.grid { o.push("<c:majorGridlines><c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"D9D9D9\"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>") }
+        if c.yname != "" { put_title(mut o, c.yname) }
+        o.push("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"1001\"/><c:crosses val=\"autoZero\"/></c:valAx>")
+    }
+    o.push("</c:plotArea>")
+    if c.legend != 0 { o.push("<c:legend><c:legendPos val=\"${match c.legend { 2 => "b", 3 => "t", 4 => "l", _ => "r" }}\"/><c:overlay val=\"0\"/></c:legend>") }
+    o.push("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>")
+    o
+}
+
+/// Whether a formula names another workbook, as in [1]Sheet1!A1.
+priv fn outside(t: str) -> bool {
+    for i in 0..t.len() { if t.byte(i) == '[' && i + 2 < t.len() && t.byte(i + 1) >= '0' && t.byte(i + 1) <= '9' && (t.byte(i + 2) == ']' || (i + 3 < t.len() && t.byte(i + 3) == ']')) { return true } }
+    false
+}

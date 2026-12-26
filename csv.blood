@@ -1,0 +1,110 @@
+/// Sheets kept as plain text: CSV with commas or semicolons, and tabs.
+namespace calc
+
+/// The separator a text file uses, judged by its first lines.
+priv fn sep_of(t: str) -> u8 {
+    let n: [u64; 3] = [0, 0, 0]
+    let quote = false
+    for i in 0..std.num.min(t.len(), 20000) {
+        let c = t.byte(i)
+        if c == '"' { quote = !quote }
+        if quote { continue }
+        if c == 9 { n[0] += 1 } else if c == ',' { n[1] += 1 } else if c == ';' { n[2] += 1 }
+    }
+    if n[0] > 0 && n[0] >= n[1] && n[0] >= n[2] { 9 } else if n[2] > n[1] { ';' } else { ',' }
+}
+
+/// Whether text that looks like a number would lose something as one: a leading zero or more
+/// digits than a number keeps.
+priv fn keeps_text(t: str) -> bool {
+    let digits: u32 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c >= '0' && c <= '9' { digits += 1 } else if c != '.' && c != '-' && c != '+' && c != ' ' { return false }
+    }
+    if digits > 15 { return true }
+    let at: u64 = if t.len() > 0 && (t.byte(0) == '-' || t.byte(0) == '+') { 1 } else { 0 }
+    t.len() > at + 1 && t.byte(at) == '0' && t.byte(at + 1) >= '0' && t.byte(at + 1) <= '9'
+}
+
+/// A workbook with one sheet from a text file.
+pub fn read_cells(t: str, name: str, year: i64) -> Book {
+    let sep = sep_of(t)
+    let b = Book.new()
+    b.sheets[0].name = name.clone()
+    let as_text = b.look_id(Look { fmt: b.fmt_id("@"), ..b.look(0) })
+    let r: u32 = 0
+    let long: Vec<u32> = []
+    for line in text_cells(t, sep) {
+        if r >= ROWS {
+            b.lost = "rows past 1,048,576"
+            break
+        }
+        let row = Row {}
+        let c: u32 = 0
+        for cell in line {
+            if c >= COLS { break }
+            if cell != "" {
+                while long.len() <= c.to_u64() { long.push(0) }
+                if cell.len() < 60 { long[c.to_u64()] = std.num.max(long[c.to_u64()], cell.len().to_u32()) }
+                let look = if keeps_text(cell) { as_text } else { 0 }
+                // A formula that could reach outside the sheet stays words.
+                let l: Vec<Slot> = if cell.starts_with("=") && risky(cell) { [Slot { col: c, look: as_text, v: Val.Text(cell.clone()) }] } else { b.slot_for(cell, r, c, year, look) }
+                row.cells.append_move(move l)
+            }
+            c += 1
+        }
+        b.sheets[0].rows.push(move row)
+        r += 1
+    }
+    // Columns wide enough to read, as the file cannot say.
+    for n in long { b.sheets[0].cols.push(Col { w: if n < 9 { 64 } else { std.num.min(n * 7 + 12, 420) } }) }
+    b
+}
+
+/// The sheet on show as text, its cells as they are shown.
+pub fn Work.write_cells(mut w: Work, sep: u8) -> Vec<u8> {
+    let rows: u32 = 0
+    let z = w.inside(Zone { s: w.id(), r0: 0, c0: 0, r1: ROWS - 1, c1: COLS - 1 })
+    let lines: Vec<str> = []
+    for r in z.r0..z.r1 + 1 {
+        let line = ""
+        let gap: u32 = 0
+        for c in z.c0..z.c1 + 1 {
+            let s = w.shown(r, c)
+            if s != "" {
+                for _ in 0..gap { line.push(if sep == 9 { "\t" } else { "," }) }
+                gap = 0
+                let q = false
+                for i in 0..s.len() { if s.byte(i) == sep || s.byte(i) == '"' || s.byte(i) == 10 || s.byte(i) == 13 { q = true } }
+                if q { line.push("\"${writer.swap_byte(s, '"', "\"\"")}\"") } else { line.push(s) }
+                rows = r + 1
+            }
+            gap += 1
+        }
+        lines.push(move line)
+    }
+    lines.truncate(rows.to_u64())
+    let out: Vec<u8> = []
+    // The mark at the start tells Excel the letters are UTF-8.
+    let plain = true
+    for l in lines { for i in 0..l.len() { if l.byte(i) > 127 { plain = false } } }
+    if !plain { out.push_bytes([0xEF, 0xBB, 0xBF]) }
+    for l in lines {
+        out.push_str(l)
+        out.push_str("\r\n")
+    }
+    out
+}
+
+/// Whether a text file would lose something of this workbook: other sheets, looks or formulas.
+pub fn Work.has_more(w: Work) -> bool {
+    if w.b.sheets.len() > 1 || w.b.forms.len() > 0 { return true }
+    let s = w.sheet()
+    if s.floats.len() > 0 || s.merges.len() > 0 || s.notes.len() > 0 || s.conds.len() > 0 { return true }
+    for r in s.rows { for c in r.cells { if c.look != 0 {
+        let k = w.b.look(c.look)
+        if k.flags != 0 || k.fill != NONE || k.color != 0 || k.l != 0 || k.t != 0 || k.r != 0 || k.b != 0 { return true }
+    } } }
+    false
+}

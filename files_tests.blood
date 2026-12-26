@@ -12,7 +12,7 @@ test "the logo goes into a program file once" {
     assert out.len() % 512 == 0 && out[70] == 2
     assert with_logo(out) is .None
     let p = draw_logo(48)
-    assert p.px[0] == 0 && p.px[48 * 24 + 16] == 0xFFFFFFFF
+    assert p.px[0] == 0 && p.px[48 * 28 + 16] == 0xFFFFFFFF && p.px[48 * 40 + 45] >> 8 & 255 > 100
 }
 
 /// A document using every feature the formats keep.
@@ -569,4 +569,20 @@ test "old Word files are read, and damaged ones never crash" {
         let _ = try read_old(q)
     }
     for k in 0..19u64 { let _ = try read_old(whole.view_of()[..k * 512]) }
+}
+
+test "letters of other code pages" {
+    let d = try { read_rtf(std.bytes.of_str("{\\rtf1\\ansi\\ansicpg1251{\\fonttbl{\\f0\\fcharset204 Arial;}{\\f1\\fcharset178 Arial;}}\\f0\\'cf\\'f0\\'e8 \\f1\\'d3\\'e1\\par}"))? } catch { _ => Doc.blank() }
+    assert from16(d.paras[0].text) == "При سل"
+    assert from_page(0xCF, 1251) == 0x41F && page_of(0x419) == 1251 && page_of(0x420) == 1256 && page_of(0x409) == 1252
+}
+
+test "letters written as numbers in XML" {
+    let x = Xml.of(std.bytes.of_str("<a>&#233;&#x20AC;&#128540;&amp;</a>"))
+    let got = ""
+    let ok = try {
+        while x.next()? is .Some(t) { if t.kind == Mark.Text { got = x.text(t) } }
+        true
+    } catch { BadPack {} => false }
+    assert ok && got == "é€😜&"
 }

@@ -1,57 +1,150 @@
-/// The Blood Writer logo: a drop of blood that is also the nib of a pen. Also
+/// The RedInk Office logo: a red page with a curled corner lying on a green sheet of cells. Also
 /// `with_logo`, which stores it inside a finished program file, where Windows looks for it.
 namespace writer
 
-priv fn Area.half_drop(mut m: Area, s: f64, side: f64) {
-    m.curve((0.5 + 0.0 * side) * s, 0.12 * s, (0.5 + 0.04 * side) * s, 0.26 * s, (0.5 + 0.145 * side) * s, 0.40 * s)
-    m.curve((0.5 + 0.145 * side) * s, 0.40 * s, (0.5 + 0.25 * side) * s, 0.53 * s, (0.5 + 0.25 * side) * s, 0.61 * s)
-    m.curve((0.5 + 0.25 * side) * s, 0.61 * s, (0.5 + 0.25 * side) * s, 0.7136 * s, (0.5 + 0.1768 * side) * s, 0.7868 * s)
-    m.curve((0.5 + 0.1768 * side) * s, 0.7868 * s, (0.5 + 0.1036 * side) * s, 0.86 * s, (0.5 + 0.0 * side) * s, 0.86 * s)
-    m.line((0.5 + 0.0 * side) * s, 0.86 * s, (0.5 + 0.0 * side) * s, 0.12 * s)
+/// The logo is drawn on a square 776 units wide whose corner is at 62, 50.
+priv struct Artist { size: i32, k: f64, px: Vec<[f64; 4]> }
+
+priv fn Artist.path(a: Artist, from: (f64, f64), steps: [(f64, f64, f64, f64, f64, f64)]) -> Vec<f64> {
+    let m = Area.new(a.size, a.size)
+    let (x, y) = from
+    for q in steps {
+        // Each step is a curve with two pulls, drawn as short lines.
+        let (u, v) = (x, y)
+        for n in 1..17u32 {
+            let t = n.to_f64() / 16.0
+            let r = 1.0 - t
+            let (b0, b1, b2, b3) = (r * r * r, 3.0 * r * r * t, 3.0 * r * t * t, t * t * t)
+            let (e, f) = (b0 * x + b1 * q.0 + b2 * q.2 + b3 * q.4, b0 * y + b1 * q.1 + b2 * q.3 + b3 * q.5)
+            m.line((u - 62.0) * a.k, (v - 50.0) * a.k, (e - 62.0) * a.k, (f - 50.0) * a.k)
+            u = e
+            v = f
+        }
+        x = q.4
+        y = q.5
+    }
+    m.line((x - 62.0) * a.k, (y - 50.0) * a.k, (from.0 - 62.0) * a.k, (from.1 - 50.0) * a.k)
+    [v.to_f64() / 255.0 for v in m.mask(0.0)]
 }
 
-/// The logo at any size, clear outside its tile.
-pub fn draw_logo(size: i32) -> Picture {
-    let s = size.to_f64()
-    let c = Canvas.new(size, size)
-    let q = Rect { l: 0, t: 0, r: size, b: size }
-    // Drawn square here; the corners are cut by the opacity below, so no light edge shows.
-    c.round(q, 0, 0xFF4058, 0x6D28D9)
-    // The slit and the hole of the nib.
-    let cut = Area.new(size, size)
-    let r = std.f64.max(0.058 * s, 1.1)
-    for k in 0..32u32 {
-        let a = k.to_f64() * 0.19634954
-        let b = (k + 1).to_f64() * 0.19634954
-        cut.line(0.5 * s + r * a.cos(), 0.6 * s + r * a.sin(), 0.5 * s + r * b.cos(), 0.6 * s + r * b.sin())
+/// A bar with ends of its own roundness.
+priv fn Artist.bar(a: Artist, l: f64, t: f64, r: f64, b: f64, round: f64) -> Vec<f64> {
+    let n = round * 0.45
+    a.path((l + round, t), [
+        (l + round, t, r - round, t, r - round, t), (r - n, t, r, t + n, r, t + round),
+        (r, t + round, r, b - round, r, b - round), (r, b - n, r - n, b, r - round, b),
+        (r - round, b, l + round, b, l + round, b), (l + n, b, l, b - n, l, b - round),
+        (l, b - round, l, t + round, l, t + round), (l, t + n, l + n, t, l + round, t)
+    ])
+}
+
+/// Paints through a mask with a colour that changes from one point to another.
+priv fn Artist.paint(mut a: Artist, mask: Vec<f64>, x0: f64, y0: f64, c0: u32, x1: f64, y1: f64, c1: u32) {
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let far = dx * dx + dy * dy
+    for i in 0..mask.len() {
+        let m = mask[i]
+        if m <= 0.0 { continue }
+        let x = ((i % a.size.to_u64()).to_f64() + 0.5) / a.k + 62.0
+        let y = ((i / a.size.to_u64()).to_f64() + 0.5) / a.k + 50.0
+        let t = std.f64.clamp(((x - x0) * dx + (y - y0) * dy) / far, 0.0, 1.0)
+        let p = a.px[i]
+        for c in 0..3u32 {
+            let (u, v) = ((c0 >> (16 - c * 8) & 255).to_f64(), (c1 >> (16 - c * 8) & 255).to_f64())
+            p[c.to_u64()] = p[c.to_u64()] * (1.0 - m) + (u + (v - u) * t) * m
+        }
+        p[3] = p[3] * (1.0 - m) + m
+        a.px[i] = p
     }
-    let hole = cut.mask(0.0)
-    let half = if size < 24 { 0.0 } else { std.f64.max(0.012 * s, 0.6) }
-    for side in [-1.0f64, 1.0] {
-        let m = Area.new(size, size)
-        m.half_drop(s, side)
-        let mask = m.mask(0.0)
-        for y in 0..size {
-            for x in 0..size {
-                let i = (y * size + x).to_u64()
-                let gone = hole[i].to_f64() / 255.0
-                if y.to_f64() < 0.58 * s {
-                    let d = x.to_f64() + 0.5 - 0.5 * s
-                    gone = std.f64.max(gone, std.f64.clamp(half + 0.5 - (if d < 0.0 { -d } else { d }), 0.0, 1.0))
-                }
-                mask[i] = (mask[i].to_f64() * (1.0 - gone) + 0.5).to_u8()
+}
+
+/// A mask moved and blurred, as the shadow of what it shows, and only where `on` is.
+priv fn Artist.shadow(a: Artist, mask: Vec<f64>, on: Vec<f64>, dx: f64, dy: f64, wide: f64, dark: f64) -> Vec<f64> {
+    let n = a.size.to_i64()
+    let r = std.num.max((wide * a.k).to_i64(), 1)
+    let (ox, oy) = ((dx * a.k).to_i64(), (dy * a.k).to_i64())
+    let m = mask.clone()
+    for turn in 0..6u32 {
+        let o: Vec<f64> = Vec.filled(m.len(), 0.0)
+        let step = if turn % 2 == 0 { 1i64 } else { n }
+        for line in 0..n {
+            let base = if turn % 2 == 0 { line * n } else { line }
+            let sum = 0.0
+            for k in 0..n + r {
+                if k < n { sum += m[(base + k * step).to_u64()] }
+                if k > r * 2 { sum -= m[(base + (k - r * 2 - 1) * step).to_u64()] }
+                if k >= r { o[(base + (k - r) * step).to_u64()] = sum / (r * 2 + 1).to_f64() }
             }
         }
-        c.stamp(0, 0, size, size, mask, if side < 0.0 { 0xFFFFFF } else { 0xFFC4D6 })
+        m = move o
     }
-    let shape = Canvas.new(size, size)
-    shape.fill(q, 0)
-    shape.round(q, near(0.23 * s), 0xFFFFFF, 0xFFFFFF)
-    for i in 0..c.px.len() {
-        let a = shape.px[i] & 255
-        c.px[i] = if a == 0 { 0 } else { c.px[i] | a << 24 }
+    let out: Vec<f64> = Vec.filled(m.len(), 0.0)
+    for y in 0..n { for x in 0..n {
+        let (u, v) = (x - ox, y - oy)
+        if u >= 0 && v >= 0 && u < n && v < n { out[(y * n + x).to_u64()] = m[(v * n + u).to_u64()] * dark * on[(y * n + x).to_u64()] }
+    } }
+    out
+}
+
+/// The logo at any size, clear outside its shapes.
+pub fn draw_logo(size: i32) -> Picture {
+    let a = Artist { size, k: size.to_f64() / 776.0, px: Vec.filled((size * size).to_u64(), [0.0, 0.0, 0.0, 0.0]) }
+    let dot = 1.0 / a.k
+    let sheet = a.path((360.0, 69.0), [
+        (450.0, 69.0, 550.0, 69.0, 640.0, 69.0), (762.0, 69.0, 830.0, 140.0, 830.0, 262.0),
+        (830.0, 400.0, 830.0, 500.0, 830.0, 618.0), (830.0, 738.0, 742.0, 807.0, 600.0, 807.0),
+        (560.0, 807.0, 540.0, 807.0, 520.0, 807.0), (400.0, 600.0, 278.0, 400.0, 270.0, 120.0),
+        (290.0, 88.0, 318.0, 69.0, 360.0, 69.0)
+    ])
+    a.paint(sheet, 720.0, 90.0, 0x00D746, 560.0, 660.0, 0x00882C)
+    // The lines between cells, fewer and never thinner than a dot when small.
+    let h = std.f64.max(7.0, dot * (if size < 40 { 0.5 } else { 0.42 }))
+    let small = size < 28
+    let lines: Vec<(f64, f64, f64, f64)> = if small { [(300.0, 250.0, 840.0, 250.0), (300.0, 500.0, 840.0, 500.0), (735.0, 250.0, 735.0, 500.0)] } else { [(300.0, 284.0, 840.0, 284.0), (300.0, 390.0, 840.0, 390.0), (300.0, 501.0, 840.0, 501.0), (300.0, 613.0, 840.0, 613.0), (585.0, 178.0, 585.0, 390.0), (743.0, 178.0, 743.0, 613.0)] }
+    for l in lines {
+        let m = a.bar(l.0 - (if l.0 == l.2 { h } else { 0.0 }), l.1 - (if l.1 == l.3 { h } else { 0.0 }), l.2 + (if l.0 == l.2 { h } else { 0.0 }), l.3 + (if l.1 == l.3 { h } else { 0.0 }), 0.0)
+        for i in 0..m.len() { m[i] = m[i] * sheet[i] }
+        a.paint(m, 300.0, 0.0, 0xFFFFFF, 830.0, 0.0, 0xFFFFFF)
     }
-    Picture { w: size, h: size, px: move c.px }
+    if !small {
+        let m = a.path((300.0, 174.0 - h), [
+            (450.0, 174.0 - h, 600.0, 174.0 - h, 735.0, 174.0 - h), (780.0, 174.0 - h, 806.0, 170.0, 818.0, 180.0),
+            (820.0, 184.0, 821.0, 188.0, 822.0, 193.0), (806.0, 184.0, 780.0, 174.0 + h, 735.0, 174.0 + h),
+            (600.0, 174.0 + h, 450.0, 174.0 + h, 300.0, 174.0 + h)
+        ])
+        for i in 0..m.len() { m[i] = m[i] * sheet[i] }
+        a.paint(m, 300.0, 0.0, 0xFFFFFF, 830.0, 0.0, 0xFFFFFF)
+    }
+    let page = a.path((70.0, 250.0), [
+        (70.0, 165.0, 135.0, 102.0, 220.0, 102.0), (228.0, 102.0, 236.0, 103.0, 245.0, 104.0), (330.0, 112.0, 372.0, 180.0, 373.0, 262.0),
+        (373.0, 310.0, 395.0, 338.0, 440.0, 343.0), (505.0, 350.0, 560.0, 350.0, 607.0, 396.0),
+        (630.0, 420.0, 638.0, 442.0, 638.0, 475.0), (638.0, 540.0, 638.0, 600.0, 638.0, 670.0),
+        (638.0, 745.0, 622.0, 790.0, 580.0, 807.0), (460.0, 807.0, 350.0, 807.0, 238.0, 807.0),
+        (140.0, 807.0, 70.0, 735.0, 70.0, 640.0), (70.0, 500.0, 70.0, 380.0, 70.0, 250.0)
+    ])
+    let curl = a.path((245.0, 104.0), [
+        (300.0, 108.0, 335.0, 130.0, 372.0, 166.0), (440.0, 232.0, 520.0, 310.0, 598.0, 387.0),
+        (552.0, 350.0, 500.0, 349.0, 440.0, 343.0), (395.0, 338.0, 373.0, 310.0, 373.0, 262.0),
+        (372.0, 180.0, 330.0, 112.0, 245.0, 104.0)
+    ])
+    let both = page.clone()
+    for i in 0..both.len() { both[i] = std.f64.max(page[i], curl[i]) }
+    a.paint(a.shadow(both, sheet, 26.0, 18.0, 16.0, 0.55), 0.0, 0.0, 0x001A08, 1.0, 0.0, 0x001A08)
+    a.paint(both, 110.0, 230.0, 0xFF0720, 600.0, 770.0, 0xBE0009)
+    a.paint(a.shadow(curl, page, -6.0, 34.0, 18.0, 0.75), 0.0, 0.0, 0x5A0004, 1.0, 0.0, 0x5A0004)
+    a.paint(curl, 330.0, 130.0, 0xFFB0B2, 455.0, 335.0, 0xFF1A30)
+    for p in [(142.0f64, 488.0f64, 416.0f64), (142.0, 550.0, 513.0), (142.0, 477.0, 604.0)] {
+        let t = std.f64.max(19.5, dot * 0.55)
+        a.paint(a.bar(p.0, p.2 - t, p.1, p.2 + t, t), 0.0, 0.0, 0xFFFFFF, 1.0, 0.0, 0xFFFFFF)
+    }
+    let px: Vec<u32> = []
+    for p in a.px {
+        let v = if p[3] <= 0.004 { 0 } else { (p[3] * 255.0 + 0.5).to_u32() << 24 }
+        // The colour is kept as if the dot were full; Windows applies how full it is.
+        for c in 0..3u32 { if v != 0 { v = v | std.f64.clamp(p[c.to_u64()] / p[3] + 0.5, 0.0, 255.0).to_u32() << (16 - c * 8) } }
+        px.push(v)
+    }
+    Picture { w: size, h: size, px: move px }
 }
 
 // ---- Storing it in the program file ------------------------------------------------------------

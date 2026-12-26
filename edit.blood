@@ -1,0 +1,332 @@
+/// An open workbook: what is selected, changing cells, and taking changes back.
+namespace calc
+
+/// What typed text turns into.
+pub enum Entry {
+    Nothing
+    /// A plain value, the number format it suggests, and whether it was marked as text.
+    Plain { v: Val, fmt: str, mark: bool }
+    Formula(Ex)
+}
+
+pub fn entry_of(b: Book, s: str, r: u32, c: u32, year: i64, as_text: bool) -> Entry fails { Fault } {
+    if s == "" { return .Nothing }
+    if as_text { return .Plain { v: Val.Text(s.clone()), fmt: "", mark: false } }
+    let k = s.byte(0)
+    if k == '\'' { return .Plain { v: Val.Text(s[1..].clone()), fmt: "", mark: true } }
+    if s.len() > 1 && (k == '=' || k == '@') { return .Formula(read_formula(b, s[1..].clone(), r, c)?) }
+    if typed_num(s, year) is .Some(p) { return .Plain { v: Val.Num(p.0), fmt: p.1, mark: false } }
+    // Starting with a sign also makes a formula, if it reads as one.
+    if s.len() > 1 && (k == '+' || k == '-') { try { return .Formula(read_formula(b, s, r, c)?) } catch { Fault { .. } => {} } }
+    let up = upper_str(s.trim())
+    if up == "TRUE" { return .Plain { v: Val.Bool(true), fmt: "", mark: false } }
+    if up == "FALSE" { return .Plain { v: Val.Bool(false), fmt: "", mark: false } }
+    let e = error_no(up)
+    if e != 0 { return .Plain { v: Val.Err(e), fmt: "", mark: false } }
+    .Plain { v: Val.Text(s.clone()), fmt: "", mark: false }
+}
+
+// ---- Changes that can be taken back ----------------------------------------------------------
+
+/// One thing to do to a workbook. Doing it gives the part that takes it back.
+pub enum Part {
+    /// Cells as they are to be; an empty list where there is to be none.
+    Cells { s: u32, l: Vec<(u32, u32, Vec<Slot>)> }
+    Forms(Vec<(u32, Form)>)
+    /// All about a sheet but its rows.
+    Frame(Vec<Sheet>)
+    /// Rows without their cells.
+    Heads { s: u32, l: Vec<(u32, Row)> }
+    RowsIn { s: u32, at: u32, rows: Vec<Row> }
+    RowsOut { s: u32, at: u32, n: u32 }
+    /// `l` holds the cells the new columns start with.
+    ColsIn { s: u32, at: u32, n: u32, l: Vec<(u32, Slot)> }
+    ColsOut { s: u32, at: u32, n: u32 }
+    Names { names: Vec<Name>, tables: Vec<Table> }
+    SheetIn { at: u32, sheet: Vec<Sheet> }
+    SheetOut { at: u32 }
+    SheetTo { from: u32, to: u32 }
+}
+
+/// Where the person is: the sheet, the blocks selected and the cell typing goes to.
+pub struct Seen { at: u32 = 0, r: u32 = 0, c: u32 = 0, sel: Vec<Zone> = [] }
+
+pub struct Change { parts: Vec<Part>, from: Seen, to: Seen }
+
+/// What was copied. The cells are read from the sheet as they were at that moment.
+pub struct Clip {
+    zone: Zone
+    cut: bool = false
+    /// Rows of cells; an empty list stands for no cell.
+    l: Vec<Vec<Vec<Slot>>> = []
+    vals: Vec<Vec<Val>> = []
+    /// Which row each line came from.
+    rows: Vec<u32> = []
+    merges: Vec<Zone> = []
+    widths: Vec<u32> = []
+    text: str = ""
+}
+
+pub struct Work {
+    b: Book
+    c: Calc = Calc {}
+    at: Seen = Seen {}
+    undo: Vec<Change> = []
+    redo: Vec<Change> = []
+    parts: Vec<Part> = []
+    from: Seen = Seen {}
+    clip: Option<Clip> = .None
+    dirty: bool = false
+    /// Counts every change of anything that shows.
+    turn: u64 = 1
+    year: i64 = 2025
+}
+
+pub fn Work.of(move b: Book) -> Work {
+    let w = Work { b: move b }
+    w.c.adopt(mut w.b)
+    if w.b.sheets.len() == 0 { let _ = w.b.add_sheet("Sheet1") }
+    let k: u32 = 0
+    if w.b.at.to_u64() < w.b.sheets.len() { k = w.b.at }
+    // A hidden sheet cannot be the one on show.
+    if w.b.sheets[k.to_u64()].hide != 0 { for i in 0..w.b.sheets.len() { if w.b.sheets[i].hide == 0 { k = i.to_u32() } } }
+    w.go_sheet(k)
+    w
+}
+
+@inline
+pub fn Work.sheet(w: Work) -> view Sheet { w.b.sheets[w.at.at.to_u64()] }
+pub fn Work.id(w: Work) -> u32 { w.sheet().id }
+
+/// The block being worked on: the last one selected.
+pub fn Work.zone(w: Work) -> Zone {
+    let n = w.at.sel.len()
+    if n == 0 { zone_of(w.id(), w.at.r, w.at.c) } else { w.at.sel[n - 1] }
+}
+
+pub fn Work.zones(w: Work) -> Vec<Zone> { if w.at.sel.len() == 0 { [w.zone()] } else { w.at.sel.clone() } }
+
+/// Selects one cell, or the merged block it belongs to.
+pub fn Work.pick(mut w: Work, r: u32, c: u32) {
+    let z = w.sheet().block(r, c)
+    w.at.r = z.r0
+    w.at.c = z.c0
+    w.at.sel = [z]
+    w.turn += 1
+}
+
+pub fn Work.select(mut w: Work, z: Zone) {
+    let q = w.sheet().whole_blocks(z)
+    w.at.sel = [q]
+    if !q.has(w.at.r, w.at.c) {
+        w.at.r = q.r0
+        w.at.c = q.c0
+    }
+    w.turn += 1
+}
+
+pub fn Work.go_sheet(mut w: Work, k: u32) {
+    if k.to_u64() >= w.b.sheets.len() { return }
+    let i = w.at.at.to_u64()
+    if i < w.b.sheets.len() {
+        w.b.sheets[i].cur_r = w.at.r
+        w.b.sheets[i].cur_c = w.at.c
+    }
+    w.at.at = k
+    w.b.at = k
+    let (r, c) = (w.sheet().cur_r, w.sheet().cur_c)
+    w.pick(std.num.min(r, ROWS - 1), std.num.min(c, COLS - 1))
+}
+
+pub fn Work.begin(mut w: Work) {
+    w.parts = []
+    w.from = w.at.clone()
+}
+
+/// Does a part and remembers how to take it back.
+pub fn Work.act(mut w: Work, move p: Part) {
+    let back = w.b.apply(move p)
+    w.parts.push(move back)
+}
+
+/// Ends a change started with `begin`.
+pub fn Work.done(mut w: Work) {
+    if w.parts.len() == 0 { return }
+    let l = std.mem.replace(mut w.parts, [])
+    l.reverse()
+    let to = w.at.clone()
+    let from = std.mem.replace(mut w.from, Seen {})
+    w.undo.push(Change { parts: move l, from: move from, to: move to })
+    if w.undo.len() > 300 { let _ = pull<Change>(mut w.undo, 0) }
+    w.redo = []
+    w.touched()
+}
+
+priv fn Work.touched(mut w: Work) {
+    w.dirty = true
+    w.b.age += 1
+    w.turn += 1
+    w.c.begin(w.b)
+}
+
+pub fn Work.step_back(mut w: Work, again: bool) -> bool {
+    let n = if again { w.redo.len() } else { w.undo.len() }
+    if n == 0 { return false }
+    let one = if again { pull<Change>(mut w.redo, n - 1) } else { pull<Change>(mut w.undo, n - 1) }
+    for s in move one {
+        let Change { parts, from, to } = move s
+        let l: Vec<Part> = []
+        for p in move parts { l.push(w.b.apply(move p)) }
+        l.reverse()
+        w.at = if again { to.clone() } else { from.clone() }
+        if w.at.at.to_u64() >= w.b.sheets.len() { w.at = Seen {} }
+        w.b.at = w.at.at
+        let t = Change { parts: move l, from: move from, to: move to }
+        if again { w.undo.push(move t) } else { w.redo.push(move t) }
+    }
+    w.touched()
+    true
+}
+
+/// Takes item `i` out, if there is one.
+pub fn pull<T: std.Storable>(mut v: Vec<T>, i: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    if i < v.len() { try { out.push(v.remove(i)?) } catch { std.NotFound {} => {} } }
+    out
+}
+
+/// Does one part and gives its opposite.
+pub fn Book.apply(mut b: Book, move p: Part) -> Part {
+    match move p {
+        .Cells { s, l } => {
+            let i = b.find(s).to_u64()
+            let old: Vec<(u32, u32, Vec<Slot>)> = Vec.with_capacity(l.len())
+            for x in move l {
+                let (r, c, slot) = move x
+                let was: Vec<Slot> = []
+                if r.to_u64() < b.sheets[i].rows.len() {
+                    let (k, there) = b.sheets[i].rows[r.to_u64()].seek(c)
+                    if there { was = pull<Slot>(mut b.sheets[i].rows[r.to_u64()].cells, k) }
+                }
+                old.push((r, c, move was))
+                for q in move slot {
+                    while b.sheets[i].rows.len() <= r.to_u64() { b.sheets[i].rows.push(Row {}) }
+                    let k = b.sheets[i].rows[r.to_u64()].seek(c).0
+                    if k == b.sheets[i].rows[r.to_u64()].cells.len() { b.sheets[i].rows[r.to_u64()].cells.push(move q) } else { try { b.sheets[i].rows[r.to_u64()].cells.insert(k, move q)? } catch { std.NotFound {} => {} } }
+                }
+            }
+            old.reverse()
+            Part.Cells { s, l: move old }
+        }
+        .Forms(l) => {
+            let old: Vec<(u32, Form)> = []
+            for x in move l {
+                let (f, now) = move x
+                old.push((f, std.mem.replace(mut b.forms[f.to_u64()], move now)))
+            }
+            Part.Forms(move old)
+        }
+        .Frame(l) => {
+            let old: Vec<Sheet> = []
+            for x in move l {
+                let i = b.find(x.id).to_u64()
+                let now = move x
+                now.rows = std.mem.replace(mut b.sheets[i].rows, [])
+                old.push(std.mem.replace(mut b.sheets[i], move now))
+            }
+            Part.Frame(move old)
+        }
+        .Heads { s, l } => {
+            let i = b.find(s).to_u64()
+            let old: Vec<(u32, Row)> = []
+            for x in move l {
+                let (r, now) = move x
+                let k = b.sheets[i].row_mut(r)
+                let row = move now
+                row.cells = std.mem.replace(mut b.sheets[i].rows[k].cells, [])
+                old.push((r, std.mem.replace(mut b.sheets[i].rows[k], move row)))
+            }
+            Part.Heads { s, l: move old }
+        }
+        .RowsIn { s, at, rows } => {
+            let i = b.find(s).to_u64()
+            let n = rows.len().to_u32()
+            while b.sheets[i].rows.len() < at.to_u64() { b.sheets[i].rows.push(Row {}) }
+            let _ = writer.splice<Row>(mut b.sheets[i].rows, at.to_u64(), 0, move rows)
+            if b.sheets[i].rows.len() > ROWS.to_u64() { b.sheets[i].rows.truncate(ROWS.to_u64()) }
+            Part.RowsOut { s, at, n }
+        }
+        .RowsOut { s, at, n } => {
+            let i = b.find(s).to_u64()
+            let have = b.sheets[i].rows.len()
+            let from = std.num.min(at.to_u64(), have)
+            let k = std.num.min(n.to_u64(), have - from)
+            let rows = writer.splice<Row>(mut b.sheets[i].rows, from, k, [])
+            while rows.len() < n.to_u64() { rows.push(Row {}) }
+            Part.RowsIn { s, at, rows: move rows }
+        }
+        .ColsIn { s, at, n, l } => {
+            let i = b.find(s).to_u64()
+            for r in 0..b.sheets[i].rows.len() {
+                let m = b.sheets[i].rows[r].cells.len()
+                let k = b.sheets[i].rows[r].seek(at).0
+                while k < m {
+                    b.sheets[i].rows[r].cells[k].col += n
+                    k += 1
+                }
+            }
+            if at.to_u64() < b.sheets[i].cols.len() {
+                let near = if at > 0 { b.sheets[i].cols[at.to_u64() - 1] } else { Col {} }
+                near.hide = false
+                let _ = writer.splice<Col>(mut b.sheets[i].cols, at.to_u64(), 0, Vec.filled(n.to_u64(), near))
+            }
+            for x in move l {
+                let (r, q) = move x
+                let k = b.sheets[i].rows[r.to_u64()].seek(q.col).0
+                let row = b.sheets[i].rows[r.to_u64()].cells.len()
+                if k == row { b.sheets[i].rows[r.to_u64()].cells.push(move q) } else { try { b.sheets[i].rows[r.to_u64()].cells.insert(k, move q)? } catch { std.NotFound {} => {} } }
+            }
+            Part.ColsOut { s, at, n }
+        }
+        .ColsOut { s, at, n } => {
+            let i = b.find(s).to_u64()
+            let l: Vec<(u32, Slot)> = []
+            for r in 0..b.sheets[i].rows.len() {
+                let (k, _) = b.sheets[i].rows[r].seek(at)
+                while k < b.sheets[i].rows[r].cells.len() && b.sheets[i].rows[r].cells[k].col < at + n {
+                    let got = pull<Slot>(mut b.sheets[i].rows[r].cells, k)
+                    for q in move got { l.push((r.to_u32(), move q)) }
+                }
+                while k < b.sheets[i].rows[r].cells.len() {
+                    b.sheets[i].rows[r].cells[k].col -= n
+                    k += 1
+                }
+            }
+            let have = b.sheets[i].cols.len()
+            let from = std.num.min(at.to_u64(), have)
+            let _ = writer.splice<Col>(mut b.sheets[i].cols, from, std.num.min(n.to_u64(), have - from), [])
+            Part.ColsIn { s, at, n, l: move l }
+        }
+        .Names { names, tables } => {
+            let a = std.mem.replace(mut b.names, move names)
+            let t = std.mem.replace(mut b.tables, move tables)
+            Part.Names { names: move a, tables: move t }
+        }
+        .SheetIn { at, sheet } => {
+            let _ = writer.splice<Sheet>(mut b.sheets, at.to_u64(), 0, move sheet)
+            b.replace_sheets()
+            Part.SheetOut { at }
+        }
+        .SheetOut { at } => {
+            let x = pull<Sheet>(mut b.sheets, at.to_u64())
+            b.replace_sheets()
+            Part.SheetIn { at, sheet: move x }
+        }
+        .SheetTo { from, to } => {
+            let x = pull<Sheet>(mut b.sheets, from.to_u64())
+            let _ = writer.splice<Sheet>(mut b.sheets, to.to_u64(), 0, move x)
+            b.replace_sheets()
+            Part.SheetTo { from: to, to: from }
+        }
+    }
+}

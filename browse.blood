@@ -45,7 +45,7 @@ pub fn App.browse(mut a: App, title: str, saving: bool, picture: bool) needs { W
     }
     a.dialog = Dialog { ask: .Files, title: title.clone(), buttons: [(C_FILE_OK, if saving { "Save" } else { "Open" }), (C_CANCEL, "Cancel")] }
     a.menu_open = false
-    if a.folder == "" { a.folder = if a.path != "" { folder_of(a.path) } else if a.places.len() > 1 { a.places[1].1.clone() } else { home } }
+    if a.folder == "" { a.folder = if a.spot() != "" { folder_of(a.spot()) } else if a.places.len() > 1 { a.places[1].1.clone() } else { home } }
     if saving { a.type_into(F_NAME) } else { a.typing_in = .None }
     a.list_folder()
 }
@@ -80,7 +80,7 @@ pub fn App.list_folder(mut a: App) needs { Win, std.sys.Fs } {
         if e.1 & 2 != 0 || e.0.starts_with(".") || e.0.starts_with("$$") || e.0.starts_with("~") { continue }
         if e.1 & 16 != 0 { dirs.push((e.0.clone(), true)) } else {
             let x = ending(e.0)
-            let ok = if a.for_picture { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" } else if a.pdf_out && a.saving { x == "pdf" } else { kind_of(x) < 9 || x == "doc" || x == "markdown" || x == "tsv" || x == "log" }
+            let ok = if a.for_picture { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" } else if a.pdf_out && a.saving { x == "pdf" } else { kind_of(x) < 9 || x == "doc" || x == "docm" || x == "dotx" || x == "markdown" || x == "log" || (sheet_kind(x) && !a.insert_file) }
             if ok { files.push((e.0.clone(), false)) }
         }
     }
@@ -159,13 +159,13 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
         }
     }
     let x = ending(name)
-    let want: str = if a.pdf_out { "pdf" } else { KINDS[a.save_kind.to_u64()] }
+    let want: str = if a.pdf_out { "pdf" } else { if a.cells { SHEET_KINDS[a.save_kind.to_u64()] } else { KINDS[a.save_kind.to_u64()] } }
     if x != want && !(want == "txt" && x == "log") && !(want == "md" && x == "markdown") && !(want == "csv" && x == "tsv") {
         // A name typed with another known ending wins over the buttons.
-        if !a.pdf_out && kind_of(x) < 9 { a.save_kind = kind_of(x) } else { name.push(".$want") }
+        if !a.pdf_out && a.cells && sheet_kind_of(x) < 9 { a.save_kind = sheet_kind_of(x) } else if !a.pdf_out && !a.cells && kind_of(x) < 9 { a.save_kind = kind_of(x) } else { name.push(".$want") }
     }
     a.save_path = "$dir$slash$name"
-    if there(a.save_path) && a.save_path != a.path {
+    if there(a.save_path) && a.save_path != a.spot() {
         a.tell("Replace this file?", "$name is already in this folder. Saving will replace what is in it.", [(C_SAVE_NOW, "Replace"), (C_BACK, "Go back")])
         return
     }
@@ -174,6 +174,14 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
 
 /// Warns before a file of a simpler kind drops formatting, then writes.
 pub fn App.save_checked(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
+    if a.cells {
+        if !a.pdf_out && a.save_kind != 0 && a.save_kind != a.k.kind && a.k.w.has_more() {
+            a.tell("Save only what the cells show?", "This kind of file keeps only the sheet on show, without formulas, colours or sizes. Choose XLSX to keep everything.", [(C_WRITE, "Save the words"), (C_BACK, "Go back")])
+            return
+        }
+        a.write_file()
+        return
+    }
     if !a.pdf_out && a.save_kind >= 2 && a.save_kind != a.format.kind() && a.has_formatting() {
         a.tell(if a.save_kind == 4 { "Save simple formatting only?" } else { "Save only the words?" }, match a.save_kind { 3 => "A CSV file only keeps the words in tables and lines. Choose DOCX to keep everything.", 4 => "A Markdown file keeps headings, lists, bold, links and tables, but not pictures, colours or page settings. Choose DOCX to keep everything.", _ => "A plain text file cannot keep formatting, tables or pictures. Choose DOCX to keep them." }, [(C_WRITE, if a.save_kind == 4 { "Save as MD" } else { "Save words only" }), (C_BACK, "Go back")])
         return

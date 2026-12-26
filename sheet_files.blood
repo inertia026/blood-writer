@@ -1,0 +1,374 @@
+/// Opening and saving workbooks, and sheets on paper and as PDF.
+namespace writer
+
+/// The path of the file on the side that is showing.
+pub fn App.spot(a: App) -> str { if a.cells { a.k.path.clone() } else { a.path.clone() } }
+pub fn App.unsaved(a: App, sheets: bool) -> bool { if sheets { a.k.w.dirty } else { a.d.dirty } }
+
+/// Shows a workbook in place of the one there.
+pub fn App.show_book(mut a: App, move w: calc.Work, path: str, kind: u32) needs { All } {
+    a.k = Board.of(move w)
+    a.k.path = path.clone()
+    a.k.kind = kind
+    let s = a.k.w.sheet()
+    a.k.zoom = std.num.clamp(s.zoom.to_i32(), 25, 400)
+    let (top, left) = (s.top, s.left)
+    a.k.w.c.now = clock()
+    a.lay_sheet()
+    a.k.far = (a.k.w.at.r, a.k.w.at.c)
+    if !a.cells { a.switch(true) }
+    let (y, xx) = (a.k.lay.y(top) , a.k.lay.x(left))
+    let f = a.froze()
+    a.scroll_sheet(std.f64.max(xx - f.0, 0.0), std.f64.max(y - f.1, 0.0))
+    a.after()
+}
+
+/// Today and the time as a date number.
+pub fn clock() -> f64 needs { Win } {
+    let t: Vec<u16> = Vec.filled(8, 0)
+    Win.local_time(mut t.view_of_mut())
+    calc.date_no(t[0].to_i64(), t[1].to_i64(), t[3].to_i64()).to_f64() + (t[4].to_f64() * 3600.0 + t[5].to_f64() * 60.0 + t[6].to_f64()) / 86400.0
+}
+
+pub fn App.open_book(mut a: App, path: str, bytes: [u8]) needs { All } {
+    let x = ending(path)
+    let kind: u32 = 0
+    let year = calc.date_of(clock().to_i64()).0
+    let b = try {
+        if bytes.len() > 4 && bytes[0] == 'P' && bytes[1] == 'K' { calc.read_xlsx(bytes)? } else if is_old(bytes) || (bytes.len() > 4 && bytes[0] == 9 && bytes[1] == 8) { calc.read_xls(bytes)? } else if x == "csv" || x == "tsv" || x == "tab" || x == "txt" {
+            kind = if x == "csv" || x == "txt" { 1 } else { 2 }
+            calc.read_cells(from16(decode_text(bytes)), "Sheet1", year)
+        } else { fail BadFile { why: "This is not an Excel workbook, or it is damaged." } }
+    } catch {
+        BadFile { why } => {
+            a.warn("Could not open the file", "$path\n$why")
+            return
+        }
+    }
+    let lost = b.lost.clone()
+    let w = calc.Work.of(move b)
+    w.year = year
+    a.show_book(move w, path, kind)
+    a.folder = folder_of(path)
+    a.remember(path)
+    let traps = traps_in(bytes)
+    if traps != "" { a.note = "For your safety the $traps in this file were left out" } else if lost != "" { a.note = "Not shown: $lost" }
+}
+
+/// The start of a new workbook.
+pub fn App.new_book(mut a: App) needs { All } {
+    let w = calc.Work.of(calc.Book.new())
+    w.year = calc.date_of(clock().to_i64()).0
+    a.show_book(move w, "", 0)
+}
+
+/// Whether the file must keep its name for the original, which could not be written back whole.
+priv fn App.keep_original(a: App) -> bool {
+    let x = ending(a.k.path)
+    x == "xls" || x == "xlt" || x == "xlsm" || x == "xltm" || x == "xltx" || x == "tab"
+}
+
+pub fn App.save_book(mut a: App, ask: bool) needs { All } {
+    a.save_kind = a.k.kind
+    if ask || a.k.path == "" || a.keep_original() {
+        if a.keep_original() { a.save_kind = 0 }
+        a.ask_name("Save as")
+        return
+    }
+    a.save_path = a.k.path.clone()
+    if a.k.w.b.lost != "" {
+        let lost = a.k.w.b.lost.clone()
+        a.tell("Keep the original?", "The file has parts this app cannot keep: $lost. Saving over it would remove them.", [(C_COPY_AS, "Save a copy"), (C_WRITE, "Save over it"), (C_CANCEL, "Cancel")])
+        return
+    }
+    if a.k.kind != 0 && a.k.w.has_more() {
+        a.tell("Save only what the cells show?", "A CSV file keeps one sheet and no formulas, colours or sizes. Save a copy as XLSX to keep everything.", [(C_COPY_AS, "Save a copy"), (C_WRITE, "Save as it is"), (C_CANCEL, "Cancel")])
+        return
+    }
+    a.write_file()
+}
+
+/// The workbook as the bytes of a file.
+pub fn App.book_bytes(mut a: App, kind: u32) -> Vec<u8> needs { Win } {
+    a.k.w.c.now = clock()
+    if kind != 0 { return a.k.w.write_cells(if kind == 1 { ',' } else { 9 }) }
+    let i = a.k.w.at.at
+    a.k.w.go_sheet(i)
+    a.k.w.b.at = i
+    let f = a.froze()
+    let (top, left) = (a.k.lay.row(a.k.y + f.1), a.k.lay.col(a.k.x + f.0))
+    a.k.w.b.sheets[i.to_u64()].top = top
+    a.k.w.b.sheets[i.to_u64()].left = left
+    a.k.w.b.sheets[i.to_u64()].zoom = a.k.zoom.to_u32()
+    calc.write_xlsx(a.k.w.b, mut a.k.w.c)
+}
+
+/// After the file is written.
+pub fn App.book_saved(mut a: App, path: str, kind: u32) {
+    a.k.path = path.clone()
+    a.k.kind = kind
+    a.k.w.dirty = false
+    if kind == 0 { a.k.w.b.lost = "" }
+}
+
+// ---- Pages -----------------------------------------------------------------------------------
+
+/// One page of a sheet: its cells and the rows and columns repeated on it.
+pub struct Leaf { z: calc.Zone, rows: Option<calc.Zone> = .None, cols: Option<calc.Zone> = .None }
+
+/// Everything needed to put a sheet on paper. Measures are points.
+pub struct Paper {
+    leaves: Vec<Leaf> = []
+    w: f64 = 595.0
+    h: f64 = 842.0
+    /// Points to one pixel at 96 dots an inch.
+    sc: f64 = 0.75
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+/// The zones a built-in name of the sheet stands for: the print area, or the repeated rows.
+priv fn App.named_zones(a: App, name: str) -> Vec<calc.Zone> {
+    let id = a.k.w.id()
+    let out: Vec<calc.Zone> = []
+    for n in a.k.w.b.names { if n.name == name && n.s == id { calc.refs_in(n.ex, id, mut out) } }
+    out
+}
+
+/// Makes the selection the only part that is printed, or prints everything again.
+pub fn App.set_print_area(mut a: App, on: bool) needs { Win, Measure } {
+    let id = a.k.w.id()
+    let l = a.k.w.b.names.clone()
+    l.retain(|n| !(n.name == "_xlnm.Print_Area" && n.s == id))
+    if on {
+        let z = a.k.w.zone()
+        l.push(calc.Name { name: "_xlnm.Print_Area", s: id, ex: .Ref(calc.Ref { s: id, s2: id, r0: z.r0, c0: z.c0, r1: z.r1, c1: z.c1, lock: 15, kind: if z.one() { 0 } else { 1 } }) })
+    }
+    a.k.w.begin()
+    a.k.w.act(.Names { names: move l, tables: a.k.w.b.tables.clone() })
+    a.k.w.done()
+    a.note = if on { "Only these cells will be printed" } else { "The whole sheet will be printed" }
+    a.repaint()
+}
+
+/// Width and height of the paper sizes Excel numbers, in points.
+priv fn paper_pt(n: u32) -> (f64, f64) {
+    match n { 1 => (612.0, 792.0), 5 => (612.0, 1008.0), 3 => (792.0, 1224.0), 7 => (522.0, 756.0), 8 => (842.0, 1191.0), 11 => (420.0, 595.0), 12 => (729.0, 1032.0), 13 => (516.0, 729.0), _ => (595.3, 841.9) }
+}
+
+/// Shares the sheet out over pages.
+pub fn App.paper(mut a: App) -> Paper needs { Measure } {
+    a.fit_rows()
+    let id = a.k.w.id()
+    let used = a.k.w.inside(calc.Zone { s: id, r0: 0, c0: 0, r1: calc.ROWS - 1, c1: calc.COLS - 1 })
+    let s = a.k.w.sheet().clone()
+    for m in s.merges { if m.r0 <= used.r1 && m.c0 <= used.c1 {
+        used.r1 = std.num.max(used.r1, m.r1)
+        used.c1 = std.num.max(used.c1, m.c1)
+    } }
+    for f in s.floats {
+        // A picture past the cells is printed as well.
+        used.r1 = std.num.max(used.r1, a.k.lay.row(a.k.lay.y(f.seat.r) + (f.seat.y + f.seat.h).to_f64() * a.sheet_sc()))
+        used.c1 = std.num.max(used.c1, a.k.lay.col(a.k.lay.x(f.seat.c) + (f.seat.x + f.seat.w).to_f64() * a.sheet_sc()))
+    }
+    let areas = a.named_zones("_xlnm.Print_Area")
+    if areas.len() == 0 { areas = [used] } else { for i in 0..areas.len() { if areas[i].all_rows() || areas[i].all_cols() || areas[i].r1 > used.r1 + 1000 { areas[i] = a.k.w.inside(areas[i]) } } }
+    let (top, side): (Option<calc.Zone>, Option<calc.Zone>) = (.None, .None)
+    for z in a.named_zones("_xlnm.Print_Titles") { if z.all_cols() { top = .Some(z) } else if z.all_rows() { side = .Some(z) } }
+    let q = paper_pt(s.paper)
+    let g = Paper {}
+    g.w = if s.wide { q.1 } else { q.0 }
+    g.h = if s.wide { q.0 } else { q.1 }
+    g.x = std.f64.min(s.margin[0].to_f64() / 20.0, g.w * 0.4)
+    g.y = std.f64.min(s.margin[2].to_f64() / 20.0, g.h * 0.4)
+    let room_w = std.f64.max(g.w - g.x - s.margin[1].to_f64() / 20.0, 60.0)
+    let room_h = std.f64.max(g.h - g.y - s.margin[3].to_f64() / 20.0, 60.0)
+    let one = lay_of(s, 0.75, false)
+    let (tw, th): (f64, f64) = (0.0, 0.0)
+    if side is .Some(z) { tw = one.x(z.c1 + 1) - one.x(z.c0) }
+    if top is .Some(z) { th = one.y(z.r1 + 1) - one.y(z.r0) }
+    let f = std.num.clamp(s.scale, 10, 400).to_f64() / 100.0
+    if s.fit_w > 0 || s.fit_h > 0 {
+        f = 1.0
+        for z in areas {
+            if s.fit_w > 0 { f = std.f64.min(f, room_w * s.fit_w.to_f64() / std.f64.max(one.x(z.c1 + 1) - one.x(z.c0), 1.0)) }
+            if s.fit_h > 0 { f = std.f64.min(f, room_h * s.fit_h.to_f64() / std.f64.max(one.y(z.r1 + 1) - one.y(z.r0), 1.0)) }
+        }
+        // Rows are not cut exactly at the page's end, which costs a little room.
+        f = std.f64.max(f * (if s.fit_h > 1 { 0.97 } else { 0.999 }), 0.1)
+    }
+    g.sc = 0.75 * f
+    for z in areas {
+        let down = cuts(one, true, z.r0, z.r1, room_h / f - (if top is .Some(t) && t.r0 < z.r0 { th } else { 0.0 }))
+        let over = cuts(one, false, z.c0, z.c1, room_w / f - (if side is .Some(t) && t.c0 < z.c0 { tw } else { 0.0 }))
+        for c in over {
+            for r in down {
+                if g.leaves.len() >= 5000 { return g }
+                let k = calc.Zone { s: id, r0: r.0, r1: r.1, c0: c.0, c1: c.1 }
+                let leaf = Leaf { z: k }
+                if top is .Some(t) && t.r1 < k.r0 { leaf.rows = .Some(calc.Zone { s: id, r0: t.r0, r1: t.r1, c0: k.c0, c1: k.c1 }) }
+                if side is .Some(t) && t.c1 < k.c0 { leaf.cols = .Some(calc.Zone { s: id, r0: k.r0, r1: k.r1, c0: t.c0, c1: t.c1 }) }
+                g.leaves.push(leaf)
+            }
+        }
+    }
+    g
+}
+
+/// Where the rows or columns from `i` to `last` are cut so that each run fits in `room`.
+priv fn cuts(l: Lay, rows: bool, i: u32, last: u32, room: f64) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let from = i
+    let start = if rows { l.y(i) } else { l.x(i) }
+    for k in i..last + 1 {
+        let end = if rows { l.y(k + 1) } else { l.x(k + 1) }
+        if end - start > room + 0.01 && k > from {
+            out.push((from, k - 1))
+            from = k
+            start = if rows { l.y(k) } else { l.x(k) }
+        }
+    }
+    out.push((from, last))
+    out
+}
+
+/// The words of a heading or foot: left, middle and right, with page numbers and names filled in.
+priv fn App.band_words(a: App, t: str, page: u64, pages: u64) -> [str; 3] {
+    let out: [str; 3] = ["", "", ""]
+    let at: u64 = 1
+    let i: u64 = 0
+    let n = t.len()
+    while i < n {
+        let from = i
+        while i < n && t.byte(i) != '&' { i += 1 }
+        if i > from { out[at].push(t[from..i]) }
+        i += 1
+        if i >= n { break }
+        let c = t.byte(i)
+        i += 1
+        match c {
+            'L' => at = 0
+            'C' => at = 1
+            'R' => at = 2
+            'P' => out[at].push("$page")
+            'N' => out[at].push("$pages")
+            'A' => out[at].push(a.k.w.sheet().name)
+            'F' => out[at].push(if a.k.path == "" { "Workbook" } else { base_name(a.k.path) })
+            'D' => out[at].push(calc.format("d mmm yyyy", .Num(a.k.w.c.now.floor()), false, 30).s)
+            'T' => out[at].push(calc.format("h:mm AM/PM", .Num(a.k.w.c.now - a.k.w.c.now.floor()), false, 30).s)
+            '&' => out[at].push("&")
+            '"' => {
+                // A font's name.
+                while i < n && t.byte(i) != '"' { i += 1 }
+                i += 1
+            }
+            'K' => i = std.num.min(i + 6, n)
+            _ => { if c >= '0' && c <= '9' { while i < n && t.byte(i) >= '0' && t.byte(i) <= '9' { i += 1 } } }
+        }
+    }
+    out
+}
+
+/// Draws one page. `dots` is dots to a point: 1 for PDF.
+priv fn App.draw_leaf(mut a: App, g: Paper, n: u64, dots: f64, pdf: bool, lay: Lay) needs { Measure } {
+    let f = g.leaves[n]
+    let sheet = a.k.w.sheet()
+    let (lines, head, foot) = (sheet.print_lines, sheet.head.clone(), sheet.foot.clone())
+    let (x, y) = (g.x * dots, g.y * dots)
+    let (sw, sh): (f64, f64) = (0.0, 0.0)
+    if f.cols is .Some(z) { sw = lay.x(z.c1 + 1) - lay.x(z.c0) }
+    if f.rows is .Some(z) { sh = lay.y(z.r1 + 1) - lay.y(z.r0) }
+    let list: Vec<(calc.Zone, f64, f64)> = [(f.z, x + sw, y + sh)]
+    if f.rows is .Some(z) { list.push((z, x + sw, y)) }
+    if f.cols is .Some(z) { list.push((z, x, y + sh)) }
+    if f.rows is .Some(t) { if f.cols is .Some(z) { list.push((calc.Zone { r0: t.r0, r1: t.r1, ..z }, x, y)) } }
+    for q in list {
+        let z = q.0
+        let (ox, oy) = (q.1 - lay.x(z.c0), q.2 - lay.y(z.r0))
+        let box = Rect { l: q.1.floor().to_i32(), t: q.2.floor().to_i32(), r: (q.1 + lay.x(z.c1 + 1) - lay.x(z.c0)).ceil().to_i32() + 1, b: (q.2 + lay.y(z.r1 + 1) - lay.y(z.r0)).ceil().to_i32() + 1 }
+        if pdf { a.pdf.push_clip(q.1 - 0.5, q.2 - 0.5, lay.x(z.c1 + 1) - lay.x(z.c0) + 1.0, lay.y(z.r1 + 1) - lay.y(z.r0) + 1.0) }
+        a.draw_cells(lay, Pane { ox, oy, clip: box, pdf, print: true, grid: lines }, z)
+        for i in 0..a.k.w.sheet().floats.len() {
+            let s = a.k.w.sheet().floats[i].seat
+            let l = ox + lay.x(s.c) + s.x.to_f64() * lay.sc
+            let t = oy + lay.y(s.r) + s.y.to_f64() * lay.sc
+            let (w, h) = (s.w.to_f64() * lay.sc, s.h.to_f64() * lay.sc)
+            if l > box.r.to_f64() || t > box.b.to_f64() || l + w < box.l.to_f64() || t + h < box.t.to_f64() { continue }
+            if !pdf {
+                let old = a.cv.limit(box)
+                a.draw_float(i, Rect { l: near(l), t: near(t), r: near(l + w), b: near(t + h) }, lay.sc)
+                a.cv.clip = old
+            } else { a.pdf_float(i, l, t, w, h, lay.sc) }
+        }
+        if pdf { a.pdf.pop_clip() }
+    }
+    for k in 0..2u32 {
+        let t = if k == 0 { head } else { foot }
+        if t == "" { continue }
+        let words = a.band_words(t, n + 1, g.leaves.len())
+        let px = 10.0 * dots
+        let face = a.l.fonts.face("Calibri", 0)
+        let base = if k == 0 { std.f64.max(g.y * 0.5, 16.0) * dots } else { (g.h - 20.0) * dots }
+        for i in 0..3u64 {
+            if words[i] == "" { continue }
+            let w = a.l.fonts.wide(face, px, words[i])
+            let at = if i == 0 { x } else if i == 1 { (g.w * dots - w) / 2.0 } else { g.w * dots - x - w }
+            a.paper_words(at, base, px, face, words[i], pdf)
+        }
+    }
+}
+
+/// Plain dark words on paper.
+priv fn App.paper_words(mut a: App, x: f64, y: f64, px: f64, face: u64, s: str, pdf: bool) needs { Measure } {
+    let f = a.l.fonts.faces[face]
+    let at = x
+    for c in scalars(s) {
+        if pdf { a.pdf.glyph(a.l.fonts.files, f.file, a.l.fonts.files[f.file].glyph_of(c), c, px, f.fake, at, y, 0x202020) } else { a.l.fonts.put(mut a.cv, face, c, px, at, near(y), 0x202020, false) }
+        at += a.l.fonts.advance(face, c) * px
+    }
+}
+
+/// A picture or chart in a PDF. Charts are drawn finely and stored as pictures.
+priv fn App.pdf_float(mut a: App, i: u64, l: f64, t: f64, w: f64, h: f64, sc: f64) needs { Measure } {
+    let f = a.k.w.sheet().floats[i].clone()
+    if f.blob != calc.NONE {
+        let b = f.blob.to_u64()
+        a.sheet_picture(b)
+        if a.k.pics[b].w <= 0 { return }
+        a.pdf.picture(b, a.k.w.b.blobs[b].0, a.k.w.b.blobs[b].1, a.k.pics[b], l, t, w, h)
+        return
+    }
+    let big = std.f64.min(3.0, 3000.0 / std.f64.max(std.f64.max(w, h), 1.0))
+    let (pw, ph) = (std.num.max(near(w * big), 2), std.num.max(near(h * big), 2))
+    let one = Canvas.new(pw, ph)
+    one.fill(Rect { l: 0, t: 0, r: pw, b: ph }, 0xFFFFFF)
+    let old = std.mem.replace(mut a.cv, move one)
+    a.draw_float(i, Rect { l: 0, t: 0, r: pw, b: ph }, sc * big)
+    let made = std.mem.replace(mut a.cv, move old)
+    let pic = Picture { w: pw, h: ph, px: made.px.clone() }
+    for k in 0..pic.px.len() { pic.px[k] = pic.px[k] | 0xFF000000 }
+    a.pdf.picture(1000000 + a.k.w.id().to_u64() * 10000 + i, 9, [], pic, l, t, w, h)
+}
+
+pub fn App.sheet_pdf(mut a: App) -> Vec<u8> needs { Win, Measure } {
+    a.pdf = Pdf.new(1.0, 1.0)
+    a.k.w.c.now = clock()
+    a.k.w.ready_rules(mut a.k.rules)
+    let g = a.paper()
+    let lay = lay_of(a.k.w.sheet(), g.sc, false)
+    for n in 0..g.leaves.len() {
+        a.pdf.w = g.w
+        a.pdf.h = g.h
+        a.draw_leaf(g, n, 1.0, true, lay)
+        a.pdf.end_page()
+    }
+    let out = a.pdf.finish(a.l.fonts.files)
+    a.pdf = Pdf.new(1.0, 1.0)
+    out
+}
+
+/// Draws page `n` of the sheet on the canvas, `dots` to a point.
+pub fn App.sheet_page(mut a: App, g: Paper, n: u64, dots: f64) needs { Measure } {
+    let lay = lay_of(a.k.w.sheet(), g.sc * dots, false)
+    a.draw_leaf(g, n, dots, false, lay)
+}

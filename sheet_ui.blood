@@ -1,0 +1,429 @@
+/// The panels, menus and status line of the sheet side.
+namespace writer
+
+pub const SHEET_TABS: [(str, u64); 8] = [("File", I_FILE), ("Home", I_HOME), ("Insert", I_INSERT), ("Page", I_PAGE), ("Formulas", I_FX), ("Data", I_FILTER), ("View", I_VIEW), ("Find", I_FIND)]
+
+// Commands of the sheet side.
+pub const S_WORD: u32 = 800
+pub const S_EXCEL: u32 = 801
+pub const S_MERGE: u32 = 802
+pub const S_MERGES: u32 = 803
+pub const S_WRAP: u32 = 804
+pub const S_TOP: u32 = 805
+pub const S_MIDDLE: u32 = 806
+pub const S_LOW: u32 = 807
+pub const S_TURN: u32 = 808
+pub const S_FORMATS: u32 = 809
+pub const S_MONEY: u32 = 810
+pub const S_PERCENT: u32 = 811
+pub const S_COMMA: u32 = 812
+pub const S_MORE: u32 = 813
+pub const S_FEWER: u32 = 814
+pub const S_EDGES: u32 = 815
+pub const S_FILLS: u32 = 816
+pub const S_RULES: u32 = 817
+pub const S_TABLE: u32 = 818
+pub const S_SUM: u32 = 819
+pub const S_AVERAGE: u32 = 820
+pub const S_COUNT: u32 = 821
+pub const S_MAX: u32 = 822
+pub const S_MIN: u32 = 823
+pub const S_INSERT: u32 = 824
+pub const S_DELETE: u32 = 825
+pub const S_SIZES: u32 = 826
+pub const S_ROWS_IN: u32 = 827
+pub const S_COLS_IN: u32 = 828
+pub const S_CELLS_RIGHT: u32 = 829
+pub const S_CELLS_DOWN: u32 = 830
+pub const S_ROWS_OUT: u32 = 831
+pub const S_COLS_OUT: u32 = 832
+pub const S_CELLS_LEFT: u32 = 833
+pub const S_CELLS_UP: u32 = 834
+pub const S_ROW_H: u32 = 835
+pub const S_COL_W: u32 = 836
+pub const S_FIT_COLS: u32 = 837
+pub const S_FIT_ROWS: u32 = 838
+pub const S_HIDE_ROWS: u32 = 839
+pub const S_HIDE_COLS: u32 = 840
+pub const S_SHOW_ROWS: u32 = 841
+pub const S_SHOW_COLS: u32 = 842
+pub const S_WIPE: u32 = 843
+pub const S_WIPE_ALL: u32 = 844
+pub const S_FILL_DOWN: u32 = 845
+pub const S_FILL_RIGHT: u32 = 846
+pub const S_SERIES: u32 = 847
+pub const S_NOTE: u32 = 848
+pub const S_NOTE_OFF: u32 = 849
+pub const S_LINK_OFF: u32 = 850
+pub const S_NEW_SHEET: u32 = 851
+pub const S_DROP_SHEET: u32 = 852
+pub const S_COPY_SHEET: u32 = 853
+pub const S_NAME_SHEET: u32 = 854
+pub const S_HIDE_SHEET: u32 = 855
+pub const S_SHOW_SHEETS: u32 = 856
+pub const S_TAB_COLOUR: u32 = 857
+pub const S_SORT_UP: u32 = 858
+pub const S_SORT_DOWN: u32 = 859
+pub const S_SORT_BY: u32 = 860
+pub const S_FILTER: u32 = 861
+pub const S_FILTER_CLEAR: u32 = 862
+pub const S_REPEATS: u32 = 863
+pub const S_SPLIT_COMMA: u32 = 864
+pub const S_SPLIT_SPACE: u32 = 865
+pub const S_SPLIT_SEMI: u32 = 866
+pub const S_SPLIT_TAB: u32 = 867
+pub const S_LIST: u32 = 868
+pub const S_WHOLE: u32 = 869
+pub const S_DECIMAL: u32 = 870
+pub const S_LENGTH: u32 = 871
+pub const S_CHECK_OFF: u32 = 872
+pub const S_FREEZE: u32 = 873
+pub const S_FREEZE_ROW: u32 = 874
+pub const S_FREEZE_COL: u32 = 875
+pub const S_UNFREEZE: u32 = 876
+pub const S_LINES: u32 = 877
+pub const S_HEADS: u32 = 878
+pub const S_ZEROS: u32 = 879
+pub const S_FORMULAS: u32 = 880
+pub const S_AGAIN: u32 = 881
+pub const S_DEFINE: u32 = 882
+pub const S_NAMES: u32 = 883
+pub const S_FX: u32 = 884
+pub const S_WIDE_PAGE: u32 = 885
+pub const S_ONE_PAGE: u32 = 886
+pub const S_REAL_SIZE: u32 = 887
+pub const S_PRINT_LINES: u32 = 888
+pub const S_HEADFOOT: u32 = 889
+pub const S_ENTIRE: u32 = 890
+pub const S_IN_FORMULAS: u32 = 891
+pub const S_GO: u32 = 892
+pub const S_LINES_OK: u32 = 893
+pub const S_CUSTOM: u32 = 894
+pub const S_PASTE_VALUES: u32 = 895
+pub const S_PASTE_FORMULAS: u32 = 896
+pub const S_PASTE_LOOKS: u32 = 897
+pub const S_PASTE_TURNED: u32 = 898
+pub const S_PASTE_LINK: u32 = 899
+pub const S_PASTE_WIDTHS: u32 = 900
+pub const S_PASTES: u32 = 901
+pub const S_DEL_FLOAT: u32 = 902
+pub const S_CHART_NAME: u32 = 903
+pub const S_CHART_LABELS: u32 = 904
+pub const S_CHART_KEY: u32 = 905
+pub const S_CHART_GRID: u32 = 906
+pub const S_CHART_STACK: u32 = 907
+pub const S_FRONT: u32 = 908
+pub const S_BACK: u32 = 909
+pub const S_LOCK: u32 = 910
+pub const S_FILTER_ALL: u32 = 911
+pub const S_FILTER_TEXT: u32 = 912
+pub const S_FILTER_UP: u32 = 913
+pub const S_FILTER_DOWN: u32 = 914
+pub const S_ERRORS: u32 = 915
+pub const S_EDIT: u32 = 916
+pub const S_TABLE_OFF: u32 = 917
+pub const S_TABLE_TOTALS: u32 = 918
+pub const S_STATS: u32 = 919
+pub const S_CHART_SMOOTH: u32 = 920
+pub const S_UPPER: u32 = 921
+pub const S_LOWER: u32 = 922
+pub const S_PROPER: u32 = 923
+pub const S_TRIM: u32 = 924
+pub const S_NAME_BOX: u32 = 925
+pub const S_PRINT_AREA: u32 = 926
+pub const S_PRINT_ALL: u32 = 927
+pub const S_FMT0: u32 = 7000
+pub const S_EDGE0: u32 = 7100
+pub const S_RULE0: u32 = 7200
+pub const S_CHART0: u32 = 7300
+pub const S_GROUP0: u32 = 7400
+pub const S_FUN0: u32 = 7500
+pub const S_FILL0: u32 = 8100
+pub const S_TABCOL0: u32 = 8200
+/// The search box in a filter's list, its closing button, and its values.
+pub const S_SEEK: u32 = 200000
+pub const S_KEEP_OK: u32 = 200001
+pub const S_KEEP0: u32 = 200002
+pub const S_PICK0: u32 = 9500
+
+pub const F_CELL: u32 = 7
+pub const F_A: u32 = 8
+pub const F_B: u32 = 9
+pub const F_C: u32 = 10
+pub const F_HEAD: u32 = 11
+pub const F_FOOT: u32 = 12
+pub const F_DEFINE: u32 = 13
+
+/// Number formats to choose from: what the menu says and the format's code.
+pub const FORMATS: [(str, str); 28] = [
+    ("General", "General"), ("Number  1234", "0"), ("Number  1234.50", "0.00"), ("Thousands  1,234", "#,##0"), ("Thousands  1,234.50", "#,##0.00"),
+    ("Red below zero  (1,234)", "#,##0_);[Red](#,##0)"), ("Dollar  $$1,234.50", "$$#,##0.00"), ("Rupee  Rs 1,234.50", "\"Rs\" #,##0.00"), ("Euro  €1,234.50", "€#,##0.00"), ("Pound  £1,234.50", "£#,##0.00"),
+    ("Accounting", "_($$* #,##0.00_);_($$* (#,##0.00);_($$* \"-\"??_);_(@_)"), ("Percent  12%", "0%"), ("Percent  12.34%", "0.00%"), ("Date  31/12/2025", "dd/mm/yyyy"), ("Date  12/31/2025", "m/d/yyyy"), ("Date  31 Dec 2025", "d mmm yyyy"),
+    ("Date  2025-12-31", "yyyy-mm-dd"), ("Long date", "dddd, d mmmm yyyy"), ("Month and year", "mmmm yyyy"), ("Time  14:30", "hh:mm"), ("Time  2:30 PM", "h:mm AM/PM"), ("Hours past 24  30:15", "[h]:mm"), ("Date and time", "dd/mm/yyyy hh:mm"),
+    ("Fraction  1/2", "# ?/?"), ("Scientific  1.23E+03", "0.00E+00"), ("Text", "@"), ("Phone  0000-0000000", "0000-0000000"), ("Millions  1.2M", "0.0,,\"M\""),
+]
+
+/// Cell colours.
+pub const FILLS: [u32; 40] = [NO_COLOR, 0xFFFFFF, 0xF2F2F2, 0xD9D9D9, 0xBFBFBF, 0x7F7F7F, 0x404040, 0x000000, 0xFFF2CC, 0xFCE4D6, 0xF8CBAD, 0xFFC7CE, 0xE2EFDA, 0xC6EFCE, 0xDDEBF7, 0xD9E1F2, 0xFFE699, 0xF4B084, 0xFF9999, 0xE4BFE8, 0xA9D08E, 0x9BC2E6, 0x8EA9DB, 0xB7A7E0, 0xFFFF00, 0xFFC000, 0xFF0000, 0xC00000, 0x92D050, 0x00B050, 0x00B0F0, 0x0070C0, 0x7030A0, 0x002060, 0x375623, 0x833C0C, 0x1F4E78, 0x305496, 0x595959, 0x806000]
+
+pub const CHARTS: [(str, u64, u8, u8); 11] = [("Columns", I_CHART, 0, 0), ("Stacked", I_CHART, 0, 1), ("Bars", I_BARS, 1, 0), ("Lines", I_LINES, 2, 0), ("Area", I_LINES, 4, 0), ("Pie", I_PIE, 3, 0), ("Ring", I_PIE, 6, 0), ("Scatter", I_DOTS, 5, 0), ("Bubble", I_DOTS, 8, 0), ("Radar", I_STAR, 7, 0), ("100%", I_CHART, 0, 2)]
+
+/// The controls of a sheet panel, `s` ready at its top.
+pub fn App.sheet_panel(a: App, mut s: Shelf) {
+    match a.tab {
+        1 => {
+            s.grid(.Row, 1, 36, [(C_NEW, I_SHEET, "New workbook"), (C_OPEN, I_OPEN, "Open…"), (C_SAVE, I_SAVE, "Save"), (C_SAVE_AS, I_SAVEAS, "Save as…"), (C_PDF, I_PDF, "Export as PDF…"), (C_PRINT, I_PRINT, "Print…")])
+            s.head("Saving")
+            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute")])
+            a.recent_list(mut s)
+        }
+        2 => {
+            s.icons([(C_CUT, I_CUT, "Cut  Ctrl+X"), (C_COPY, I_COPY, "Copy  Ctrl+C"), (C_PASTE, I_PASTE, "Paste  Ctrl+V"), (S_PASTES, I_TEXT, "Paste only values, formulas, looks…"), (C_PAINTER, I_BRUSH, "Copy look: click, then select cells"), (C_CLEAR, I_CLEAR, "Clear formatting")])
+            s.head("Text")
+            let k = a.look_here()
+            let w = s.w
+            let x = s.x
+            s.w = w - s.px(68)
+            s.grid(.Box, 1, 32, [(C_FONTS, 0, a.k.w.b.font_of(k).to_owned())])
+            s.y -= s.px(38)
+            s.x += s.w + s.px(6)
+            s.w = s.px(62)
+            let size = k.size / 100
+            let half = if k.size % 100 >= 50 { ".5" } else { "" }
+            s.grid(.Box, 1, 32, [(C_SIZES, 0, "$size$half")])
+            s.x = x
+            s.w = w
+            s.icons([(C_BOLD, I_BOLD, "Bold  Ctrl+B"), (C_ITALIC, I_ITALIC, "Italic  Ctrl+I"), (C_UNDERLINE, I_UNDERLINE, "Underline  Ctrl+U"), (C_DOUBLE, I_DOUBLE, "Double underline"), (C_STRIKE, I_STRIKE, "Strikethrough  Ctrl+5"), (C_COLOURS, I_COLOUR, "Text colour"), (C_GROW, I_GROW, "Bigger"), (C_SHRINK, I_SHRINK, "Smaller"), (C_SUPER, I_SUPER, "Superscript"), (C_SUB, I_SUB, "Subscript"), (S_FILLS, I_BUCKET, "Cell colour"), (S_EDGES, I_BORDER, "Borders")])
+            s.head("Placing")
+            s.icons([(C_ALIGN, I_LEFT, "Left"), (C_ALIGN + 1, I_CENTRE, "Centre"), (C_ALIGN + 2, I_RIGHT, "Right"), (S_TOP, I_TOPS, "Top"), (S_MIDDLE, I_MIDS, "Middle"), (S_LOW, I_LOWS, "Bottom"), (C_OUTDENT, I_OUTDENT, "Move left"), (C_INDENT, I_INDENT, "Move right"), (S_WRAP, I_WRAP, "Wrap text"), (S_MERGE, I_MERGE, "Merge and centre"), (S_MERGES, I_SPLIT, "More ways to merge"), (S_TURN, I_TURNED, "Turn text")])
+            s.head("Numbers")
+            let code = a.k.w.b.fmt_of(k.fmt).to_owned()
+            let name = if code == "General" { "General" } else { "Custom" }
+            for f in FORMATS { if f.1 == code { name = f.0.clone() } }
+            s.grid(.Box, 1, 32, [(S_FORMATS, 0, name)])
+            s.icons([(S_MONEY, I_MONEY, "Money"), (S_PERCENT, I_PERCENT, "Percent  Ctrl+Shift+5"), (S_COMMA, I_COMMA, "Thousands  Ctrl+Shift+1"), (S_MORE, I_MORE, "More decimals"), (S_FEWER, I_FEWER, "Fewer decimals"), (S_SUM, I_SUM, "Sum  Alt+=")])
+            s.head("Rows, columns and cells")
+            s.rows([(S_INSERT, I_ROWDOWN, "Insert…"), (S_DELETE, I_DELROW, "Delete…"), (S_SIZES, I_EVEN, "Sizes…"), (S_WIPE, I_CLOSE, "Clear")])
+            s.head("Styles")
+            s.rows([(S_RULES, I_RULES, "Colour rules"), (S_TABLE, I_TABLE, "Table")])
+            s.head("Filling")
+            s.rows([(S_FILL_DOWN, I_ROWDOWN, "Down"), (S_FILL_RIGHT, I_COLRIGHT, "Right"), (S_SERIES, I_NUMBERS, "Series")])
+        }
+        3 => {
+            s.rows([(C_PICTURE, I_PICTURE, "Picture"), (C_LINK, I_LINK, "Link"), (S_NOTE, I_NOTES, "Note"), (S_TABLE, I_TABLE, "Table"), (S_NEW_SHEET, I_SHEET, "Sheet"), (S_FX, I_FX, "Function")])
+            s.head("Charts")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..CHARTS.len() { list.push((S_CHART0 + i.to_u32(), CHARTS[i].1, CHARTS[i].0)) }
+            s.rows(list)
+            s.head("Date and time")
+            s.rows([(C_DATE, I_DATE, "Date"), (C_TIME, I_CLOCK, "Time")])
+            s.head("Symbols")
+            let l2: Vec<(u32, u64, str)> = []
+            for i in 0..SYMBOLS.len() { l2.push((C_SYM0 + i.to_u32(), 0, SYMBOLS[i])) }
+            s.grid(.Letter, 8, 25, l2)
+        }
+        4 => {
+            s.head("Direction")
+            s.rows([(C_PORTRAIT, I_PORTRAIT, "Portrait"), (C_LANDSCAPE, I_LANDSCAPE, "Landscape")])
+            s.head("Size")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..PAPERS.len() { list.push((C_PAPERSIZE0 + i.to_u32(), 0, PAPERS[i].0)) }
+            s.grid(.Button, 3, 30, list)
+            s.head("Margins")
+            s.grid(.Button, 3, 30, [(C_MARGIN0, 0, "Narrow"), (C_MARGIN0 + 1, 0, "Normal"), (C_MARGIN0 + 2, 0, "Wide")])
+            s.head("Fit")
+            s.grid(.Row, 1, 32, [(S_WIDE_PAGE, I_FIT, "All columns on one page"), (S_ONE_PAGE, I_PORTRAIT, "Whole sheet on one page"), (S_REAL_SIZE, I_ZOOM, "Real size"), (S_PRINT_LINES, I_SHEET, "Print grid lines"), (S_PRINT_AREA, I_CHECK, "Print only the selection"), (S_PRINT_ALL, I_TEXT, "Print everything")])
+            s.head("Top of each page")
+            s.field(C_FIELD0 + F_HEAD, "Heading, &P for page number")
+            s.head("Bottom of each page")
+            s.field(C_FIELD0 + F_FOOT, "Such as  Page &P of &N")
+            s.grid(.Button, 1, 32, [(S_HEADFOOT, 0, "Set")])
+        }
+        5 => {
+            s.head("Totals")
+            s.rows([(S_SUM, I_SUM, "Sum"), (S_AVERAGE, I_CHART, "Average"), (S_COUNT, I_NUMBERS, "Count"), (S_MAX, I_GROW, "Largest"), (S_MIN, I_SHRINK, "Smallest"), (S_STATS, I_COUNT, "Summary…")])
+            s.head("Functions")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 1..GROUPS.len() - 1 { list.push((S_GROUP0 + i.to_u32(), 0, GROUPS[i])) }
+            s.grid(.Button, 2, 30, list)
+            s.head("Name these cells")
+            s.field(C_FIELD0 + F_DEFINE, "Such as  Prices")
+            s.grid(.Button, 2, 32, [(S_DEFINE, 0, "Add name"), (S_NAMES, 0, "Go to name")])
+            s.head("Checking")
+            s.grid(.Row, 1, 32, [(S_FORMULAS, I_FX, "Show formulas  Ctrl+`"), (S_ERRORS, I_NEXT, "Next cell with an error"), (S_AGAIN, I_REDO, "Work out again  F9")])
+        }
+        6 => {
+            s.head("Sort")
+            s.rows([(S_SORT_UP, I_SORT, "A to Z"), (S_SORT_DOWN, I_SORT, "Z to A")])
+            s.grid(.Row, 1, 32, [(S_SORT_BY, I_SORT, "Sort by several columns…")])
+            s.head("Filter")
+            s.rows([(S_FILTER, I_FILTER, "Filter"), (S_FILTER_CLEAR, I_CLEAR, "Show all")])
+            s.head("Tidy up")
+            s.grid(.Row, 1, 32, [(S_REPEATS, I_DELROW, "Remove repeated rows")])
+            s.rows([(S_UPPER, I_CASE, "UPPER"), (S_LOWER, I_CASE, "lower"), (S_PROPER, I_CASE, "Proper"), (S_TRIM, I_CLEAR, "Trim spaces")])
+            s.head("Split text into columns at")
+            s.grid(.Button, 4, 30, [(S_SPLIT_COMMA, 0, "Comma"), (S_SPLIT_SPACE, 0, "Space"), (S_SPLIT_SEMI, 0, "Semi ;"), (S_SPLIT_TAB, 0, "Tab")])
+            s.head("What may be typed")
+            s.rows([(S_LIST, I_LIST, "From a list"), (S_WHOLE, I_NUMBERS, "Whole no."), (S_DECIMAL, I_PERCENT, "Number"), (S_LENGTH, I_TEXT, "Length"), (S_CHECK_OFF, I_CLOSE, "Anything")])
+        }
+        7 => {
+            s.head("Theme")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..THEME_NAMES.len() { list.push((C_THEME0 + i.to_u32(), i, if i == 0 { "Green" } else { THEME_NAMES[i] })) }
+            s.grid(.Theme, 2, 58, list)
+            s.head("Keep in view")
+            s.rows([(S_FREEZE_ROW, I_FREEZE, "Top row"), (S_FREEZE_COL, I_FREEZE, "First column"), (S_FREEZE, I_FREEZE, "Up to here"), (S_UNFREEZE, I_CLOSE, "Nothing")])
+            s.head("Show")
+            s.rows([(S_LINES, I_SHEET, "Grid lines"), (S_HEADS, I_NUMBERS, "Headings"), (S_ZEROS, I_COMMA, "Zeros"), (S_FORMULAS, I_FX, "Formulas")])
+            s.head("Zoom")
+            s.rows([(C_ZOOM_FIT, I_FIT, "Fit selection"), (C_ZOOM_100, I_ZOOM, "100%"), (C_FOCUS, I_FOCUS, "Focus  F11"), (S_LOCK, I_LOCK, "Lock sheet")])
+        }
+        _ => {
+            s.head("Find")
+            s.field(C_FIELD0 + F_FIND, "Words or numbers to find")
+            s.grid(.Button, 2, 32, [(C_PREV, 0, "Previous"), (C_NEXT, 0, "Next")])
+            s.head("Replace with")
+            s.field(C_FIELD0 + F_WITH, "New words")
+            s.grid(.Button, 2, 32, [(C_REPLACE, 0, "Replace"), (C_REPLACE_ALL, 0, "Replace all")])
+            s.grid(.Row, 1, 32, [(C_MATCH_CASE, I_CASE, "Match capitals"), (S_ENTIRE, I_SHEET, "Whole cell only"), (S_IN_FORMULAS, I_FX, "Look in formulas")])
+            if a.note != "" { s.grid(.Say, 1, 24, [(0, 0, a.note.clone())]) }
+            s.head("Go to")
+            s.field(C_FIELD0 + F_PAGE, "Cell or name, such as  C12")
+            s.grid(.Button, 1, 32, [(S_GO, 0, "Go")])
+        }
+    }
+}
+
+/// The look of the cell being worked on.
+pub fn App.look_here(a: App) -> calc.Look { a.k.w.b.look(a.k.w.sheet().look_at(a.k.w.at.r, a.k.w.at.c)) }
+
+/// Whether a control shows as switched on, on the sheet side.
+pub fn App.sheet_lit(a: App, id: u32) -> bool {
+    let k = a.look_here()
+    let s = a.k.w.sheet()
+    match id {
+        C_BOLD => k.flags & calc.BOLD != 0
+        C_ITALIC => k.flags & calc.ITALIC != 0
+        C_UNDERLINE => k.flags & calc.UNDER != 0
+        C_DOUBLE => k.flags & calc.DOUBLE != 0
+        C_STRIKE => k.flags & calc.STRIKE != 0
+        C_SUPER => k.flags & calc.RAISED != 0
+        C_SUB => k.flags & calc.LOWERED != 0
+        S_WRAP => k.flags & calc.WRAP != 0
+        S_TOP => k.down == 2
+        S_MIDDLE => k.down == 1
+        S_LOW => k.down == 0
+        S_TURN => k.turn != 0
+        S_MERGE => !s.block(a.k.w.at.r, a.k.w.at.c).one()
+        C_PAINTER => a.k.painter is .Some(_)
+        C_AUTOSAVE => a.autosave
+        C_PORTRAIT => !s.wide
+        C_LANDSCAPE => s.wide
+        S_WIDE_PAGE => s.fit_w == 1 && s.fit_h == 0
+        S_ONE_PAGE => s.fit_w == 1 && s.fit_h == 1
+        S_REAL_SIZE => s.fit_w == 0 && s.fit_h == 0
+        S_PRINT_LINES => s.print_lines
+        S_LINES => s.lines
+        S_HEADS => s.heads
+        S_ZEROS => s.zeros
+        S_LOCK => s.lock
+        S_FORMULAS => a.k.formulas
+        S_FILTER => s.filter is .Some(_)
+        S_FREEZE_ROW => s.froze_r == 1 && s.froze_c == 0
+        S_FREEZE_COL => s.froze_c == 1 && s.froze_r == 0
+        S_FREEZE => (s.froze_r > 0 && s.froze_c > 0) || s.froze_r > 1 || s.froze_c > 1
+        C_MATCH_CASE => a.match_case
+        S_ENTIRE => a.k.entire
+        S_IN_FORMULAS => a.k.in_formulas
+        _ => {
+            if id >= C_ALIGN && id < C_ALIGN + 3 { return k.across.to_u32() == id - C_ALIGN + 1 }
+            if id > C_TAB0 && id < C_TAB0 + 9 { return a.tab == id - C_TAB0 }
+            if id >= C_PAPERSIZE0 && id < C_PAPERSIZE0 + 5 { return s.paper == PAPER_NOS[(id - C_PAPERSIZE0).to_u64()] }
+            if id >= C_MARGIN0 && id < C_MARGIN0 + 3 { return s.margin[0] == SIDE_GAPS[(id - C_MARGIN0).to_u64()] }
+            if id >= C_THEME0 && id < C_THEME0 + 8 { return a.look_now() == (id - C_THEME0).to_u64() }
+            if id >= C_KIND0 && id < C_KIND0 + 5 { return a.save_kind == id - C_KIND0 }
+            if id >= C_PRINTER0 && id < C_PRINTER0 + 6 { return a.printer == (id - C_PRINTER0).to_u64() }
+            if id >= C_FILE0 { return a.file_at == (id - C_FILE0).to_i32() }
+            false
+        }
+    }
+}
+
+/// Windows' numbers for the sizes in `PAPERS`, and the side margins to choose from.
+pub const PAPER_NOS: [u32; 5] = [9, 1, 5, 11, 8]
+pub const SIDE_GAPS: [u32; 3] = [360, 1008, 1440]
+
+/// The line under the sheet: what is going on, and sums of what is selected.
+pub fn App.sheet_status(mut a: App) needs { Measure } {
+    let t = a.theme()
+    let bottom = a.bottom()
+    if a.k.tally_key != a.k.w.turn {
+        a.k.tally = a.k.w.tally()
+        a.k.tally_key = a.k.w.turn
+    }
+    let say = if a.note != "" { a.note.clone() } else if a.k.on { if a.k.ref_on { "Choose cells for the formula" } else { "Typing — Enter to finish, Esc to go back" } } else if a.k.w.clip is .Some(_) { "Copied — choose a place and press Ctrl+V" } else { "Ready" }
+    a.label(Rect { l: a.left() + a.px(12), t: bottom, r: a.w - a.px(230), b: a.h }, 12, false, 0, say, t.dim)
+    let zoom = a.k.zoom
+    a.label(Rect { l: a.w - a.px(64), t: bottom, r: a.w - a.px(8), b: a.h }, 12, false, 2, "$zoom%", t.dim)
+    let q = a.k.tally
+    if q.filled > 1 {
+        let n = q.filled
+        let s = if q.nums == 0 { "Count: $n" } else {
+            let (m, sum) = (calc.general_in(calc.clean(q.sum / q.nums.to_f64()), 11), calc.general_in(calc.clean(q.sum), 14))
+            let (lo, hi) = (calc.general_in(q.least, 11), calc.general_in(q.most, 11))
+            if a.w - a.left() > a.px(900) { "Average: $m     Count: $n     Smallest: $lo     Largest: $hi     Sum: $sum" } else { "Average: $m     Count: $n     Sum: $sum" }
+        }
+        a.label(Rect { l: a.left() + a.px(200), t: bottom, r: a.w - a.px(240), b: a.h }, 12, false, 2, s, t.ink)
+    }
+}
+
+/// Opens a dialog that asks for up to three things. `what` is the command it is for.
+pub fn App.ask_for(mut a: App, what: u32, title: str, says: Vec<str>, was: Vec<str>) needs { Win } {
+    a.menu_open = false
+    a.dialog = Dialog { ask: .Lines, title: title.clone(), buttons: [(S_LINES_OK, "OK"), (C_CANCEL, "Cancel")], says: says.clone(), what }
+    for i in 0..3u64 { a.fields[F_A.to_u64() + i] = Input.of(if i < was.len() { was[i].clone() } else { "" }) }
+    a.type_into(F_A)
+}
+
+/// Pop-up lists of the sheet side.
+pub fn App.sheet_menu(mut a: App, id: u32) needs { Win, Measure } {
+    let (x, y) = a.menu_spot(id)
+    let l: Vec<(u32, u64, str)> = []
+    match id {
+        C_COLOURS => a.open_menu(x, y, 0, C_INK0, [])
+        S_FILLS => a.open_menu(x, y, 0, S_FILL0, [])
+        S_TAB_COLOUR => a.open_menu(x, y, 0, S_TABCOL0, [])
+        S_FORMATS => {
+            for i in 0..FORMATS.len() { l.push((S_FMT0 + i.to_u32(), 0, FORMATS[i].0.clone())) }
+            l.push((0, 0, ""))
+            l.push((S_CUSTOM, I_COMMA, "Another format…"))
+            a.open_menu(x, y, 230, 0, move l)
+        }
+        S_EDGES => a.open_menu(x, y, 220, 0, [(S_EDGE0 + 1, I_TABLE, "All borders"), (S_EDGE0 + 2, I_BORDER, "Around"), (S_EDGE0 + 8, I_BORDER, "Thick around"), (S_EDGE0 + 7, I_COLUMNS, "Inside"), (0, 0, ""), (S_EDGE0 + 4, I_LINEBELOW, "Below"), (S_EDGE0 + 9, I_LINEBELOW, "Thick below"), (S_EDGE0 + 10, I_LINEBELOW, "Double below"), (S_EDGE0 + 3, I_TOPS, "Above"), (S_EDGE0 + 5, I_BORDER, "Left"), (S_EDGE0 + 6, I_BORDER, "Right"), (0, 0, ""), (S_EDGE0, I_CLOSE, "No borders")])
+        S_RULES => a.open_menu(x, y, 240, 0, [(S_RULE0, I_GROW, "Greater than…"), (S_RULE0 + 1, I_SHRINK, "Less than…"), (S_RULE0 + 2, I_EVEN, "Between…"), (S_RULE0 + 3, I_CHECK, "Equal to…"), (S_RULE0 + 4, I_TEXT, "Text that holds…"), (S_RULE0 + 5, I_COPY, "Repeated values"), (S_RULE0 + 6, I_UP, "Top 10"), (S_RULE0 + 7, I_DOWN, "Bottom 10"), (S_RULE0 + 8, I_CHART, "Above average"), (S_RULE0 + 9, I_CHART, "Below average"), (0, 0, ""), (S_RULE0 + 10, I_PALETTE, "Colour scale"), (S_RULE0 + 11, I_BARS, "Bars"), (S_RULE0 + 12, I_UP, "Arrows"), (S_RULE0 + 13, I_COLOUR, "Traffic lights"), (S_RULE0 + 14, I_FX, "By a formula…"), (0, 0, ""), (S_RULE0 + 15, I_CLEAR, "Clear from these cells"), (S_RULE0 + 16, I_CLEAR, "Clear from the sheet")])
+        S_MERGES => a.open_menu(x, y, 200, 0, [(S_EDGE0 + 30, I_MERGE, "Merge and centre"), (S_EDGE0 + 31, I_MERGE, "Merge"), (S_EDGE0 + 32, I_MERGE, "Merge each row"), (S_EDGE0 + 33, I_SPLIT, "Unmerge")])
+        S_TURN => a.open_menu(x, y, 200, 0, [(S_EDGE0 + 20, I_LEFT, "Level"), (S_EDGE0 + 21, I_TURNED, "Slanting up"), (S_EDGE0 + 22, I_TURNED, "Slanting down"), (S_EDGE0 + 23, I_UP, "Upwards"), (S_EDGE0 + 24, I_DOWN, "Downwards"), (S_EDGE0 + 25, I_TEXT, "Letters one below another")])
+        S_PASTES => a.open_menu(x, y, 210, 0, [(S_PASTE_VALUES, I_TEXT, "Values only"), (S_PASTE_FORMULAS, I_FX, "Formulas only"), (S_PASTE_LOOKS, I_BRUSH, "Formatting only"), (S_PASTE_WIDTHS, I_EVEN, "Column widths"), (S_PASTE_TURNED, I_REPLACE, "Rows and columns swapped"), (S_PASTE_LINK, I_LINK, "Linked to the copied cells")])
+        S_INSERT => a.open_menu(x, y, 200, 0, [(S_ROWS_IN, I_ROWUP, "Rows above"), (S_COLS_IN, I_COLLEFT, "Columns to the left"), (0, 0, ""), (S_CELLS_RIGHT, I_COLRIGHT, "Cells, moving others right"), (S_CELLS_DOWN, I_ROWDOWN, "Cells, moving others down"), (0, 0, ""), (S_NEW_SHEET, I_SHEET, "Sheet")])
+        S_DELETE => a.open_menu(x, y, 200, 0, [(S_ROWS_OUT, I_DELROW, "Rows"), (S_COLS_OUT, I_DELCOL, "Columns"), (0, 0, ""), (S_CELLS_LEFT, I_DELCOL, "Cells, moving others left"), (S_CELLS_UP, I_DELROW, "Cells, moving others up"), (0, 0, ""), (S_DROP_SHEET, I_DELTABLE, "This sheet")])
+        S_SIZES => a.open_menu(x, y, 210, 0, [(S_ROW_H, I_ROWDOWN, "Row height…"), (S_COL_W, I_COLRIGHT, "Column width…"), (S_FIT_COLS, I_FIT, "Fit columns to what is in them"), (S_FIT_ROWS, I_EVEN, "Usual row height"), (0, 0, ""), (S_HIDE_ROWS, I_DELROW, "Hide rows"), (S_HIDE_COLS, I_DELCOL, "Hide columns"), (S_SHOW_ROWS, I_ROWDOWN, "Show hidden rows"), (S_SHOW_COLS, I_COLRIGHT, "Show hidden columns")])
+        S_NAMES => {
+            for i in 0..std.num.min(a.k.w.b.names.len(), 90) { if !a.k.w.b.names[i].hide { l.push((S_NAME_BOX, 0, a.k.w.b.names[i].name.clone())) } }
+            for t in a.k.w.b.tables { l.push((S_NAME_BOX, I_TABLE, t.name.clone())) }
+            if l.len() == 0 { l.push((0, 0, "No names yet")) }
+            a.open_menu(x, y, 220, 0, move l)
+        }
+        S_FX => {
+            for i in 1..GROUPS.len() { l.push((S_GROUP0 + i.to_u32(), 0, GROUPS[i])) }
+            a.open_menu(x, y, 180, 0, move l)
+        }
+        _ => {
+            let g = id - S_GROUP0
+            for i in 0..calc.FUNCS.len() {
+                let f = calc.FUNCS[i]
+                if f.5.to_u32() == g { l.push((S_FUN0 + i.to_u32(), 0, f.0.clone())) }
+            }
+            a.open_menu(x, y, 200, 0, move l)
+        }
+    }
+}

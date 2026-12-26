@@ -324,6 +324,8 @@ priv struct State {
     link: u32 = 0
     /// Which header or footer the text is in.
     no: u32 = 0
+    /// The code page of letters written as bytes.
+    page: u32 = 1252
 }
 
 /// One cell of a table row: its right edge, whether it starts (1) or continues (2) a cell merged
@@ -364,6 +366,10 @@ priv struct Rtf {
     /// Least height of the row being read, and of each row so far.
     tall: u32 = 0
     talls: Vec<u32>
+    /// The document's code page, those of its fonts, and that of the font being defined.
+    base: u32 = 1252
+    pages: Vec<(i64, u32)>
+    font_page: u32 = 0
     /// Kind of the next tab stop.
     stop: i32 = 0
     /// Whether a row is open, how many cells it has, and the row settings in force.
@@ -421,6 +427,8 @@ priv fn Rtf.char(mut r: Rtf, c: u32) {
                 let id = r.b.d.font_id(if name.trim() == "" { "Calibri" } else { name.trim() })
                 let no = r.no
                 r.fonts.push((no, id))
+                r.pages.push((no, r.font_page))
+                r.font_page = 0
             } else { r.push_name(c) }
         }
         .Styles => {
@@ -679,7 +687,7 @@ priv fn Rtf.close_part(mut r: Rtf) {
 }
 
 priv fn Rtf.end_pict(mut r: Rtf) {
-    let data = std.mem.replace(mut r.pic, [])
+    let data = plain_picture(std.mem.replace(mut r.pic, []))
     let kind = image_kind(data)
     if kind == 0 {
         r.b.d.lossy = true
@@ -835,6 +843,7 @@ priv fn Rtf.control(mut r: Rtf, w: str, has: bool, n: i64, star: bool) {
         "f" => {
             if r.now.dest == Dest.Fonts { r.no = n } else {
                 for x in r.fonts { if x.0 == n { r.now.s.font = x.1 } }
+                for x in r.pages { if x.0 == n { r.now.page = if x.1 == 0 { r.base } else { x.1 } } }
             }
         }
         "cf" => {
@@ -869,6 +878,11 @@ priv fn Rtf.control(mut r: Rtf, w: str, has: bool, n: i64, star: bool) {
         "rquote" => r.char(0x2019)
         "ldblquote" => r.char(0x201C)
         "rdblquote" => r.char(0x201D)
+        "ansicpg" => {
+            r.base = if n == 1251 || n == 1256 { n.to_u32() } else { 1252 }
+            r.now.page = r.base
+        }
+        "fcharset" => { r.font_page = if n == 204 { 1251 } else if n == 178 { 1256 } else { 0 } }
         "fonttbl" => { r.now.dest = .Fonts }
         "colortbl" => { r.now.dest = .Colours }
         "pict" => {
@@ -923,6 +937,7 @@ pub fn read_rtf(b: [u8]) -> Doc fails { BadFile } {
         now: State { s: Style { size: 24, ..Style {} }, f: PLAIN, dest: .Text, uc: 1 }
         stack: []
         fonts: []
+        pages: []
         looks: []
         no: 0
         name: ""
@@ -1002,7 +1017,7 @@ pub fn read_rtf(b: [u8]) -> Doc fails { BadFile } {
                     if i + 2 > n { break }
                     let v = hex2(b[i], b[i + 1])
                     i += 2
-                    if r.skip > 0 { r.skip -= 1 } else { r.char(from1252(v)) }
+                    if r.skip > 0 { r.skip -= 1 } else { r.char(from_page(v, r.now.page)) }
                 } else if e == '*' { star = true } else if e == '~' { r.char(0xA0) } else if e == '_' { r.char('-') } else if e == '\n' || e == '\r' { if r.now.dest == Dest.Text { r.end_para(false) } } else if e != '-' {
                     if r.skip > 0 { r.skip -= 1 } else { r.char(e.to_u32()) }
                 }
@@ -1028,7 +1043,7 @@ pub fn read_rtf(b: [u8]) -> Doc fails { BadFile } {
             if r.now.dest != Dest.Skip { r.control(w, has, if neg { -v } else { v }, star) }
             star = false
         } else if c != '\r' && c != '\n' {
-            if r.skip > 0 { r.skip -= 1 } else { r.char(from1252(c)) }
+            if r.skip > 0 { r.skip -= 1 } else { r.char(from_page(c, r.now.page)) }
         }
     }
     // A file cut short may end inside a page part.

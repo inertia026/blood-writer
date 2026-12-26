@@ -1,0 +1,305 @@
+/// Rules that colour cells by what is in them, and rules for what may be typed.
+namespace calc
+
+/// What rules add to a cell's look. `bar` runs from 0 to 1 and is below 0 for none; `icon` is one
+/// more than the picture's place in `ICON_KINDS`, 0 for none.
+@derive(Copy)
+pub struct Paint { tint: Tint = Tint {}, bar: f64 = -1.0, bar_color: u32 = 0, icon: u32 = 0 }
+
+/// What a rule needs to know about all its cells at once.
+pub struct Facts {
+    nums: Vec<f64> = []
+    mean: f64 = 0.0
+    seen: std.Map<str, u32>
+    /// The values its colours or icons change at.
+    marks: Vec<f64> = []
+}
+
+/// Facts about the rules of one sheet, kept until something changes.
+pub struct RuleBook { age: u32 = 0, s: u32 = NONE, turn: u32 = 0, l: Vec<Facts> = [] }
+
+/// Shapes and colours of rule icons: 0 up, 1 level, 2 down, 3 half up, 4 half down, 5 dot, 6 tick,
+/// 7 cross, 8 bang, 9 flag, 10 bars (1 to 4 filled), 11 quarters.
+pub const ICON_SHAPES: [(u8, u32); 31] = [
+    (2, 0xD9534F), (1, 0xF0AD33), (0, 0x3FA66B),
+    (5, 0xD9534F), (5, 0xF0AD33), (5, 0x3FA66B),
+    (7, 0xD9534F), (8, 0xF0AD33), (6, 0x3FA66B),
+    (9, 0xD9534F), (9, 0xF0AD33), (9, 0x3FA66B),
+    (2, 0x7F7F7F), (1, 0x7F7F7F), (0, 0x7F7F7F),
+    (4, 0xF0AD33), (3, 0xF0AD33), (4, 0x7F7F7F), (3, 0x7F7F7F), (5, 0x404040),
+    (10, 0x20000), (10, 0x20001), (10, 0x20002), (10, 0x20003), (10, 0x20004),
+    (11, 0x30000), (11, 0x30001), (11, 0x30002), (11, 0x30003), (11, 0x30004), (5, 0xB4B4B4),
+]
+
+/// The shapes of an icon set, from low to high.
+priv fn icon_set(name: str) -> Vec<u32> {
+    match name {
+        "3Arrows" | "3Triangles" => [0, 1, 2]
+        "3ArrowsGray" => [12, 13, 14]
+        "3Flags" => [9, 10, 11]
+        "3Symbols" | "3Symbols2" => [6, 7, 8]
+        "4Arrows" => [0, 15, 16, 2]
+        "4ArrowsGray" => [12, 17, 18, 14]
+        "4RedToBlack" => [19, 30, 4, 3]
+        "4TrafficLights" => [19, 3, 4, 5]
+        "4Rating" => [21, 22, 23, 24]
+        "5Arrows" => [0, 15, 1, 16, 2]
+        "5ArrowsGray" => [12, 17, 13, 18, 14]
+        "5Rating" => [20, 21, 22, 23, 24]
+        "5Quarters" => [25, 26, 27, 28, 29]
+        _ => [3, 4, 5]
+    }
+}
+
+/// How many cells of a rule are looked at for its facts.
+priv fn Work.facts_of(mut w: Work, q: Cond) -> Facts {
+    let f = Facts { seen: std.Map.new<str, u32>() }
+    if q.kind < 2 || q.kind > 8 { return f }
+    let s = w.id()
+    let sum: f64 = 0.0
+    for z0 in q.zones {
+        let z = Zone { r1: std.num.min(z0.r1, w.c.rows), c1: std.num.min(z0.c1, w.c.cols), ..z0 }
+        if z.r1 < z.r0 || z.c1 < z.c0 { continue }
+        for r in z.r0..z.r1 + 1 {
+            for c in z.c0..z.c1 + 1 {
+                let v = w.c.fetch(w.b, s, r, c)
+                if v is .Num(n) {
+                    f.nums.push(n)
+                    sum += n
+                }
+                if (q.kind == 4 || q.kind == 5) && !(v is .Empty) {
+                    let key = fold_str(text(v) catch { Fault { .. } => "" })
+                    let k = f.seen.get(key) ?? 0
+                    f.seen.insert(move key, k + 1)
+                }
+            }
+        }
+    }
+    f.nums.sort()
+    let n = f.nums.len()
+    if n > 0 { f.mean = sum / n.to_f64() }
+    for k in q.stops {
+        let v: f64 = if k.ex is .Skip { 0.0 } else { num(w.c.judge(w.b, k.ex, s, 0, 0)) catch { Fault { .. } => 0.0 } }
+        let least = if n > 0 { f.nums[0] } else { 0.0 }
+        let most = if n > 0 { f.nums[n - 1] } else { 0.0 }
+        f.marks.push(match k.kind {
+            0 => if q.kind == 7 { std.f64.min(least, 0.0) } else { least }
+            1 => most
+            3 => least + (most - least) * v / 100.0
+            4 => if n == 0 { 0.0 } else {
+                let at = std.f64.clamp(v, 0.0, 100.0) / 100.0 * (n - 1).to_f64()
+                let i = at.to_u64()
+                f.nums[i] + (if i + 1 < n { (f.nums[i + 1] - f.nums[i]) * (at - i.to_f64()) } else { 0.0 })
+            }
+            _ => v
+        })
+    }
+    f
+}
+
+/// Gets the facts ready for `painted`.
+pub fn Work.ready_rules(mut w: Work, mut k: RuleBook) {
+    let s = w.id()
+    if k.age == w.b.age && k.s == s && k.l.len() == w.sheet().conds.len() { return }
+    k.age = w.b.age
+    k.s = s
+    k.l = []
+    let list = w.sheet().conds.clone()
+    for q in list { k.l.push(w.facts_of(q)) }
+}
+
+priv fn blend(a: u32, b: u32, t: f64) -> u32 { writer.mix(a, b, (std.f64.clamp(t, 0.0, 1.0) * 256.0).to_u32()) }
+
+/// What the rules make of a cell with value `v`.
+pub fn Work.painted(mut w: Work, k: RuleBook, r: u32, c: u32, v: Val) -> Paint {
+    let out = Paint {}
+    let s = w.id()
+    for i in 0..w.sheet().conds.len() {
+        if i >= k.l.len() { break }
+        let inside = false
+        for z in w.sheet().conds[i].zones { if z.has(r, c) { inside = true } }
+        if !inside { continue }
+        let kind = w.sheet().conds[i].kind
+        if kind >= 6 && kind <= 8 {
+            let .Num(n) = v else { continue }
+            let q = w.sheet().conds[i]
+            let m = k.l[i].marks
+            if m.len() != q.stops.len() || m.len() < 2 { continue }
+            if kind == 6 {
+                let j: u64 = 0
+                while j + 2 < m.len() && n > m[j + 1] { j += 1 }
+                let span = m[j + 1] - m[j]
+                if out.tint.fill == NONE { out.tint.fill = blend(q.stops[j].color, q.stops[j + 1].color, if span > 0.0 { (n - m[j]) / span } else { if n >= m[j + 1] { 1.0 } else { 0.0 } }) }
+            } else if kind == 7 {
+                if out.bar < 0.0 {
+                    out.bar = std.f64.clamp(if m[1] > m[0] { (n - m[0]) / (m[1] - m[0]) } else { 0.0 }, 0.0, 1.0)
+                    out.bar_color = q.stops[0].color
+                }
+            } else if out.icon == 0 {
+                let set = icon_set(q.text)
+                let j: u64 = 0
+                for x in 1..m.len() { if n >= m[x] { j = x } }
+                if q.low { j = m.len() - 1 - j }
+                if j < set.len() { out.icon = set[j] + 1 }
+            }
+            continue
+        }
+        if !w.holds(i, k.l[i], r, c, v, s) { continue }
+        let t = w.sheet().conds[i].tint
+        if out.tint.color == NONE { out.tint.color = t.color }
+        if out.tint.fill == NONE { out.tint.fill = t.fill }
+        if out.tint.edge == 0 { out.tint.edge = t.edge }
+        out.tint.flags = out.tint.flags | t.flags
+        if w.sheet().conds[i].halt { break }
+    }
+    out
+}
+
+/// Whether rule `i` holds for a cell.
+priv fn Work.holds(mut w: Work, i: u64, f: Facts, r: u32, c: u32, v: Val, s: u32) -> bool {
+    let q = w.sheet().conds[i].clone()
+    let z = q.zones[0]
+    let (dr, dc) = (r.to_i64() - z.r0.to_i64(), c.to_i64() - z.c0.to_i64())
+    let n = f.nums.len()
+    let low = if q.kind >= 9 && q.kind <= 16 && q.text != "" { (fold_str(text(v) catch { Fault { .. } => "" }), fold_str(q.text)) } else { ("", "") }
+    match q.kind {
+        0 => {
+            if v is .Err(_) { return false }
+            let a = w.c.judge(w.b, shifted(q.a, dr, dc), s, r, c)
+            let b = if q.op <= 2 { w.c.judge(w.b, shifted(q.b, dr, dc), s, r, c) } else { Val.Empty }
+            if v is .Empty && !(a is .Empty) && q.op != 4 { if !(a is .Num(_)) { return false } }
+            compared(q.op, v, a, b)
+        }
+        1 => {
+            let a = w.c.judge(w.b, shifted(q.a, dr, dc), s, r, c)
+            let one = if a is .Grid(g) { g[0].v[0].clone() } else if a is .Zone(o) { w.c.fetch(w.b, o.s, o.r0, o.c0) } else { a }
+            match one { .Bool(x) => x, .Num(x) => x != 0.0, _ => false }
+        }
+        2 => {
+            let .Num(x) = v else { return false }
+            let m = if q.percent { std.num.max(n * q.rank.to_u64() / 100, 1) } else { q.rank.to_u64() }
+            if n == 0 || m == 0 { return false }
+            if m >= n { return true }
+            if q.low { x <= f.nums[m - 1] } else { x >= f.nums[n - m] }
+        }
+        3 => {
+            let .Num(x) = v else { return false }
+            if q.equal && x == f.mean { return true }
+            if q.low { x < f.mean } else { x > f.mean }
+        }
+        4 | 5 => {
+            if v is .Empty { return false }
+            let k = f.seen.get(fold_str(text(v) catch { Fault { .. } => "" })) ?? 0
+            if q.kind == 4 { k > 1 } else { k == 1 }
+        }
+        9 => low.0.contains(low.1)
+        14 => !low.0.contains(low.1)
+        15 => low.0.starts_with(low.1)
+        16 => low.0.ends_with(low.1)
+        10 => v is .Empty || (v is .Text(t) && t.trim() == "")
+        11 => !(v is .Empty || (v is .Text(t) && t.trim() == ""))
+        12 => v is .Err(_)
+        13 => !(v is .Err(_))
+        17 => {
+            let .Num(x) = v else { return false }
+            let (day, now) = (x.floor(), w.c.now.floor())
+            let (a, b) = (date_of(day.to_i64()), date_of(now.to_i64()))
+            let week = now - week_day(now.to_i64()).to_f64()
+            let months = (b.0 - a.0) * 12 + b.1 - a.1
+            match q.text {
+                "today" => day == now
+                "yesterday" => day == now - 1.0
+                "tomorrow" => day == now + 1.0
+                "last7Days" => day <= now && day > now - 7.0
+                "thisWeek" => day >= week && day < week + 7.0
+                "lastWeek" => day >= week - 7.0 && day < week
+                "nextWeek" => day >= week + 7.0 && day < week + 14.0
+                "thisMonth" => months == 0
+                "lastMonth" => months == 1
+                "nextMonth" => months == -1
+                _ => false
+            }
+        }
+        _ => false
+    }
+}
+
+/// `op`: 1 between, 2 not between, 3 =, 4 <>, 5 >, 6 <, 7 >=, 8 <=.
+priv fn compared(op: u8, v: Val, a: Val, b: Val) -> bool {
+    let x = order(v, a)
+    match op {
+        1 | 2 => {
+            let y = order(v, b)
+            // The two ends may come in either order.
+            let inside = if order(a, b) is .Greater { !(x is .Greater) && !(y is .Less) } else { !(x is .Less) && !(y is .Greater) }
+            if op == 1 { inside } else { !inside }
+        }
+        3 => x is .Equal
+        4 => !(x is .Equal)
+        5 => x is .Greater
+        6 => x is .Less
+        7 => !(x is .Less)
+        _ => !(x is .Greater)
+    }
+}
+
+// ---- What may be typed -----------------------------------------------------------------------
+
+/// The rule for typing in a cell, by its place in the sheet's list.
+pub fn Work.check_at(w: Work, r: u32, c: u32) -> Option<u64> {
+    for i in 0..w.sheet().checks.len() { for z in w.sheet().checks[i].zones { if z.has(r, c) { return .Some(i) } } }
+    .None
+}
+
+/// The values a list allows.
+pub fn Work.check_list(mut w: Work, i: u64, r: u32, c: u32) -> Vec<str> {
+    let q = w.sheet().checks[i].clone()
+    let out: Vec<str> = []
+    if q.kind != 3 || q.zones.len() == 0 { return out }
+    if q.a is .Str(t) {
+        for p in writer.pieces(t, ',') { out.push(p.trim().clone()) }
+        return out
+    }
+    let z = q.zones[0]
+    let v = w.c.judge(w.b, shifted(q.a, r.to_i64() - z.r0.to_i64(), c.to_i64() - z.c0.to_i64()), w.id(), r, c)
+    if v is .Zone(o0) {
+        let o = w.c.clamp(o0)
+        let k = w.b.find(o.s)
+        for i1 in o.r0..o.r1 + 1 {
+            for j in o.c0..o.c1 + 1 {
+                if out.len() > 5000 { break }
+                let x = w.c.fetch(w.b, o.s, i1, j)
+                if x is .Empty { continue }
+                let s = format(w.b.fmt_of(w.b.look(w.b.sheets[k.to_u64()].look_at(i1, j)).fmt).to_owned(), x, w.b.mac, 11)
+                out.push(s.s.clone())
+            }
+        }
+    } else if v is .Grid(g) { for x in g[0].v { out.push(text(x) catch { Fault { .. } => "" }) } }
+    out
+}
+
+/// Whether a value may go in a cell under rule `i`.
+pub fn Work.allowed(mut w: Work, i: u64, r: u32, c: u32, v: Val, shows: str) -> bool {
+    let q = w.sheet().checks[i].clone()
+    if v is .Empty { return q.blank }
+    if q.kind == 0 || q.zones.len() == 0 { return true }
+    if q.kind == 3 {
+        let low = fold_str(shows)
+        let l = w.check_list(i, r, c)
+        for x in l { if fold_str(x) == low { return true } }
+        return l.len() == 0
+    }
+    let z = q.zones[0]
+    let (dr, dc) = (r.to_i64() - z.r0.to_i64(), c.to_i64() - z.c0.to_i64())
+    let a = w.c.judge(w.b, shifted(q.a, dr, dc), w.id(), r, c)
+    if q.kind == 7 { return truth(w.c.single(w.b, Host { s: w.id(), r, c }, a)) catch { Fault { .. } => false } }
+    let b = w.c.judge(w.b, shifted(q.b, dr, dc), w.id(), r, c)
+    let x: Val = if q.kind == 6 { Val.Num(writer.to16(shows).len().to_f64()) } else {
+        let .Num(n) = v else { return false }
+        if q.kind == 1 && n != n.floor() { return false }
+        Val.Num(n)
+    }
+    let a1 = w.c.single(w.b, Host { s: w.id(), r, c }, a)
+    let b1 = w.c.single(w.b, Host { s: w.id(), r, c }, b)
+    compared(q.op, x, a1, b1)
+}

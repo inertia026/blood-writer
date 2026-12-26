@@ -1,7 +1,7 @@
 # Third-party notices
 
 ## Blood standard library
-`Blood Writer.exe` contains parts of the standard library of
+`RedInk Office.exe` contains parts of the standard library of
 [Blood](https://github.com/anomalyco/blood), which comes under this licence:
 
 ```text
@@ -73,7 +73,7 @@ authorization of the copyright holder.
 ```
 
 ## English word list
-The words in `dict.blood`, also inside `Blood Writer.exe`, come from the English spelling file of the
+The words in `dict.blood`, also inside `RedInk Office.exe`, come from the English spelling file of the
 [Vim](https://www.vim.org) editor, version 9.1. They were taken out of that file and packed in another
 form for this project. Vim comes under this licence:
 

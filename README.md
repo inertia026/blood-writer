@@ -1,26 +1,30 @@
-# Blood Writer
+# RedInk Office
 
-**A complete little word processor in a single file of about 1 MB, written from scratch in
+**Word documents and Excel workbooks in one small program, a single file written from scratch in
 [Blood](https://github.com/anomalyco/blood).**
 
-Blood is a brand-new programming language, and it is amazing. Blood Writer was made to push it to its
-limit, and Blood kept up: no libraries, no framework, no installer. Just one small file that opens in
-the blink of an eye.
+Blood is a brand-new programming language, and it is amazing. RedInk Office (Blood Writer until now)
+was made to push it to its limit, and Blood kept up: no libraries, no framework, no installer. Just one
+small file that opens in the blink of an eye. The **Word / Excel** switch at the top left changes sides,
+and a file opens on the side it belongs to. Each side looks like a program of its own: documents are blue
+with tabs down the side, sheets are green with a title bar and tabs across the top.
 
-### [Download Blood Writer.exe](https://github.com/inertia026/blood-writer/raw/main/Blood%20Writer.exe)
+### [Download RedInk Office.exe](https://github.com/inertia026/blood-writer/raw/main/RedInk%20Office.exe)
 
-Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and write.
+Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start working.
 
-![Blood Writer with a document open](images/writing.png)
+![The Word side with a document open](images/writing.png)
+
+![The Excel side with a workbook open](images/sheet.png)
 
 ## Lightning fast
 
 | | |
 |---|---|
-| Size of the whole program | **1.15 MB** (1,154,048 bytes), logo and spelling dictionary included |
-| Opens in | **about 0.15 seconds** |
-| Opens a 33-page Word document in | **about 0.26 seconds** |
-| Memory in use after starting | **about 31 MB** |
+| Size of the whole program | **2.77 MB** (2,767,360 bytes), logo and spelling dictionary included |
+| Opens in | **about 0.13 seconds** |
+| Opens a 393-page Word document in | **under 0.5 seconds** |
+| Memory in use after starting | **about 34 MB** |
 | Files to install | **none** |
 
 Measured on a 2019 laptop (Intel Core i7-8665U, Windows 11), from starting the program to a window
@@ -28,8 +32,9 @@ ready for typing.
 
 ## Why Blood is amazing
 
-- **Tiny programs.** A word processor with its own DOCX, DOC, RTF, CSV, Markdown and PDF code,
-  picture reading, font drawing, spelling dictionary and interface fits in about 1 MB.
+- **Tiny programs.** A word processor and a spreadsheet with their own DOCX, DOC, XLSX, XLS, RTF, CSV,
+  Markdown and PDF code, 495 worksheet functions, charts, picture reading, font drawing, spelling
+  dictionary and interface fit in 2.76 MB.
 - **Real speed.** Blood compiles to native code and has no garbage collector to make it pause.
 - **It can do everything itself.** ZIP packing, PNG and JPEG reading, TrueType font drawing, page
   layout, the spell checker, even the logo: all of it here is Blood code.
@@ -37,11 +42,11 @@ ready for typing.
   notes to write.
 - **Honest functions.** A function says what it uses, such as files or the screen, in its first line.
   Tests can swap those for stand-ins, so page layout is tested without a window or a font.
-- **Tests are built in.** `blood test` runs this project's 97 tests and skips those whose result
+- **Tests are built in.** `blood test` runs this project's 124 tests and skips those whose result
   cannot have changed.
 - **One small tool.** Checking, testing and building all come from the single `blood` command, and it
   builds this Windows program from Linux.
-- **Pleasant to read.** About 16,000 lines of plain code make up the whole app.
+- **Pleasant to read.** About 40,000 lines of plain code make up the whole app.
 
 Blood is still very young (this uses version 0.0.20, a pre-alpha), which makes what it can already do
 all the more impressive.
@@ -50,7 +55,22 @@ all the more impressive.
 |---|---|
 | ![A sideways page with a table](images/pages.png) | ![The Midnight theme](images/dark.png) |
 
-## What it does
+## The Excel side
+- **Files:** opens XLSX, XLSM (without its macros), older XLS, CSV and TSV; saves XLSX, CSV and TSV;
+  exports PDF, prints
+- **Formulas:** 495 functions, among them VLOOKUP, XLOOKUP, INDEX and MATCH, SUMIFS, COUNTIFS, FILTER,
+  SORT, UNIQUE, LET, LAMBDA, dates, money, statistics and engineering. Results that spill over cells,
+  names, tables and references to other sheets, hints while typing, F4 for $ signs
+- **Cells:** number formats of every kind, fonts, colours, borders, merging, wrapped and turned text,
+  notes, links, drag to fill with series, drag to move
+- **Data:** sort, filter with tick boxes and a search (hidden rows are left alone when you delete or colour), tables with totals, splitting text, removing repeats, lists to choose from and
+  other limits on what may be typed, find and replace
+- **Colour rules:** by value, text, top 10, average, repeats and formulas; colour scales, bars and icons
+- **Charts:** column, bar, line, area, pie, ring, scatter, bubble and radar
+- **Sheets:** any number, named, coloured, copied, hidden, locked; frozen rows and columns; print area,
+  fit to page, headers and footers
+
+## The Word side
 - **Files:** opens and saves DOCX, RTF, TXT, CSV and Markdown (MD), opens the older Word DOC, exports PDF, prints, saves by itself every minute
   (off until you turn it on), recent files, drop a file on the window, insert text from a file
 - **Text:** fonts, sizes, bold, italic, underline, double underline, strikethrough, superscript,
@@ -66,10 +86,27 @@ all the more impressive.
   columns, header and footer
 - **Page:** size, direction, margins, upright and sideways pages in one document, one to three columns, paper colour, page border
 - **Checking:** spelling with suggestions, fixes for common slips while typing, word count
+- **Lines and tables:** move, double, join, sort or turn round lines, take out empty lines, spare spaces,
+  repeats and links; turn lines into a table and back, sort a table, add up its numbers, colour stripes
+- **Pictures:** turn, mirror, grey, lighter, darker
+- **Ready-made pages:** letter, CV, report, invoice, minutes, to-do list; tick boxes, signature line,
+  dates in eight styles, sums worked out in the text
 - **Look:** eight themes, background colour, zoom, focus mode, find and replace, go to page
 
-The title bar with the file's name hides itself. Move the mouse to the top edge to see it, and drag
-it there to move the window. Click the open side tab again to fold its panel away.
+The window opens filling the screen. On the Word side the title bar with the file's name hides itself. Move the mouse to the top edge to see it, and drag
+it there to move the window. Drag the edge of the left panel to make it and its buttons smaller or
+bigger; the page or sheet takes the rest. Click the open side tab again to fold the panel away.
+
+## Safety
+- Nothing in a file is ever run. Macros, ActiveX controls and embedded programs are left out, and the app
+  says so.
+- A program, shortcut or archive that only pretends to be a document is refused, whatever its name.
+- Formulas that could start programs or call the internet are taken out. Links open only web and mail
+  addresses, and only when you click them. The app itself never goes online.
+- Oversized, endlessly nested and damaged files are stopped by limits. Tens of thousands of deliberately
+  damaged files were tried while testing.
+
+This is no replacement for an antivirus program: it keeps files from doing harm *in this app*.
 
 ## Dragging
 - **Table borders:** point at a border until it lights up, then drag. Dragging the left edge moves it.
@@ -87,7 +124,9 @@ Ctrl+L/E/R/J align, Ctrl+[ and ] size, Ctrl+1/2/3 headings, Ctrl+0 normal, Ctrl+
 Ctrl+M indent, Ctrl+K link, Ctrl+D date, Ctrl+Enter page break, Ctrl+Shift+C copy formatting,
 Ctrl+8 formatting marks, Ctrl+Space clear formatting, Shift+F3 change case, F7 next misspelled word,
 F11 focus mode, Ctrl+wheel zoom. Double-click a page's top or bottom to edit its header or footer;
-Esc goes back. Ctrl+click opens a link. Tab moves between table cells and adds a row at the end.
+Esc goes back. Ctrl+click opens a link. Ctrl+Tab changes between Word and Excel. Alt+Shift+Up or Down moves
+lines, Ctrl+Shift+D doubles them, Ctrl+T adds a tick box, Ctrl+Q works out a sum. The Excel side uses the
+keys known from Excel. Tab moves between table cells and adds a row at the end.
 
 ## Limits
 - Opens the older `.doc` but saves it as a new DOCX or another kind, so the original stays as it is.
@@ -95,15 +134,17 @@ Esc goes back. Ctrl+click opens a link. Tab moves between table cells and adds a
 - CSV files keep only the words. A CSV with more than 63 columns opens as plain text.
 - Markdown keeps headings, lists, bold, links, code and tables. Pictures in it are not shown.
 - CSV and Markdown files are not saved by themselves every minute, only when you save.
-- No comments, tracked changes, text boxes, charts or equations. It asks before saving over a file
+- Word charts are shown and saved as pictures. No comments, tracked changes, text boxes or equations. It asks before saving over a file
   that contains them.
 - Page settings cannot change in the middle of a page. Parts of a file keep their own headers and
   footers, but the app cannot yet add a second one to a document.
 - Size, margins, Portrait and Landscape apply to all pages of the same kind as the one you are on.
   "Turn only these pages" turns the page you are on, or the selected pages.
 - No right-to-left or joined scripts such as Urdu and Arabic, and no OpenType CFF (.otf) fonts.
+- Excel files: pivot tables stay as plain cells, and small charts inside cells, slicers and links to other
+  workbooks are not kept. Older XLS files are saved as XLSX. Password-protected files do not open.
 - Spelling is English only.
-- Theme, background, recent files and added words are kept in `Blood Writer settings.txt` beside the
+- Theme, background, recent files and added words are kept in `RedInk Office settings.txt` beside the
   program.
 
 ## Running it
@@ -123,8 +164,10 @@ clipboard, the printer, handing web links to the browser, and the font files the
 `doc` document and editing, `smart` typing help and contents, `layout` line and page breaking,
 `rtf` `docx` `old` (DOC) `marks` (CSV and Markdown) `pdf` `build` file formats, `pack` packing, ZIP and XML, `photo` pictures, `font` fonts,
 `pixel` drawing, `icons` `theme` `logo` looks, `spell` `squeeze` `dict` spelling, `win` Windows calls,
-`ui` panels and menus, `ruler` rulers and dragging edges, `draw` pages and printing, `browse` file window, `app` commands, `main` window
-and input. The word list comes from the English spelling file that ships with the Vim editor.
+`more` the newer document commands, `guard` file safety, `ui` panels and menus, `ruler` rulers and dragging edges, `draw` pages and printing, `browse` file window, `app` commands, `main` window
+and input. For the Excel side: `cells` `formula` `eval` `funcs` `fx_…` `numbers` the
+engine, `xlsx_…` `xls_in` `csv` its files, `edit` `change` `tools` `things` `rules` changes and undo, `grid`
+`chart` `board` `sheet_…` the screen, keys and commands. The word list comes from the English spelling file that ships with the Vim editor.
 
 ## Building it
 You need Linux or WSL with [Blood](https://github.com/anomalyco/blood) 0.0.20, and the Windows import
@@ -134,7 +177,7 @@ not `/opt/blood/winlibs-gui`. Then, in this folder:
     blood test
     bash release.sh
 
-`release.sh` puts the finished `Blood Writer.exe`, with its logo inside, in `release/`. The logo is added
+`release.sh` puts the finished `RedInk Office.exe`, with its logo inside, in `release/`. The logo is added
 by `brand`, a second small program in this folder. The release is built with short file, namespace and
 function names, because every function's name is stored in the program.
 
@@ -146,5 +189,5 @@ Made with [Blood](https://github.com/anomalyco/blood) by Anomaly. The English wo
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Licence
-Blood Writer is free to use, change and share under the [MIT licence](LICENSE). The parts listed in
+RedInk Office is free to use, change and share under the [MIT licence](LICENSE). The parts listed in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) keep their own licences.

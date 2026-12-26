@@ -1,0 +1,123 @@
+/// Tests of the operations on whole lines, tables and pictures.
+namespace writer
+
+priv fn with_lines(t: str) -> Doc {
+    let d = Doc.blank()
+    d.insert_plain(to16(t))
+    d
+}
+
+priv fn lines_of(d: Doc) -> str {
+    let o = ""
+    for p in 0..d.body() {
+        if p > 0 { o.push("|") }
+        o.push(from16(d.paras[p].text))
+    }
+    o
+}
+
+priv fn pick(mut d: Doc, a: u64, b: u64) { d.sel = Sel { a: Pos { p: a, i: 0 }, b: Pos { p: b, i: d.paras[b].text.len() } } }
+
+test "whole lines move, double, join and go" {
+    let d = with_lines("one\ntwo\nthree\nfour")
+    pick(mut d, 1, 1)
+    assert d.move_paras(true)
+    assert lines_of(d) == "two|one|three|four"
+    assert !d.move_paras(true)
+    assert d.move_paras(false)
+    assert lines_of(d) == "one|two|three|four"
+    assert d.double_paras()
+    assert lines_of(d) == "one|two|two|three|four"
+    assert d.drop_para()
+    assert lines_of(d) == "one|two|three|four"
+    pick(mut d, 0, 3)
+    assert d.join_paras()
+    assert lines_of(d) == "one two three four"
+    let _ = d.undo_step()
+    assert lines_of(d) == "one|two|three|four"
+    pick(mut d, 0, 3)
+    assert d.drop_para()
+    assert lines_of(d) == ""
+    for _ in 0..9u32 { let _ = d.undo_step() }
+    for _ in 0..9u32 { let _ = d.redo_step() }
+    assert lines_of(d) == ""
+}
+
+test "tidying takes out what is spare" {
+    let d = with_lines("  a  b \n\na  b\nc\nc\n\nend")
+    assert d.tidy(1) > 0
+    assert lines_of(d) == "a b||a b|c|c||end"
+    assert d.tidy(0) == 2
+    assert lines_of(d) == "a b|a b|c|c|end"
+    assert d.tidy(2) == 2
+    assert lines_of(d) == "a b|c|end"
+    pick(mut d, 0, 2)
+    assert d.tidy(3) == 3
+    assert lines_of(d) == "end|c|a b"
+}
+
+test "lines become a table and go back, sorted and added up" {
+    let d = with_lines("Name\tSum\nRice\t10\nTea\t2\nOil\t30")
+    pick(mut d, 0, 3)
+    assert d.to_table()
+    assert d.paras[0].f.cols == 2 && d.paras[7].f.row == 3
+    d.sel = both(3, 0)
+    assert d.sort_table(false)
+    assert lines_of(d) == "Name|Sum|Tea|2|Rice|10|Oil|30|"
+    assert d.sort_table(true)
+    assert lines_of(d) == "Name|Sum|Oil|30|Rice|10|Tea|2|"
+    d.sel = both(7, 0)
+    assert (d.table_sum() ?? 0.0) == 40.0
+    assert d.stripe(0x3F51B5)
+    assert d.paras[0].f.fill == 0x3F51B5
+    assert d.table_to_text()
+    assert lines_of(d) == "Name\tSum|Oil\t30|Rice\t10|Tea\t2|"
+}
+
+test "quotes, tick boxes, whole words and sentences" {
+    let d = with_lines("He said \"yes\" and 'no'. The cat sat; a category! Done")
+    assert d.set_quotes(true) == 4
+    assert lines_of(d).contains("“yes” and ‘no’")
+    assert d.set_quotes(false) == 4
+    assert d.sentences() == 3
+    assert d.mark_hits(to16("cat"), false, .None) == 2
+    d.whole = true
+    assert d.mark_hits(to16("cat"), false, .Some(0xFFFF00)) == 1
+    d.tick()
+    assert lines_of(d).starts_with("☐ He")
+    d.tick()
+    assert lines_of(d).starts_with("☑ He")
+    d.sel = both(0, 30)
+    d.pick_sentence()
+    assert from16(plain_text(d.copy_sel())).starts_with("The cat")
+}
+
+test "a picture turned four times is itself" {
+    let p = Picture { w: 3, h: 2, px: [1, 2, 3, 4, 5, 6] }
+    let q = changed_picture(p, W_TURN_RIGHT)
+    assert q.w == 2 && q.h == 3 && q.px[0] == 4 && q.px[1] == 1
+    for _ in 0..3u32 { q = changed_picture(q, W_TURN_RIGHT) }
+    assert q.px == p.px
+    assert changed_picture(changed_picture(p, W_FLIP), W_FLIP).px == p.px
+    assert changed_picture(changed_picture(p, W_TURN_LEFT), W_TURN_RIGHT).px == p.px
+}
+
+test "ready-made pages read well" {
+    for m in MADE {
+        let d = read_md(std.bytes.of_str(m.1))
+        assert d.body() > 3
+        assert !lines_of(d).contains("**")
+    }
+}
+
+test "files that are programs are turned away" {
+    let e = Vec.zeroed_u8(200)
+    e[0] = 'M'
+    e[1] = 'Z'
+    e[60] = 100
+    e[100] = 'P'
+    e[101] = 'E'
+    assert unsafe_file(e) != ""
+    assert unsafe_file(std.bytes.of_str("MZ is how this ordinary letter begins, and it goes on for more than sixty-four letters here.")) == ""
+    assert unsafe_file(std.bytes.of_str("%PDF-1.4")) != ""
+}

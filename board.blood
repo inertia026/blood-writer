@@ -1,0 +1,820 @@
+/// The sheet on screen: what it remembers, where things are, and drawing all of it.
+namespace writer
+
+/// What the mouse is dragging on a sheet.
+@derive(Copy, Eq)
+pub enum Pull { None, Cells, Cols, Rows, Fill, ColEdge, RowEdge, Across, Text, Move, Size, Point, Tab, Carry }
+
+pub struct Board {
+    w: calc.Work
+    path: str = ""
+    /// The kind of file: 0 XLSX, 1 CSV, 2 TSV.
+    kind: u32 = 0
+    zoom: i32 = 100
+    /// How far the part that is not frozen is scrolled, in pixels.
+    x: f64 = 0.0
+    y: f64 = 0.0
+    lay: Lay
+    lay_key: (u64, i32, i32, u32)
+    rules: calc.RuleBook
+    /// Shows formulas in place of their results.
+    formulas: bool = false
+    shots: u64 = 0
+    fill: u32 = 0xFFFF00
+    /// The filter's column being looked at, counted from its first, and its values.
+    filter_col: u32 = 0
+    choices: Vec<(str, bool)> = []
+    /// What is typed in the search box of a filter's list.
+    sought: Vec<u16> = []
+    /// The menu line that was chosen, for menus whose lines share a command.
+    picked: str = ""
+    /// The cell under the mouse.
+    over: (u32, u32)
+    /// How to search: whole cells only, and in formulas rather than results.
+    entire: bool = false
+    in_formulas: bool = false
+
+    // Typing in a cell.
+    on: bool = false
+    text: Input
+    /// Whether arrows move in the text, as after F2, or end the typing.
+    inside: bool = false
+    /// Whether the caret is in the bar above rather than the cell.
+    in_bar: bool = false
+    /// The reference being pointed at: its place in the text and the cells.
+    ref_at: (u64, u64)
+    ref_on: bool = false
+    ref_sheet: u32 = 0
+    ref_zone: calc.Zone
+    /// The sheet and cell being typed in, which stay while another sheet is on show.
+    home: (u32, u32, u32)
+    /// Names of functions that fit what is typed, and the one picked.
+    hints: Vec<u32> = []
+    hint: i32 = 0
+    /// The text before typing started, and the block of a formula that fills several cells.
+    was: str = ""
+    whole: Option<calc.Zone> = .None
+
+    pull: Pull = .None
+    pull_r: u32 = 0
+    pull_c: u32 = 0
+    pull_at: i32 = 0
+    pull_to: i32 = 0
+    fill_to: calc.Zone
+    fill_from: calc.Zone
+    /// The far corner of the block being selected.
+    far: (u32, u32)
+    /// The picture or chart selected.
+    float: Option<u64> = .None
+    float_seat: calc.Seat
+    grab: Point = Point {}
+    /// The first sheet tab on show.
+    tab0: u32 = 0
+    tally: calc.Tally
+    tally_key: u64 = 0
+    pics: Vec<Picture> = []
+    /// Drawn pictures and charts: which, width, height, the workbook's age.
+    drawn: Vec<(u64, i32, i32, u32, Picture)> = []
+    painter: Option<calc.Look> = .None
+    fits: (u32, u32)
+}
+
+pub fn Board.of(move w: calc.Work) -> Board { Board { w: move w, text: Input { t: [] }, lay: Lay {}, rules: calc.RuleBook {}, ref_zone: calc.Zone {}, fill_to: calc.Zone {}, fill_from: calc.Zone {}, float_seat: calc.Seat {}, tally: calc.Tally {}, lay_key: (0, 0, 0, 0), over: (0, 0), ref_at: (0, 0), home: (0, 0, 0), far: (0, 0), fits: (0, 0) } }
+
+// ---- Where things are ------------------------------------------------------------------------
+
+pub const BAR: i32 = 34
+pub const HEADS: i32 = 22
+pub const SHEETS: i32 = 30
+
+pub fn App.sheet_sc(a: App) -> f64 { a.k.zoom.to_f64() * a.dpi.to_f64() / 9600.0 }
+
+/// Top of the column letters.
+pub fn App.bar_low(a: App) -> i32 { if a.focus_mode { 0 } else { a.top() + a.px(BAR) } }
+
+/// The corner of the cells and their far edges on screen.
+pub fn App.cells_box(a: App) -> Rect {
+    let heads = a.k.w.sheet().heads
+    let sc = std.f64.max(a.sheet_sc(), a.dpi.to_f64() / 192.0)
+    let digits: i32 = 3
+    let far = a.k.lay.row(a.k.y + a.h.to_f64()) + 1
+    if far > 999 { digits = 4 }
+    if far > 9999 { digits = 5 }
+    if far > 99999 { digits = 6 }
+    if far > 999999 { digits = 7 }
+    let l = a.left() + (if heads { near((digits * 7 + 14).to_f64() * std.f64.min(sc, a.dpi.to_f64() / 64.0)) } else { 0 })
+    let t = a.bar_low() + (if heads { near(HEADS.to_f64() * std.f64.min(sc, a.dpi.to_f64() / 64.0)) } else { 0 })
+    Rect { l, t, r: std.num.max(a.w - a.px(14), l + 10), b: std.num.max(a.bottom() - (if a.focus_mode { a.px(14) } else { a.px(SHEETS) }), t + 10) }
+}
+
+/// Works out rows' and columns' places again if anything moved.
+pub fn App.lay_sheet(mut a: App) needs { Measure } {
+    let key = (a.k.w.b.age.to_u64(), a.k.zoom, a.dpi, a.k.w.id())
+    if a.k.lay_key == key { return }
+    a.fit_rows()
+    a.k.lay = lay_of(a.k.w.sheet(), a.sheet_sc(), true)
+    a.k.lay_key = (a.k.w.b.age.to_u64(), a.k.zoom, a.dpi, a.k.w.id())
+}
+
+/// The size of the part of the sheet that stays put.
+pub fn App.froze(a: App) -> (f64, f64) {
+    let s = a.k.w.sheet()
+    (a.k.lay.x(s.froze_c), a.k.lay.y(s.froze_r))
+}
+
+/// A column's left edge on screen.
+pub fn App.col_x(a: App, c: u32) -> i32 {
+    let x = a.k.lay.x(c)
+    a.cells_box().l + near(if c < a.k.w.sheet().froze_c { x } else { x - a.k.x })
+}
+
+pub fn App.row_y(a: App, r: u32) -> i32 {
+    let y = a.k.lay.y(r)
+    a.cells_box().t + near(if r < a.k.w.sheet().froze_r { y } else { y - a.k.y })
+}
+
+/// The cell under a point; points past the edges give the nearest.
+pub fn App.cell_at(a: App, x: i32, y: i32) -> (u32, u32) {
+    let q = a.cells_box()
+    let (fx, fy) = a.froze()
+    let dx = std.num.max(x - q.l, 0).to_f64()
+    let dy = std.num.max(y - q.t, 0).to_f64()
+    (a.k.lay.row(if dy < fy { dy } else { dy + a.k.y }), a.k.lay.col(if dx < fx { dx } else { dx + a.k.x }))
+}
+
+/// A block's rectangle on screen, however far it reaches.
+pub fn App.zone_box(a: App, z: calc.Zone) -> Rect {
+    let q = a.cells_box()
+    let (l, t) = (a.col_x(z.c0), a.row_y(z.r0))
+    let s = a.k.w.sheet()
+    let r = if z.c1 < s.froze_c { q.l + near(a.k.lay.x(z.c1 + 1)) } else { q.l + near(a.k.lay.x(z.c1 + 1) - a.k.x) }
+    let b = if z.r1 < s.froze_r { q.t + near(a.k.lay.y(z.r1 + 1)) } else { q.t + near(a.k.lay.y(z.r1 + 1) - a.k.y) }
+    // The scrolled part starts no further left than the frozen one ends.
+    let (fx, fy) = a.froze()
+    Rect { l: if z.c0 >= s.froze_c { std.num.max(l, q.l + near(fx) - 4000) } else { l }, t: if z.r0 >= s.froze_r { std.num.max(t, q.t + near(fy) - 4000) } else { t }, r: std.num.min(r, q.r + 4000), b: std.num.min(b, q.b + 4000) }
+}
+
+/// How far the sheet can be scrolled with the bars: what is used and a little more.
+pub fn App.reach(a: App) -> (f64, f64) {
+    let q = a.cells_box()
+    let f = a.froze()
+    let w = std.f64.max(a.k.lay.x(a.k.w.c.cols + 3), a.k.x + q.w().to_f64()) - q.w().to_f64()
+    let h = std.f64.max(a.k.lay.y(a.k.w.c.rows + 12), a.k.y + q.h().to_f64()) - q.h().to_f64()
+    let _ = f
+    (std.f64.max(w, 0.0), std.f64.max(h, 0.0))
+}
+
+/// The scroll thumbs: start and length, down and across.
+pub fn App.sheet_thumbs(a: App) -> ((i32, i32), (i32, i32)) {
+    let q = a.cells_box()
+    let m = a.reach()
+    let down: (i32, i32) = if m.1 <= 0.0 { (0, 0) } else {
+        let n = std.num.max((q.h().to_f64() * q.h().to_f64() / (q.h().to_f64() + m.1)).to_i32(), a.px(30))
+        (q.t + ((q.h() - n).to_f64() * std.f64.min(a.k.y / m.1, 1.0)).to_i32(), n)
+    }
+    let z = a.across_box()
+    let side: (i32, i32) = if m.0 <= 0.0 || z.w() < a.px(60) { (0, 0) } else {
+        let n = std.num.max((z.w().to_f64() * q.w().to_f64() / (q.w().to_f64() + m.0)).to_i32(), a.px(30))
+        (z.l + ((z.w() - n).to_f64() * std.f64.min(a.k.x / m.0, 1.0)).to_i32(), n)
+    }
+    (down, side)
+}
+
+/// Where the bar for scrolling sideways is: the right third of the row of sheet names.
+pub fn App.across_box(a: App) -> Rect {
+    let q = a.cells_box()
+    let w = std.num.min((a.w - a.left()) * 36 / 100, a.px(420))
+    Rect { l: q.r - w, t: q.b, r: q.r, b: q.b + (if a.focus_mode { a.px(14) } else { a.px(SHEETS) }) }
+}
+
+pub fn App.scroll_sheet(mut a: App, x: f64, y: f64) needs { Win, Measure } {
+    let q = a.cells_box()
+    let f = a.froze()
+    let most_x = std.f64.max(a.k.lay.x(calc.COLS) - q.w().to_f64(), 0.0)
+    let most_y = std.f64.max(a.k.lay.y(calc.ROWS) - q.h().to_f64(), 0.0)
+    let _ = f
+    a.k.x = std.f64.clamp(x.round(), 0.0, most_x)
+    a.k.y = std.f64.clamp(y.round(), 0.0, most_y)
+    a.repaint()
+}
+
+/// Brings a cell into view.
+pub fn App.show_cell(mut a: App, r: u32, c: u32) needs { Win, Measure } {
+    a.lay_sheet()
+    let q = a.cells_box()
+    let (fx, fy) = a.froze()
+    let s = a.k.w.sheet()
+    let (sr, sc) = (s.froze_r, s.froze_c)
+    let z = a.k.w.sheet().block(r, c)
+    let (x, y) = (a.k.x, a.k.y)
+    if c >= sc {
+        let (l, e) = (a.k.lay.x(c), a.k.lay.x(z.c1 + 1))
+        if e - x > q.w().to_f64() { x = e - q.w().to_f64() }
+        if l - x < fx { x = l - fx }
+    }
+    if r >= sr {
+        let (t, e) = (a.k.lay.y(r), a.k.lay.y(z.r1 + 1))
+        if e - y > q.h().to_f64() { y = e - q.h().to_f64() }
+        if t - y < fy { y = t - fy }
+    }
+    a.scroll_sheet(x, y)
+}
+
+/// Rows as tall as their text needs, where no height is set.
+pub fn App.fit_rows(mut a: App) needs { Measure } {
+    let id = a.k.w.id()
+    if a.k.fits == (a.k.w.b.age, id) { return }
+    a.k.fits = (a.k.w.b.age, id)
+    let usual = (a.k.w.sheet().def_h + 7) / 15
+    let left: u32 = 60000
+    for r in 0..a.k.w.sheet().rows.len() {
+        let w = a.k.w.sheet().rows[r]
+        if w.h != 0 || w.hide || w.sift { continue }
+        let most: f64 = 0.0
+        for i in 0..a.k.w.sheet().rows[r].cells.len() {
+            let k = a.k.w.sheet().rows[r].cells[i]
+            let look = a.k.w.b.look(k.look)
+            let turned = look.turn != 0
+            let wrap = look.flags & calc.WRAP != 0 || look.across == 5
+            if !wrap && !turned && look.size == 1100 { continue }
+            if k.f == 0 && (k.v is .Empty) {
+                // An empty cell keeps room for its letters too.
+                if look.size > 1100 { most = std.f64.max(most, line_high(look.size)) }
+                continue
+            }
+            let one = line_high(look.size)
+            if (wrap || turned) && left > 0 {
+                let col = k.col
+                left -= 1
+                let z = if a.k.w.sheet().merges.len() > 0 { a.k.w.sheet().block(r.to_u32(), col) } else { calc.zone_of(id, r.to_u32(), col) }
+                if !z.one() { continue }
+                let v = a.k.w.c.fetch(a.k.w.b, id, r.to_u32(), col)
+                let words = v is .Text(_)
+                let s = a.k.w.shown(r.to_u32(), col)
+                let face = a.sheet_face(look)
+                let px = look.size.to_f64() / 75.0
+                if turned {
+                    let tall = if look.turn == 255 { scalars(s).len().to_f64() * one } else { a.l.fonts.wide(face, px, s) * (look.turn.to_f64() * 0.01745329).sin().abs() + one * (look.turn.to_f64() * 0.01745329).cos().abs() + 4.0 }
+                    most = std.f64.max(most, std.f64.min(tall, 546.0))
+                } else if words {
+                    let n = a.wrapped(face, px, s, std.f64.max(a.k.w.sheet().col_w(col).to_f64() - 5.0 - look.indent.to_f64() * 9.0, 8.0)).len()
+                    most = std.f64.max(most, std.f64.min(one * n.to_f64(), 546.0))
+                } else { most = std.f64.max(most, one) }
+            } else { most = std.f64.max(most, one) }
+        }
+        let fit = if most.to_u32() > usual { most.to_u32() } else { 0 }
+        if a.k.w.sheet().rows[r].fit != fit {
+            let at = a.k.w.at.at.to_u64()
+            a.k.w.b.sheets[at].rows[r].fit = fit
+        }
+    }
+}
+
+/// The width a column needs for what is in it, in pixels at 96 dots an inch.
+pub fn App.best_width(mut a: App, c: u32, r0: u32, r1: u32) -> u32 needs { Measure } {
+    let most: f64 = 0.0
+    let id = a.k.w.id()
+    let left: u32 = 20000
+    for r in r0..std.num.min(r1 + 1, a.k.w.c.rows) {
+        if left == 0 { break }
+        let z = if a.k.w.sheet().merges.len() > 0 { a.k.w.sheet().block(r, c) } else { calc.zone_of(id, r, c) }
+        if z.c0 != z.c1 { continue }
+        let v = a.k.w.c.fetch(a.k.w.b, id, r, c)
+        if v is .Empty { continue }
+        left -= 1
+        let look = a.k.w.b.look(a.k.w.sheet().look_at(r, c))
+        let face = a.sheet_face(look)
+        for t in pieces(a.k.w.shown(r, c), '\n') { most = std.f64.max(most, a.l.fonts.wide(face, look.size.to_f64() / 75.0, t) + 7.0 + look.indent.to_f64() * 9.0) }
+    }
+    if most == 0.0 { 0 } else { std.num.clamp(most.to_u32() + 1, 8, 1800) }
+}
+
+/// What the name box says: the selection's own name if it has one, or its place.
+priv fn App.place_name(a: App) -> str {
+    if a.k.float is .Some(i) { return if i < a.k.w.sheet().floats.len() && a.k.w.sheet().floats[i].chart is .Some(_) { "Chart" } else { "Picture" } }
+    let z = a.k.w.zone()
+    if (a.drag == Drag.Sheet && a.k.pull == Pull.Cells) && !z.one() && a.k.w.sheet().block(z.r0, z.c0) != z { return "${z.h()} × ${z.w()}" }
+    for n in a.k.w.b.names { if n.ex is .Ref(q) && !n.hide && q.s == z.s && q.r0 == z.r0 && q.c0 == z.c0 && q.r1 == z.r1 && q.c1 == z.c1 && !n.name.starts_with("_") { return n.name.clone() } }
+    calc.cell_name(a.k.w.at.r, a.k.w.at.c)
+}
+
+// ---- Drawing ---------------------------------------------------------------------------------
+
+/// The colours references get while a formula is typed.
+pub const TINTS: [u32; 7] = [0x3B6FF5, 0xE5484D, 0x8B5CF6, 0x1FA971, 0xD946A8, 0xF08A24, 0x14A3B8]
+
+pub fn App.draw_board(mut a: App) needs { Win, Measure } {
+    a.lay_sheet()
+    if a.typing_in != .Some(F_CELL) { a.fields[F_CELL.to_u64()] = Input.of(a.place_name()) }
+    let t = a.theme()
+    a.cv.clip = Rect { l: 0, t: 0, r: a.w, b: a.h }
+    let q = a.cells_box()
+    let grid = a.k.w.sheet().lines
+    a.k.w.ready_rules(mut a.k.rules)
+    let (fx, fy) = a.froze()
+    let (sr, sc) = (a.k.w.sheet().froze_r, a.k.w.sheet().froze_c)
+    a.cv.fill(Rect { l: a.left(), t: 0, r: a.w, b: a.bottom() }, t.panel)
+    let l = std.mem.replace(mut a.k.lay, Lay {})
+    let (x, y) = (q.l.to_f64() - a.k.x, q.t.to_f64() - a.k.y)
+    let (ex, ey) = (q.l + near(fx), q.t + near(fy))
+    let last_r = l.row(a.k.y + q.h().to_f64())
+    let last_c = l.col(a.k.x + q.w().to_f64())
+    let from_r = std.num.max(l.row(a.k.y + fy), sr)
+    let from_c = std.num.max(l.col(a.k.x + fx), sc)
+    let id = a.k.w.id()
+    a.draw_cells(l, Pane { ox: x, oy: y, clip: Rect { l: ex, t: ey, r: q.r, b: q.b }, grid }, calc.Zone { s: id, r0: from_r, c0: from_c, r1: std.num.max(last_r, from_r), c1: std.num.max(last_c, from_c) })
+    if sc > 0 { a.draw_cells(l, Pane { ox: q.l.to_f64(), oy: y, clip: Rect { l: q.l, t: ey, r: ex, b: q.b }, grid }, calc.Zone { s: id, r0: from_r, c0: 0, r1: std.num.max(last_r, from_r), c1: sc - 1 }) }
+    if sr > 0 { a.draw_cells(l, Pane { ox: x, oy: q.t.to_f64(), clip: Rect { l: ex, t: q.t, r: q.r, b: ey }, grid }, calc.Zone { s: id, r0: 0, c0: from_c, r1: sr - 1, c1: std.num.max(last_c, from_c) }) }
+    if sr > 0 && sc > 0 { a.draw_cells(l, Pane { ox: q.l.to_f64(), oy: q.t.to_f64(), clip: Rect { l: q.l, t: q.t, r: ex, b: ey }, grid }, calc.Zone { s: id, r0: 0, c0: 0, r1: sr - 1, c1: sc - 1 }) }
+    a.k.lay = move l
+    if sc > 0 { a.cv.fill(Rect { l: ex - 1, t: q.t, r: ex, b: q.b }, 0x8A94A8) }
+    if sr > 0 { a.cv.fill(Rect { l: q.l, t: ey - 1, r: q.r, b: ey }, 0x8A94A8) }
+    let old = a.cv.limit(q)
+    a.draw_buttons()
+    a.draw_floats()
+    a.draw_marks()
+    a.cv.clip = old
+    if a.k.w.sheet().heads { a.draw_heads(q, from_r, last_r, from_c, last_c) }
+    a.draw_sheet_tabs()
+    if !a.focus_mode { a.draw_formula_bar() }
+    if a.k.on { a.draw_typing() }
+    let th = a.sheet_thumbs()
+    let grip = mix(t.panel, if is_dark(t.panel) { 0xFFFFFF } else { 0 }, 70)
+    if th.0.1 > 0 { a.cv.round(Rect { l: a.w - a.px(11), t: th.0.0 + 2, r: a.w - a.px(4), b: th.0.0 + th.0.1 - 2 }, a.px(4), grip, grip) }
+    let z = a.across_box()
+    if th.1.1 > 0 {
+        let m = (z.t + z.b) / 2
+        a.cv.round(Rect { l: th.1.0 + 2, t: m - a.px(3), r: th.1.0 + th.1.1 - 2, b: m + a.px(4) }, a.px(4), grip, grip)
+    }
+}
+
+/// The letters over the columns and the numbers beside the rows.
+priv fn App.draw_heads(mut a: App, q: Rect, r0: u32, r1: u32, c0: u32, c1: u32) needs { Measure } {
+    let t = a.theme()
+    let top = a.bar_low()
+    let left = a.left()
+    let back = mix(t.panel, t.edge, 90)
+    a.cv.fill(Rect { l: left, t: top, r: q.r, b: q.t }, back)
+    a.cv.fill(Rect { l: left, t: q.t, r: q.l, b: q.b }, back)
+    let size = std.num.clamp((q.t - top) * 96 / a.dpi * 12 / 22, 7, 15)
+    let zones = a.k.w.zones()
+    let (sr, sc) = (a.k.w.sheet().froze_r, a.k.w.sheet().froze_c)
+    let old = a.cv.limit(Rect { l: q.l, t: top, r: q.r, b: q.t })
+    let f = a.froze()
+    for pass in 0..2u32 {
+        let (from, to) = if pass == 0 { (c0, c1 + 1) } else { (0u32, sc) }
+        if pass == 1 && sc > 0 { a.cv.fill(Rect { l: q.l, t: top, r: q.l + near(f.0), b: q.t }, back) }
+        for c in from..to {
+            let (l, r) = (a.col_x(c), a.col_x(c + 1))
+            if c + 1 == sc { r = q.l + near(a.k.lay.x(sc)) }
+            if r <= l { continue }
+            let (some, full) = (false, false)
+            for z in zones { if c >= z.c0 && c <= z.c1 {
+                some = true
+                if z.all_rows() { full = true }
+            } }
+            let b = Rect { l, t: top, r, b: q.t }
+            if some {
+                let shade = if full { t.accent } else { mix(back, t.accent, 70) }
+                a.cv.fill(b, shade)
+            }
+            a.label(b, size, some, 1, calc.col_name(c), if full { 0xFFFFFF } else if some { t.ink } else { t.dim })
+            a.cv.fill(Rect { l: r - 1, ..b }, mix(back, t.dim, 90))
+            if some { a.cv.fill(Rect { t: q.t - a.px(2), ..b }, t.accent) }
+        }
+    }
+    a.cv.clip = old
+    old = a.cv.limit(Rect { l: left, t: q.t, r: q.l, b: q.b })
+    for pass in 0..2u32 {
+        let (from, to) = if pass == 0 { (r0, r1 + 1) } else { (0u32, sr) }
+        if pass == 1 && sr > 0 { a.cv.fill(Rect { l: left, t: q.t, r: q.l, b: q.t + near(f.1) }, back) }
+        for r in from..to {
+            let (y, b) = (a.row_y(r), a.row_y(r + 1))
+            if r + 1 == sr { b = q.t + near(a.k.lay.y(sr)) }
+            if b <= y { continue }
+            let (some, full) = (false, false)
+            for z in zones { if r >= z.r0 && r <= z.r1 {
+                some = true
+                if z.all_cols() { full = true }
+            } }
+            let k = Rect { l: left, t: y, r: q.l, b }
+            if some {
+                let shade = if full { t.accent } else { mix(back, t.accent, 70) }
+                a.cv.fill(k, shade)
+            }
+            let no = r + 1
+            let sifted = r.to_u64() < a.k.w.sheet().rows.len() && a.k.w.sheet().filter is .Some(g) && g.rules.len() > 0 && g.zone.r0 < r && g.zone.r1 >= r
+            if b - y > a.px(6) { a.label(k, size, some, 1, "$no", if full { 0xFFFFFF } else if some { t.ink } else if sifted { 0x3B6FF5 } else { t.dim }) }
+            a.cv.fill(Rect { t: b - 1, ..k }, mix(back, t.dim, 90))
+            if some { a.cv.fill(Rect { l: q.l - a.px(2), ..k }, t.accent) }
+        }
+    }
+    a.cv.clip = old
+    let corner = Rect { l: left, t: top, r: q.l, b: q.t }
+    a.cv.fill(corner, back)
+    a.cv.fill(Rect { t: q.t - 1, ..corner }, mix(back, t.dim, 90))
+    a.cv.fill(Rect { l: q.l - 1, ..corner }, mix(back, t.dim, 90))
+    let n = std.num.min(corner.h(), corner.w()) / 2
+    for i in 0..n { a.cv.fill(Rect { l: corner.r - a.px(4) - i, t: corner.b - a.px(4) - (n - i), r: corner.r - a.px(3) - i, b: corner.b - a.px(4) }, mix(back, t.dim, 110)) }
+}
+
+/// Filter and list buttons, marks for notes, and lines round what was copied.
+priv fn App.draw_buttons(mut a: App) needs { Measure } {
+    let t = a.theme()
+    for k in a.sheet_buttons() {
+        let q = k.1
+        a.cv.round(q, a.px(3), 0xF4F6FB, 0xF4F6FB)
+        a.cv.ring(q, a.px(3), 1.0, if k.0 == 1 { t.accent } else { 0xB8C0D0 })
+        a.sheet_arrow(q, if k.0 == 1 { t.accent } else { 0x4A5470 }, k.0 == 1)
+    }
+    for i in 0..a.k.w.sheet().notes.len() {
+        let (r, c) = (a.k.w.sheet().notes[i].r, a.k.w.sheet().notes[i].c)
+        let q = a.zone_box(a.k.w.sheet().block(r, c))
+        let n = a.px(6)
+        if q.w() > n { for y in 0..n { a.cv.fill(Rect { l: q.r - 1 - n + y, t: q.t + y, r: q.r - 1, b: q.t + y + 1 }, 0xE5484D) } }
+    }
+}
+
+priv fn App.sheet_arrow(mut a: App, q: Rect, ink: u32, funnel: bool) {
+    let m = (q.l + q.r) / 2
+    let n = std.num.max(q.w() / 4, 2)
+    let y = (q.t + q.b) / 2 - n / 2
+    for i in 0..n { a.cv.fill(Rect { l: m - n + i, t: y + i, r: m + n - i, b: y + i + 1 }, ink) }
+    if funnel { a.cv.fill(Rect { l: m - 1, t: y, r: m + 1, b: q.b - 2 }, ink) }
+}
+
+/// Buttons in cells: 0 filter, 1 filter with a rule, 2 a list to choose from. Each with its cell.
+pub fn App.sheet_buttons(a: App) -> Vec<(u32, Rect, u32, u32)> {
+    let out: Vec<(u32, Rect, u32, u32)> = []
+    let n = std.num.clamp(near(18.0 * a.sheet_sc()), 10, 48)
+    if a.k.w.sheet().filter is .Some(f) {
+        let y0 = a.row_y(f.zone.r0)
+        for c in f.zone.c0..std.num.min(f.zone.c1 + 1, f.zone.c0 + 500) {
+            if a.k.w.sheet().col_w(c) == 0 { continue }
+            let q = a.zone_box(calc.zone_of(f.zone.s, f.zone.r0, c))
+            if q.h() < 6 || q.r < 0 || q.l > a.w { continue }
+            let on = false
+            for g in f.rules { if g.col == c - f.zone.c0 { on = true } }
+            out.push((if on { 1 } else { 0 }, Rect { l: q.r - n - 2, t: q.b - n - 2, r: q.r - 2, b: q.b - 2 }, f.zone.r0, c))
+        }
+        let _ = y0
+    }
+    if !a.k.on {
+        if a.k.w.check_at(a.k.w.at.r, a.k.w.at.c) is .Some(i) {
+            if a.k.w.sheet().checks[i].kind == 3 {
+                let q = a.zone_box(a.k.w.sheet().block(a.k.w.at.r, a.k.w.at.c))
+                out.push((2, Rect { l: q.r + 1, t: q.b - n - 2, r: q.r + n + 1, b: q.b - 2 }, a.k.w.at.r, a.k.w.at.c))
+            }
+        }
+    }
+    out
+}
+
+/// The selection, the handle that fills, and what was copied.
+priv fn App.draw_marks(mut a: App) needs { Win } {
+    let ink = a.theme().accent
+    let q = a.cells_box()
+    if a.k.on && a.k.text.t.len() > 0 && a.k.text.t[0] == '=' {
+        let l = a.k.refs()
+        for i in 0..l.len() {
+            let z = l[i].2
+            if z.s != a.k.w.id() { continue }
+            let b = a.zone_box(z)
+            let c = TINTS[i % 7]
+            a.cv.tint(b, c, 26)
+            a.cv.frame(b, std.num.max(a.px(1), 2), c)
+        }
+        return
+    }
+    let zones = a.k.w.zones()
+    let many = zones.len() > 1
+    let cell = a.zone_box(a.k.w.sheet().block(a.k.w.at.r, a.k.w.at.c))
+    if a.k.float is .None {
+        for z in zones {
+            let b = a.zone_box(z)
+            let single = a.k.w.sheet().block(z.r0, z.c0) == z
+            if !single || many {
+                // All but the cell being typed in is shaded.
+                let old = a.cv.clip
+                if cell.l < b.r && cell.r > b.l && cell.t < b.b && cell.b > b.t {
+                    a.cv.tint(Rect { b: cell.t, ..b }, ink, 38)
+                    a.cv.tint(Rect { t: cell.b, ..b }, ink, 38)
+                    a.cv.tint(Rect { l: b.l, t: std.num.max(cell.t, b.t), r: cell.l, b: std.num.min(cell.b, b.b) }, ink, 38)
+                    a.cv.tint(Rect { l: cell.r, t: std.num.max(cell.t, b.t), r: b.r, b: std.num.min(cell.b, b.b) }, ink, 38)
+                } else { a.cv.tint(b, ink, 38) }
+                a.cv.clip = old
+            }
+            let w = std.num.max(a.px(2), 2)
+            let o = Rect { l: b.l - 1, t: b.t - 1, r: b.r, b: b.b }
+            if many { a.cv.frame(o, 1, ink) } else {
+                a.cv.frame(o, w, ink)
+                let n = a.px(4)
+                let g = Rect { l: o.r - n, t: o.b - n, r: o.r + n / 2 + 1, b: o.b + n / 2 + 1 }
+                a.cv.fill(Rect { l: g.l - 1, t: g.t - 1, r: g.r + 1, b: g.b + 1 }, 0xFFFFFF)
+                a.cv.fill(g, ink)
+            }
+        }
+        if many { a.cv.frame(Rect { l: cell.l - 1, t: cell.t - 1, r: cell.r, b: cell.b }, std.num.max(a.px(1), 1), ink) }
+    }
+    if a.k.pull == Pull.Fill || a.k.pull == Pull.Carry { a.dashed(a.zone_box(a.k.fill_to), ink) }
+    if a.k.w.clip is .Some(c) { if c.zone.s == a.k.w.id() { a.dashed(a.zone_box(c.zone), 0x1F6B45) } }
+    if a.k.pull == Pull.ColEdge { a.cv.fill(Rect { l: a.k.pull_to, t: q.t, r: a.k.pull_to + 1, b: q.b }, ink) }
+    if a.k.pull == Pull.RowEdge { a.cv.fill(Rect { l: q.l, t: a.k.pull_to, r: q.r, b: a.k.pull_to + 1 }, ink) }
+}
+
+priv fn App.dashed(mut a: App, q: Rect, ink: u32) {
+    let w = std.num.max(a.px(2), 2)
+    let step = a.px(5)
+    let v = std.num.max(q.l, 0)
+    while v < std.num.min(q.r, a.w) {
+        let e = std.num.min(v + step, q.r)
+        a.cv.fill(Rect { l: v, t: q.t - 1, r: e, b: q.t - 1 + w }, ink)
+        a.cv.fill(Rect { l: v, t: q.b - w, r: e, b: q.b }, ink)
+        v += step + a.px(3)
+    }
+    v = std.num.max(q.t, 0)
+    while v < std.num.min(q.b, a.h) {
+        let e = std.num.min(v + step, q.b)
+        a.cv.fill(Rect { l: q.l - 1, t: v, r: q.l - 1 + w, b: e }, ink)
+        a.cv.fill(Rect { l: q.r - w, t: v, r: q.r, b: e }, ink)
+        v += step + a.px(3)
+    }
+}
+
+/// The names of the sheets, each with its place, and the buttons beside them. Numbers from 9000 are
+/// buttons: 9000 new sheet, 9001 and 9002 to go along.
+pub fn App.tab_boxes(mut a: App) -> Vec<(u32, Rect)> needs { Measure } {
+    let out: Vec<(u32, Rect)> = []
+    if a.focus_mode { return out }
+    let q = a.cells_box()
+    let (t, b) = (q.b + a.px(2), q.b + a.px(SHEETS - 3))
+    let x = a.left() + a.px(6)
+    let end = a.across_box().l - a.px(12)
+    out.push((9001, Rect { l: x, t, r: x + a.px(20), b }))
+    out.push((9002, Rect { l: x + a.px(20), t, r: x + a.px(40), b }))
+    x += a.px(46)
+    let ui = a.ui_bold
+    for i in a.k.tab0..a.k.w.b.sheets.len().to_u32() {
+        if a.k.w.b.sheets[i.to_u64()].hide != 0 { continue }
+        let w = a.l.fonts.wide(ui, 12.0 * a.dpi.to_f64() / 96.0, a.k.w.b.sheets[i.to_u64()].name).to_i32() + a.px(26)
+        if x + w > end - a.px(28) && out.len() > 2 { break }
+        out.push((i, Rect { l: x, t, r: std.num.min(x + w, end), b }))
+        x += w + a.px(2)
+    }
+    out.push((9000, Rect { l: x + a.px(2), t, r: x + a.px(28), b }))
+    out
+}
+
+priv fn App.draw_sheet_tabs(mut a: App) needs { Measure } {
+    if a.focus_mode { return }
+    let t = a.theme()
+    let q = a.cells_box()
+    let strip = Rect { l: a.left(), t: q.b, r: a.w, b: a.bottom() }
+    a.cv.fill(strip, mix(t.panel, t.edge, 70))
+    a.cv.fill(Rect { b: q.b + 1, ..strip }, mix(t.edge, t.dim, 60))
+    let x0 = a.mouse
+    for k in a.tab_boxes() {
+        let hot = k.1.has(x0.x, x0.y) && a.dialog.ask == Ask.None && !a.menu_open
+        if k.0 >= 9000 {
+            if hot { a.cv.round(k.1, a.bend(6), t.card, t.card) }
+            a.label(k.1, if k.0 == 9000 { 17 } else { 12 }, false, 1, if k.0 == 9000 { "+" } else if k.0 == 9001 { "◂" } else { "▸" }, t.ink)
+            continue
+        }
+        let on = k.0 == a.k.w.at.at
+        let colour = a.k.w.b.sheets[k.0.to_u64()].tab
+        if on || hot {
+            a.cv.round(k.1, a.bend(7), t.card, t.card)
+            if on { a.cv.ring(k.1, a.bend(7), 1.0, t.accent) }
+        }
+        let name = a.k.w.b.sheets[k.0.to_u64()].name.clone()
+        a.label(k.1, 12, on, 1, name, if on { t.accent } else { t.ink })
+        if colour != calc.NONE { a.cv.round(Rect { l: k.1.l + a.px(8), t: k.1.b - a.px(4), r: k.1.r - a.px(8), b: k.1.b - a.px(1) }, 1, colour, colour) } else if on { a.cv.round(Rect { l: k.1.l + a.px(10), t: k.1.b - a.px(4), r: k.1.r - a.px(10), b: k.1.b - a.px(2) }, 1, t.accent, t.accent2) }
+    }
+}
+
+/// The box with the cell's name, the function button and the box with the cell's text.
+pub fn App.bar_boxes(a: App) -> (Rect, Rect, Rect) {
+    let l = a.left() + a.px(6)
+    let (t, b) = (a.top() + a.px(4), a.top() + a.px(BAR - 4))
+    (Rect { l, t, r: l + a.px(112), b }, Rect { l: l + a.px(116), t, r: l + a.px(144), b }, Rect { l: l + a.px(148), t, r: a.w - a.px(8), b })
+}
+
+priv fn App.draw_formula_bar(mut a: App) needs { Measure } {
+    let t = a.theme()
+    let (_, fx, box0) = a.bar_boxes()
+    a.cv.fill(Rect { l: a.left(), t: a.top(), r: a.w, b: a.bar_low() }, t.panel)
+    let hot = fx.has(a.mouse.x, a.mouse.y)
+    if hot { a.cv.round(fx, a.bend(6), t.card, t.card) }
+    a.label(fx, 14, true, 1, "fx", if hot { t.accent } else { t.dim })
+    // A long text opens the box downwards while it is typed.
+    a.cv.round(box0, a.bend(6), t.card, t.card)
+    a.cv.ring(box0, a.bend(6), if a.k.on && a.k.in_bar { 2.0 } else { 1.0 }, if a.k.on && a.k.in_bar { t.accent } else { t.edge })
+    if a.k.on { a.draw_input(Rect { l: box0.l + a.px(9), t: box0.t, r: box0.r - a.px(6), b: box0.b }, 13.0 * a.dpi.to_f64() / 96.0, t.ink, a.k.in_bar, false) } else if a.k.float is .None {
+        let s = a.k.w.typed(a.k.w.at.r, a.k.w.at.c)
+        let one = ""
+        for p in pieces(s, '\n') {
+            if one != "" { one.push(" ") }
+            one.push(p)
+        }
+        a.label(Rect { l: box0.l + a.px(9), r: box0.r - a.px(6), ..box0 }, 13, false, 0, one, t.ink)
+    }
+}
+
+/// The text being typed, on one line, with its references in colour.
+priv fn App.draw_input(mut a: App, q: Rect, px: f64, ink: u32, live: bool, plain: bool) needs { Measure } {
+    let ui = a.ui
+    let refs = if a.k.text.t.len() > 0 && a.k.text.t[0] == '=' { a.k.refs() } else { [] }
+    let before = a.k.text.upto(a.k.text.at)
+    let x = a.l.fonts.wide(ui, px, before).to_i32()
+    let shift = std.num.max(x - q.w() + 3, 0)
+    let old = a.cv.limit(q)
+    let (lo, hi) = (std.num.min(a.k.text.at, a.k.text.from), std.num.max(a.k.text.at, a.k.text.from))
+    let y = near((q.t + q.b).to_f64() / 2.0 + px * 0.36)
+    let pen = (q.l - shift).to_f64()
+    let i: u64 = 0
+    while i < a.k.text.t.len() {
+        let g = scalar_at(a.k.text.t, i)
+        let c = if g.0 == 10 { 0x21B5 } else { g.0 }
+        let w = a.l.fonts.advance(ui, c) * px
+        if i >= lo && i < hi { a.cv.fill(Rect { l: near(pen), t: q.t + a.px(4), r: near(pen + w), b: q.b - a.px(4) }, mix(a.theme().card, a.theme().accent, 90)) }
+        let colour = ink
+        for k in 0..refs.len() { if i >= refs[k].0 && i < refs[k].1 { colour = TINTS[k % 7] } }
+        a.l.fonts.put(mut a.cv, ui, c, px, pen, y, colour, true)
+        pen += w
+        i += std.num.max(g.1, 1)
+    }
+    if live && a.caret_on { a.cv.fill(Rect { l: q.l + x - shift, t: q.t + a.px(5), r: q.l + x - shift + std.num.max(a.px(1), 1), b: q.b - a.px(5) }, ink) }
+    let _ = plain
+    a.cv.clip = old
+}
+
+/// The lines of the text being typed in its cell: where each starts and ends.
+priv fn App.typing_lines(mut a: App, face: u64, px: f64, room: f64, wrap: bool) -> Vec<(u64, u64)> needs { Measure } {
+    let out: Vec<(u64, u64)> = []
+    let n = a.k.text.t.len()
+    let from: u64 = 0
+    let last: u64 = 0
+    let w: f64 = 0.0
+    for i in 0..n {
+        let c = a.k.text.t[i].to_u32()
+        if c == 10 {
+            out.push((from, i))
+            from = i + 1
+            last = from
+            w = 0.0
+            continue
+        }
+        w += a.l.fonts.advance(face, c) * px
+        if c == 32 { last = i + 1 }
+        if wrap && w > room && i > from {
+            let to = if last > from { last } else { i }
+            out.push((from, to))
+            from = to
+            last = to
+            w = 0.0
+            for k in to..i + 1 { w += a.l.fonts.advance(face, a.k.text.t[k].to_u32()) * px }
+        }
+    }
+    out.push((from, n))
+    out
+}
+
+/// Where the text being typed in the cell shows, its font and size, and its lines.
+pub fn App.typing_box(mut a: App) -> (Rect, u64, f64, f64, Vec<(u64, u64)>) needs { Measure } {
+    let (r, c) = (a.k.home.1, a.k.home.2)
+    let at = a.k.w.b.find(a.k.home.0)
+    let look = a.k.w.b.look(if at == calc.NONE { 0 } else { a.k.w.b.sheets[at.to_u64()].look_at(r, c) })
+    let face = a.sheet_face(look)
+    let sc = a.sheet_sc()
+    let px = std.f64.max(look.size.to_f64() / 75.0 * sc, 6.0)
+    let high = std.f64.max(line_high(look.size) * sc, px * 1.25)
+    let q = a.zone_box(a.k.w.sheet().block(r, c))
+    let area = a.cells_box()
+    let wrap = look.flags & calc.WRAP != 0
+    let pad = near(2.5 * sc)
+    let room = std.num.max((if wrap { q.r } else { area.r }) - q.l - 2 * pad, a.px(40))
+    let l = a.typing_lines(face, px, room.to_f64(), true)
+    let widest: f64 = 0.0
+    for k in l { widest = std.f64.max(widest, a.l.fonts.wide(face, px, from16(a.k.text.t.view_of()[k.0..k.1]))) }
+    let b = Rect { l: q.l - 1, t: q.t - 1, r: std.num.max(q.r, std.num.min(q.l + widest.to_i32() + 3 * pad + a.px(4), area.r)), b: std.num.max(q.b, q.t + near(high * l.len().to_f64()) + 1) }
+    (b, face, px, high, move l)
+}
+
+/// The cell being typed in, over the others.
+priv fn App.draw_typing(mut a: App) needs { Win, Measure } {
+    if a.k.home.0 != a.k.w.id() { return }
+    let (q, face, px, high, lines) = a.typing_box()
+    let look = a.k.w.b.look(a.k.w.sheet().look_at(a.k.home.1, a.k.home.2))
+    let t = a.theme()
+    let old = a.cv.limit(a.cells_box())
+    a.cv.shadow(q, 0, a.px(6), 50)
+    a.cv.fill(q, if look.fill == calc.NONE { 0xFFFFFF } else { look.fill })
+    let refs = if a.k.text.t.len() > 0 && a.k.text.t[0] == '=' { a.k.refs() } else { [] }
+    let (lo, hi) = (std.num.min(a.k.text.at, a.k.text.from), std.num.max(a.k.text.at, a.k.text.from))
+    let pad = near(2.5 * a.sheet_sc()) + 1
+    let one = lines.len() == 1 && look.down == 0
+    let top = if one { q.b.to_f64() - high - 1.0 } else { q.t.to_f64() + 1.0 }
+    for n in 0..lines.len() {
+        let k = lines[n]
+        let y = top + high * n.to_f64()
+        let pen = (q.l + pad).to_f64()
+        for i in k.0..k.1 + 1 {
+            if i == a.k.text.at && !a.k.in_bar && a.caret_on && (i < k.1 || n + 1 == lines.len() || lines[n + 1].0 > i) { a.cv.fill(Rect { l: near(pen), t: near(y), r: near(pen) + std.num.max(a.px(1), 1), b: near(y + high) }, 0x101010) }
+            if i == k.1 { break }
+            let g = scalar_at(a.k.text.t, i)
+            if g.1 == 0 { continue }
+            let w = a.l.fonts.advance(face, g.0) * px
+            if i >= lo && i < hi { a.cv.fill(Rect { l: near(pen), t: near(y), r: near(pen + w), b: near(y + high) }, mix(0xFFFFFF, t.accent, 90)) }
+            let ink = if look.fill == calc.NONE { 0 } else { look.color }
+            for x in 0..refs.len() { if i >= refs[x].0 && i < refs[x].1 { ink = TINTS[x % 7] } }
+            a.l.fonts.put(mut a.cv, face, g.0, px, pen, near(y + high * 0.78), ink, true)
+            pen += w
+        }
+    }
+    a.cv.frame(Rect { l: q.l, t: q.t, r: q.r, b: q.b }, std.num.max(a.px(2), 2), t.accent)
+    a.cv.clip = old
+    if a.k.hints.len() > 0 {
+        let b = a.hint_box()
+        a.cv.shadow(b, a.px(8), a.px(12), 70)
+        a.cv.round(b, a.px(8), t.panel, t.panel)
+        a.cv.ring(b, a.px(8), 1.0, t.edge)
+        for i in 0..a.k.hints.len() {
+            let r = Rect { l: b.l + a.px(4), t: b.t + a.px(4) + i.to_i32() * a.px(24), r: b.r - a.px(4), b: b.t + a.px(28) + i.to_i32() * a.px(24) }
+            let on = i.to_i32() == a.k.hint
+            if on {
+                let soft = mix(t.panel, t.accent, 60)
+                a.cv.round(r, a.px(5), soft, soft)
+            }
+            let f = calc.FUNCS[a.k.hints[i].to_u64()]
+            a.label(Rect { l: r.l + a.px(8), ..r }, 13, on, 0, f.0.clone(), t.ink)
+            a.label(Rect { l: r.l + a.px(150), r: r.r - a.px(6), ..r }, 11, false, 2, GROUPS[f.5.to_u64()].clone(), t.dim)
+        }
+    }
+}
+
+pub const GROUPS: [str; 12] = ["", "Maths", "Statistics", "Text", "Date and time", "Money", "Engineering", "Look up", "Logic", "Database", "Tables", "Web"]
+
+pub fn App.hint_box(mut a: App) -> Rect needs { Measure } {
+    let q = a.typing_box().0
+    let h = a.k.hints.len().to_i32() * a.px(24) + a.px(8)
+    let (l, t) = if a.k.in_bar { (a.bar_boxes().2.l, a.bar_low()) } else { (q.l, q.b + a.px(4)) }
+    if !a.k.in_bar && t + h > a.bottom() { t = std.num.max(q.t - h - a.px(4), 0) }
+    Rect { l: std.num.min(l, a.w - a.px(270)), t, r: std.num.min(l, a.w - a.px(270)) + a.px(262), b: t + h }
+}
+
+// ---- Typing ----------------------------------------------------------------------------------
+
+/// The cells named in the formula being typed: where each name starts and ends, and the block.
+pub fn Board.refs(k: Board) -> Vec<(u64, u64, calc.Zone)> {
+    let out: Vec<(u64, u64, calc.Zone)> = []
+    let t = k.text.t.view_of()
+    let n = t.len()
+    let i: u64 = 1
+    let sheet = k.home.0
+    while i < n {
+        let c = t[i]
+        if c == '"' {
+            i += 1
+            while i < n && t[i] != '"' { i += 1 }
+            i += 1
+            continue
+        }
+        let from = i
+        let s = sheet
+        // A sheet's name in front, in quotes or plain.
+        let j = i
+        if c == '\'' {
+            j += 1
+            while j < n && t[j] != '\'' { j += 1 }
+            if j + 1 < n && t[j + 1] == '!' {
+                s = k.w.b.id_of(from16(t[i + 1..j]))
+                j += 2
+            } else {
+                i = j + 1
+                continue
+            }
+        } else {
+            while j < n && (is_word(t[j]) || t[j] == '.') { j += 1 }
+            if j < n && j > i && t[j] == '!' {
+                s = k.w.b.id_of(from16(t[i..j]))
+                j += 1
+            } else { j = i }
+        }
+        let e = j
+        while e < n && (is_word(t[e]) || t[e] == '$' || t[e] == ':') { e += 1 }
+        if e == j {
+            i = std.num.max(e, i + 1)
+            continue
+        }
+        if s != calc.NONE && !(e < n && t[e] == '(') {
+            let bare: Vec<u16> = []
+            for q in j..e { if t[q] != '$' { bare.push(t[q]) } }
+            let name = calc.upper_str(from16(bare))
+            if calc.area(name, s) is .Some(z) { out.push((from, e, z)) }
+        }
+        i = e
+    }
+    out
+}
+
+pub fn is_word(c: u16) -> bool { (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c >= 128 }

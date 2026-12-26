@@ -1,0 +1,1010 @@
+/// What can be done to cells: typing, clearing, looks, rows and columns, copying, filling, sorting.
+namespace calc
+
+/// Why something cannot be done, for the person.
+pub struct Refused { why: str }
+
+priv const MOST_CELLS: u64 = 2000000
+
+/// One change to how cells look.
+pub enum Dress {
+    Flag { bit: u32, on: bool }
+    Font(u32)
+    Size(u32)
+    Color(u32)
+    Fill(u32)
+    Across(u8)
+    Down(u8)
+    Indent(i32)
+    Turn(i32)
+    Fmt(u32)
+    /// One decimal more or fewer.
+    Places(i32)
+    /// `which`: 0 none, 1 all, 2 around, 3 top, 4 bottom, 5 left, 6 right, 7 inside.
+    Edges { which: u32, line: u32 }
+    Like(Look)
+}
+
+/// A number format with one decimal more or fewer.
+pub fn with_places(code: str, d: i32) -> str {
+    if code == "General" || code == "@" { return if d > 0 { "0.0" } else { "0" } }
+    let out: Vec<u8> = []
+    for part in writer.pieces(code, ';') {
+        if out.len() > 0 { out.push(';') }
+        let dot: Option<u64> = .None
+        let last: Option<u64> = .None
+        let quote = false
+        let i: u64 = 0
+        while i < part.len() {
+            let c = part.byte(i)
+            if c == '"' { quote = !quote } else if c == '\\' || c == '_' { i += 1 } else if c == '[' && !quote { while i < part.len() && part.byte(i) != ']' { i += 1 } } else if !quote {
+                if c == '.' && dot is .None { dot = .Some(i) }
+                if c == '0' || c == '#' || c == '?' { last = .Some(i) }
+                if c == 'E' || c == 'e' || c == '/' { break }
+            }
+            i += 1
+        }
+        let .Some(z) = last else {
+            out.push_str(part)
+            continue
+        }
+        if d > 0 {
+            out.push_str(part[..z + 1])
+            out.push_str(if dot is .None { ".0" } else { "0" })
+            out.push_str(part[z + 1..])
+        } else if dot is .Some(p) && p < z {
+            // The point goes with the last decimal.
+            out.push_str(part[..(if z == p + 1 { p } else { z })])
+            out.push_str(part[z + 1..])
+        } else { out.push_str(part) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn put_edges(k0: Look, z: Zone, r: u32, c: u32, which: u32, line: u32) -> Look {
+    let k = k0
+    let (top, low, left, right) = (r == z.r0, r == z.r1, c == z.c0, c == z.c1)
+    match which {
+        0 => {
+            k.t = 0
+            k.b = 0
+            k.l = 0
+            k.r = 0
+        }
+        1 => {
+            k.t = line
+            k.b = line
+            k.l = line
+            k.r = line
+        }
+        2 => {
+            if top { k.t = line }
+            if low { k.b = line }
+            if left { k.l = line }
+            if right { k.r = line }
+        }
+        3 => { if top { k.t = line } }
+        4 => { if low { k.b = line } }
+        5 => { if left { k.l = line } }
+        6 => { if right { k.r = line } }
+        _ => {
+            if !top { k.t = line }
+            if !low { k.b = line }
+            if !left { k.l = line }
+            if !right { k.r = line }
+        }
+    }
+    k
+}
+
+priv fn Book.dressed(mut b: Book, look: u32, d: Dress, z: Zone, r: u32, c: u32) -> u32 {
+    let k = b.look(look)
+    match d {
+        .Flag { bit, on } => {
+            k.flags = if on { k.flags | bit } else { k.flags & ~bit }
+            if on && bit == RAISED { k.flags = k.flags & ~LOWERED }
+            if on && bit == LOWERED { k.flags = k.flags & ~RAISED }
+            if on && bit == UNDER { k.flags = k.flags & ~DOUBLE }
+            if on && bit == DOUBLE { k.flags = k.flags & ~UNDER }
+        }
+        .Font(f) => k.font = f
+        .Size(n) => k.size = n
+        .Color(v) => k.color = v
+        .Fill(v) => k.fill = v
+        .Across(v) => {
+            k.across = v
+            if v != 1 && v != 3 { k.indent = 0 }
+        }
+        .Down(v) => k.down = v
+        .Indent(n) => {
+            k.indent = std.num.clamp(k.indent.to_i32() + n, 0, 15).to_u8()
+            if k.across != 3 && k.indent > 0 { k.across = 1 }
+        }
+        .Turn(v) => k.turn = v
+        .Fmt(v) => k.fmt = v
+        .Places(n) => {
+            let code = with_places(b.fmt_of(k.fmt).to_owned(), n)
+            k.fmt = b.fmt_id(code)
+        }
+        .Edges { which, line } => k = put_edges(k, z, r, c, which, line)
+        .Like(v) => k = v
+    }
+    b.look_id(k)
+}
+
+pub fn Zone.all_rows(z: Zone) -> bool { z.r0 == 0 && z.r1 == ROWS - 1 }
+pub fn Zone.all_cols(z: Zone) -> bool { z.c0 == 0 && z.c1 == COLS - 1 }
+
+/// A sheet's settings without its rows, to change and hand to `Part.Frame`.
+pub fn Work.frame(mut w: Work) -> Sheet { w.frame_of(w.at.at) }
+
+pub fn Work.frame_of(mut w: Work, k: u32) -> Sheet {
+    let i = k.to_u64()
+    let rows = std.mem.replace(mut w.b.sheets[i].rows, [])
+    let s = w.b.sheets[i].clone()
+    w.b.sheets[i].rows = move rows
+    s
+}
+
+/// The part of a block that has anything in it.
+pub fn Work.inside(w: Work, z: Zone) -> Zone {
+    let q = z
+    let s = w.sheet()
+    let n = std.num.max(s.rows.len(), 1).to_u32()
+    q.r1 = std.num.max(std.num.min(q.r1, n - 1), q.r0)
+    if q.c1 > q.c0 {
+        let most: u32 = 0
+        for r in q.r0..std.num.min(q.r1 + 1, n) {
+            if r.to_u64() >= s.rows.len() { break }
+            let k = s.rows[r.to_u64()].cells.len()
+            if k > 0 { most = std.num.max(most, s.rows[r.to_u64()].cells[k - 1].col) }
+        }
+        q.c1 = std.num.max(std.num.min(q.c1, most), q.c0)
+    }
+    q
+}
+
+/// Whether a filter hides a row.
+pub fn Sheet.sifted(s: Sheet, r: u32) -> bool { r.to_u64() < s.rows.len() && s.rows[r.to_u64()].sift }
+
+/// The parts of a block that a filter leaves on show; what it hides must not change unseen.
+pub fn Work.on_show(w: Work, z: Zone) -> Vec<Zone> {
+    let s = w.sheet()
+    let last = std.num.min(z.r1 + 1, s.rows.len().to_u32())
+    let any = false
+    for r in z.r0..std.num.max(last, z.r0) { if s.rows[r.to_u64()].sift { any = true } }
+    if !any || z.s != w.id() { return [z] }
+    let out: Vec<Zone> = []
+    let from = z.r0
+    for r in z.r0..last {
+        if !s.rows[r.to_u64()].sift { continue }
+        if r > from { out.push(Zone { r0: from, r1: r - 1, ..z }) }
+        from = r + 1
+    }
+    let end = if z.all_rows() { last } else { z.r1 + 1 }
+    if end > from { out.push(Zone { r0: from, r1: end - 1, ..z }) }
+    out
+}
+
+/// Changes the looks of all that is selected.
+pub fn Work.dress(mut w: Work, d: Dress) fails { Refused } {
+    let l = w.zones()
+    w.begin()
+    let edges = d is .Edges { .. }
+    for z in l {
+        let parts: Vec<Zone> = if edges { [z] } else { w.on_show(z) }
+        for q in parts { w.dress_zone(q, d)? }
+    }
+    w.done()
+}
+
+pub fn Work.dress_zone(mut w: Work, z: Zone, d: Dress) fails { Refused } {
+    let s = z.s
+    let i = w.b.find(s).to_u64()
+    // The same change to the same look gives the same result, so it is worked out once.
+    let plain = !(d is .Edges { .. })
+    let from: u32 = NONE
+    let to: u32 = 0
+    if z.all_rows() || z.all_cols() {
+        if z.all_rows() {
+            let f = w.frame_of(i.to_u32())
+            while f.cols.len() <= z.c1.to_u64() && f.cols.len() < COLS.to_u64() { f.cols.push(Col {}) }
+            for c in z.c0..z.c1 + 1 {
+                let old = f.cols[c.to_u64()].look
+                if old != from || !plain {
+                    to = w.b.dressed(old, d, z, 1, c)
+                    from = old
+                }
+                f.cols[c.to_u64()].look = to
+            }
+            w.act(.Frame([move f]))
+        }
+        let heads: Vec<(u32, Row)> = []
+        let last = if z.all_rows() { w.b.sheets[i].rows.len().to_u32() } else { z.r1 + 1 }
+        let l: Vec<(u32, u32, Vec<Slot>)> = []
+        for r in z.r0..last {
+            let there = r.to_u64() < w.b.sheets[i].rows.len()
+            let look = if there { w.b.sheets[i].rows[r.to_u64()].look } else { 0 }
+            if z.all_cols() {
+                let q = if there { Row { h: w.b.sheets[i].rows[r.to_u64()].h, hide: w.b.sheets[i].rows[r.to_u64()].hide, sift: w.b.sheets[i].rows[r.to_u64()].sift, level: w.b.sheets[i].rows[r.to_u64()].level } } else { Row {} }
+                q.look = w.b.dressed(look, d, z, r, 1)
+                heads.push((r, move q))
+            }
+            if !there { continue }
+            for k in 0..w.b.sheets[i].rows[r.to_u64()].cells.len() {
+                let q = w.b.sheets[i].rows[r.to_u64()].cells[k].clone()
+                if q.col < z.c0 || q.col > z.c1 { continue }
+                q.look = w.b.dressed(q.look, d, z, r, q.col)
+                l.push((r, q.col, [move q]))
+            }
+            if look != 0 && !z.all_cols() {
+                for c in z.c0..z.c1 + 1 { if w.b.sheets[i].slot(r, c) is .None { l.push((r, c, [Slot { col: c, look: w.b.dressed(look, d, z, r, c) }])) } }
+            }
+        }
+        if heads.len() > 0 { w.act(.Heads { s, l: move heads }) }
+        if l.len() > 0 { w.act(.Cells { s, l: move l }) }
+        return
+    }
+    if z.h().to_u64() * z.w().to_u64() > MOST_CELLS { fail Refused { why: "Select fewer cells, or whole rows or columns" } }
+    let l: Vec<(u32, u32, Vec<Slot>)> = []
+    for r in z.r0..z.r1 + 1 {
+        for c in z.c0..z.c1 + 1 {
+            let q = if w.b.sheets[i].slot(r, c) is .Some(k) { k.to_owned() } else { Slot { col: c, look: w.b.sheets[i].under(r, c) } }
+            if q.look != from || !plain {
+                from = q.look
+                to = w.b.dressed(q.look, d, z, r, c)
+            }
+            q.look = to
+            l.push((r, c, [move q]))
+        }
+    }
+    // An edge taken off here must not stay on the cell next door.
+    if d is .Edges { which, line } {
+        if which <= 2 {
+            let near: Vec<(u32, u32, u32)> = []
+            for c in z.c0..z.c1 + 1 {
+                if z.r0 > 0 { near.push((z.r0 - 1, c, 0)) }
+                near.push((z.r1 + 1, c, 1))
+            }
+            for r in z.r0..z.r1 + 1 {
+                if z.c0 > 0 { near.push((r, z.c0 - 1, 2)) }
+                near.push((r, z.c1 + 1, 3))
+            }
+            for n in near {
+                let q = if w.b.sheets[i].slot(n.0, n.1) is .Some(k) { k.to_owned() } else { continue }
+                let k = w.b.look(q.look)
+                let old = k
+                match n.2 { 0 => k.b = 0, 1 => k.t = 0, 2 => k.r = 0, _ => k.l = 0 }
+                if k == old { continue }
+                q.look = w.b.look_id(k)
+                l.push((n.0, n.1, [move q]))
+            }
+        }
+        let _ = line
+    }
+    w.act(.Cells { s, l: move l })
+}
+
+/// Cells filled by one fixed formula change only together.
+pub fn Work.guard(w: Work, z: Zone) fails { Refused } {
+    for p in w.c.spills {
+        if !p.zone.meets(z) { continue }
+        if w.b.forms[p.f.to_u64() - 1].mode != 2 { continue }
+        if z.r0 <= p.zone.r0 && z.r1 >= p.zone.r1 && z.c0 <= p.zone.c0 && z.c1 >= p.zone.c1 { continue }
+        fail Refused { why: "These cells are filled by one array formula. Select all of ${zone_name(p.zone)} to change it" }
+    }
+}
+
+/// `what` has a bit for each of 1 contents, 2 looks.
+pub fn Work.clear(mut w: Work, what: u32) fails { Refused } {
+    let l = w.zones()
+    for z in l { if what & 1 != 0 { w.guard(z)? } }
+    w.begin()
+    for z0 in l { for z in w.on_show(z0) {
+        if what & 2 != 0 && (z.all_rows() || z.all_cols()) { w.dress_zone(z, .Like(Look {}))? }
+        w.wipe(z, what)
+    } }
+    w.done()
+}
+
+pub fn Work.wipe(mut w: Work, z: Zone, what: u32) {
+    let i = w.b.find(z.s).to_u64()
+    let l: Vec<(u32, u32, Vec<Slot>)> = []
+    for r in z.r0..std.num.min(z.r1 + 1, w.b.sheets[i].rows.len().to_u32()) {
+        for k in w.b.sheets[i].rows[r.to_u64()].cells {
+            if k.col < z.c0 || k.col > z.c1 { continue }
+            if what & 3 == 3 {
+                l.push((r, k.col, []))
+                continue
+            }
+            let q: Slot = if what & 1 != 0 { Slot { col: k.col, look: k.look } } else { Slot { look: 0, ..k.clone() } }
+            l.push((r, k.col, [move q]))
+        }
+    }
+    if l.len() > 0 { w.act(.Cells { s: z.s, l: move l }) }
+}
+
+// ---- Typing ----------------------------------------------------------------------------------
+
+/// The text the formula bar shows for a cell.
+pub fn Work.typed(mut w: Work, r: u32, c: u32) -> str {
+    let s = w.id()
+    let mark = false
+    let fmt: u32 = 0
+    if w.sheet().slot(r, c) is .Some(k) {
+        if k.f != 0 {
+            let t = form_text(w.b, k.f)
+            return if w.b.forms[k.f.to_u64() - 1].mode == 2 { "{$t}" } else { t }
+        }
+        fmt = w.b.look(k.look).fmt
+        mark = k.v is .Text(_)
+    }
+    let v = w.c.fetch(w.b, s, r, c)
+    let code = w.b.fmt_of(fmt).to_owned()
+    match v {
+        .Text(t) => if mark && code != "@" && t != "" && w.b.misread(t, r, c, w.year) { "'$t" } else { t.clone() }
+        .Num(n) => {
+            if is_date(code) && n >= 0.0 && n < 2958466.0 {
+                let day = n.floor()
+                let a = if day == n { "m/d/yyyy" } else if day == 0.0 { "h:mm:ss AM/PM" } else { "m/d/yyyy h:mm:ss AM/PM" }
+                return format(a, .Num(n), w.b.mac, 40).s.clone()
+            }
+            if code.contains("%") { return "${general(clean(n * 100.0))}%" }
+            general(n)
+        }
+        _ => format("General", v, false, 40).s.clone()
+    }
+}
+
+/// Whether text would turn into something else if it were typed again.
+priv fn Book.misread(b: Book, t: str, r: u32, c: u32, year: i64) -> bool {
+    let e = entry_of(b, t, r, c, year, false) catch { Fault { .. } => { return true } }
+    match e {
+        .Plain { v, fmt: _, mark } => if v is .Text(_) { mark } else { true }
+        _ => true
+    }
+}
+
+/// Takes off the noise of a multiplication by ten or a hundred.
+pub fn clean(n: f64) -> f64 { number_of(std.bytes.of_str(general(n))) catch { Fault { .. } => n } }
+
+/// What a formula's cell should look like when it has no format of its own.
+priv fn Work.format_for(w: Work, e: Ex) -> str {
+    let top = if e is .Bin { op, l, r: _ } { if op == '+' || op == '-' { return w.format_for(l) } else { "" } } else if e is .Call { f, a: _ } { FUNCS[f.to_u64()].0.clone() } else { "" }
+    if e is .Ref(f) {
+        let i = if f.s == OWN { w.at.at } else { w.b.find(f.s) }
+        if i == NONE { return "" }
+        let k = w.b.fmt_of(w.b.look(w.b.sheets[i.to_u64()].look_at(f.r0, f.c0)).fmt)
+        return if k == "General" || k == "@" { "" } else { k.to_owned() }
+    }
+    match top {
+        "TODAY" | "DATE" | "EDATE" | "EOMONTH" | "WORKDAY" | "WORKDAY.INTL" | "DATEVALUE" => "m/d/yyyy"
+        "NOW" => "m/d/yyyy h:mm"
+        "TIME" | "TIMEVALUE" => "h:mm AM/PM"
+        "PMT" | "PV" | "FV" | "IPMT" | "PPMT" | "NPV" => "$$#,##0.00_);[Red]($$#,##0.00)"
+        "IRR" | "RATE" | "MIRR" | "XIRR" => "0%"
+        "SUM" | "AVERAGE" | "MIN" | "MAX" | "SUBTOTAL" | "ROUND" => {
+            if e is .Call { f: _, a } { if a.len() > 0 { return w.format_for(a[0]) } }
+            ""
+        }
+        _ => ""
+    }
+}
+
+/// Puts typed text in the cells of `l`. `block` makes it one formula that fills the block.
+pub fn Work.enter(mut w: Work, l: Vec<Zone>, t: str, block: bool) fails { Fault, Refused } {
+    let (r0, c0) = (w.at.r, w.at.c)
+    let s = w.id()
+    let as_text = w.b.fmt_of(w.b.look(w.sheet().look_at(r0, c0)).fmt) == "@"
+    let first = entry_of(w.b, t, r0, c0, w.year, as_text)?
+    if block { if first is .Formula(_) { for z in l { w.guard(z)? } } } else { for z in l { w.guard(z)? } }
+    let count: u64 = 0
+    for z in l { count += w.inside_or(z).h().to_u64() * w.inside_or(z).w().to_u64() }
+    if count > MOST_CELLS { fail Refused { why: "That is too many cells to fill at once" } }
+    w.begin()
+    let out: Vec<(u32, u32, Vec<Slot>)> = []
+    if block && l.len() == 1 && first is .Formula(e) {
+        let z = l[0]
+        let f = w.b.add_form(Form { ex: e.clone(), mode: 2, w: z.w(), h: z.h() })
+        w.wipe(z, 1)
+        let q = Slot { col: z.c0, look: w.sheet().look_at(z.r0, z.c0), f }
+        w.act(.Cells { s, l: [(z.r0, z.c0, [move q])] })
+        w.done()
+        return
+    }
+    for z0 in l {
+        let z = w.inside_or(z0)
+        for r in z.r0..z.r1 + 1 {
+            for c in z.c0..z.c1 + 1 {
+                // Only the first cell of a merged block holds anything.
+                if w.sheet().merges.len() > 0 {
+                    let m = w.sheet().block(r, c)
+                    if m.r0 != r || m.c0 != c { continue }
+                }
+                let look = w.sheet().look_at(r, c)
+                let q = Slot { col: c, look }
+                match first {
+                    .Nothing => {}
+                    .Plain { v, fmt, mark: _ } => {
+                        q.v = v.clone()
+                        let k = w.b.look(look)
+                        let code = w.b.fmt_of(k.fmt).to_owned()
+                        if fmt != "" && code == "General" {
+                            k.fmt = w.b.fmt_id(fmt)
+                            q.look = w.b.look_id(k)
+                        } else if v is .Num(n) && fmt == "" && code.contains("%") { q.v = Val.Num(clean(n / 100.0)) }
+                        // Lines typed in a cell are shown as lines.
+                        if v is .Text(x) && x.contains("\n") {
+                            k.flags = k.flags | WRAP
+                            q.look = w.b.look_id(k)
+                        }
+                    }
+                    .Formula(e) => {
+                        let mine = shifted(e, r.to_i64() - r0.to_i64(), c.to_i64() - c0.to_i64())
+                        let k = w.b.look(look)
+                        if k.fmt == 0 {
+                            let code = w.format_for(mine)
+                            if code != "" {
+                                k.fmt = w.b.fmt_id(code)
+                                q.look = w.b.look_id(k)
+                            }
+                        }
+                        q.f = w.b.add_form(Form { ex: move mine })
+                    }
+                }
+                let empty = q.f == 0 && q.v is .Empty && q.look == w.sheet().under(r, c)
+                let none: Vec<Slot> = []
+                out.push((r, c, if empty { move none } else { [move q] }))
+            }
+        }
+    }
+    w.act(.Cells { s, l: move out })
+    w.done()
+}
+
+/// Whole rows and columns are filled only as far as the sheet is used.
+priv fn Work.inside_or(w: Work, z: Zone) -> Zone { if z.all_rows() || z.all_cols() { w.inside(z) } else { z } }
+
+/// Puts plain values in cells, by row and column.
+pub fn Work.put(mut w: Work, move l: Vec<(u32, u32, Val)>) {
+    let s = w.id()
+    let out: Vec<(u32, u32, Vec<Slot>)> = []
+    for x in move l {
+        let (r, c, v) = move x
+        let look = w.sheet().look_at(r, c)
+        out.push((r, c, [Slot { col: c, look, v: move v }]))
+    }
+    w.act(.Cells { s, l: move out })
+}
+
+// ---- Rows, columns and moves -----------------------------------------------------------------
+
+priv fn zone_moved(z: Zone, m: Move) -> Option<Zone> {
+    let f = Ref { s: z.s, r0: z.r0, c0: z.c0, r1: z.r1, c1: z.c1, kind: if z.all_rows() { 2 } else if z.all_cols() { 3 } else { 1 } }
+    let g = f.moved(m, z.s)?
+    .Some(Zone { s: g.s, r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 })
+}
+
+priv fn zones_moved(l: Vec<Zone>, m: Move) -> Vec<Zone> {
+    let out: Vec<Zone> = []
+    for z in l { if zone_moved(z, m) is .Some(q) { out.push(q) } }
+    out
+}
+
+/// What belongs to a sheet besides its cells, after a move.
+priv fn moved_frame(mut s: Sheet, m: Move, mut any: bool) {
+    let id = s.id
+    let l: Vec<Zone> = []
+    for z in s.merges { if zone_moved(z, m) is .Some(q) { if !q.one() { l.push(q) } } }
+    s.merges = move l
+    if s.filter is .Some(f) {
+        let to = zone_moved(f.zone, m)
+        let g = f.clone()
+        s.filter = .None
+        if to is .Some(q) {
+            // Its rules are counted from its first column.
+            g.zone = q
+            s.filter = .Some(move g)
+        }
+    }
+    for i in 0..s.conds.len() {
+        s.conds[i].zones = zones_moved(s.conds[i].zones, m)
+        s.conds[i].a = moved_ex(s.conds[i].a, m, id, mut any)
+        s.conds[i].b = moved_ex(s.conds[i].b, m, id, mut any)
+        for k in 0..s.conds[i].stops.len() { s.conds[i].stops[k].ex = moved_ex(s.conds[i].stops[k].ex, m, id, mut any) }
+    }
+    s.conds.retain(|c| c.zones.len() > 0)
+    for i in 0..s.checks.len() {
+        s.checks[i].zones = zones_moved(s.checks[i].zones, m)
+        s.checks[i].a = moved_ex(s.checks[i].a, m, id, mut any)
+        s.checks[i].b = moved_ex(s.checks[i].b, m, id, mut any)
+    }
+    s.checks.retain(|c| c.zones.len() > 0)
+    let links: Vec<Link> = []
+    for k in s.links { if zone_moved(k.zone, m) is .Some(q) { links.push(Link { zone: q, url: k.url.clone() }) } }
+    s.links = move links
+    let notes: Vec<Note> = []
+    for n in s.notes { if zone_moved(zone_of(id, n.r, n.c), m) is .Some(q) { notes.push(Note { r: q.r0, c: q.c0, who: n.who.clone(), text: n.text.clone() }) } }
+    s.notes = move notes
+    for i in 0..s.floats.len() {
+        let at = s.floats[i].seat
+        if !(m is .Block { .. }) {
+            if zone_moved(zone_of(id, at.r, at.c), m) is .Some(q) {
+                s.floats[i].seat.r = q.r0
+                s.floats[i].seat.c = q.c0
+            } else {
+                match m {
+                    .Rows { s: _, at: to, n: _ } => if at.r >= to { s.floats[i].seat.r = to }
+                    .Cols { s: _, at: to, n: _ } => if at.c >= to { s.floats[i].seat.c = to }
+                    _ => {}
+                }
+            }
+        }
+    }
+    moved_charts(mut s, m, mut any)
+}
+
+pub fn moved_charts(mut s: Sheet, m: Move, mut any: bool) {
+    let id = s.id
+    for i in 0..s.floats.len() {
+        if s.floats[i].chart is .Some(h) {
+            let g = h.clone()
+            g.title_ex = moved_ex(g.title_ex, m, id, mut any)
+            for k in 0..g.series.len() {
+                g.series[k].name = moved_ex(g.series[k].name, m, id, mut any)
+                g.series[k].cats = moved_ex(g.series[k].cats, m, id, mut any)
+                g.series[k].vals = moved_ex(g.series[k].vals, m, id, mut any)
+                g.series[k].size = moved_ex(g.series[k].size, m, id, mut any)
+            }
+            s.floats[i].chart = .Some(move g)
+        }
+    }
+}
+
+/// Makes every formula, name, table and chart follow a move.
+pub fn Work.follow(mut w: Work, m: Move, on: u32) {
+    let l: Vec<(u32, Form)> = []
+    for k in 0..w.b.sheets.len() {
+        let id = w.b.sheets[k].id
+        for r in 0..w.b.sheets[k].rows.len() {
+            for i in 0..w.b.sheets[k].rows[r].cells.len() {
+                let f = w.b.sheets[k].rows[r].cells[i].f
+                if f == 0 { continue }
+                let any = false
+                let e = moved_ex(w.b.forms[f.to_u64() - 1].ex, m, id, mut any)
+                if any { l.push((f - 1, Form { ex: move e, ..w.b.forms[f.to_u64() - 1].clone() })) }
+            }
+        }
+    }
+    if l.len() > 0 { w.act(.Forms(move l)) }
+    for k in 0..w.b.sheets.len() {
+        let f = w.frame_of(k.to_u32())
+        let any = false
+        if f.id == on {
+            moved_frame(mut f, m, mut any)
+            w.act(.Frame([move f]))
+        } else {
+            moved_charts(mut f, m, mut any)
+            if any { w.act(.Frame([move f])) }
+        }
+    }
+    let names = w.b.names.clone()
+    let any = false
+    for i in 0..names.len() { names[i].ex = moved_ex(names[i].ex, m, names[i].s, mut any) }
+    let tables: Vec<Table> = []
+    for t in w.b.tables {
+        if t.zone.s != on && !(m is .Block { .. }) {
+            tables.push(t.clone())
+            continue
+        }
+        let .Some(z) = zone_moved(t.zone, m) else {
+            any = true
+            continue
+        }
+        let q = t.clone()
+        if z != t.zone {
+            any = true
+            if z.w() != t.zone.w() {
+                if m is .Cols { s: _, at, n } {
+                    let from = (std.num.max(at, t.zone.c0) - t.zone.c0).to_u64()
+                    if n > 0 {
+                        for i in 0..n.to_u64() {
+                            let no = t.cols.len() + 1 + i
+                            let _ = writer.splice<str>(mut q.cols, from + i, 0, ["Column$no"])
+                        }
+                    } else { let _ = writer.splice<str>(mut q.cols, from, (t.zone.w() - z.w()).to_u64(), []) }
+                }
+            }
+            q.zone = z
+        }
+        tables.push(move q)
+    }
+    if any { w.act(.Names { names: move names, tables: move tables }) }
+}
+
+pub fn Work.insert_rows(mut w: Work, at: u32, n: u32) fails { Refused } {
+    let s = w.id()
+    if w.sheet().used().0 + n > ROWS { fail Refused { why: "There is no room for more rows" } }
+    w.guard_cut(true, at)?
+    w.begin()
+    // New rows look like the one above.
+    let rows: Vec<Row> = []
+    for _ in 0..n {
+        let q = Row {}
+        if at > 0 && at.to_u64() <= w.sheet().rows.len() {
+            let above = w.sheet().rows[at.to_u64() - 1]
+            q.look = above.look
+            q.h = above.h
+            for k in above.cells { if k.look != 0 { q.cells.push(Slot { col: k.col, look: k.look }) } }
+        }
+        rows.push(move q)
+    }
+    w.act(.RowsIn { s, at, rows: move rows })
+    w.follow(.Rows { s, at, n: n.to_i64() }, s)
+    w.done()
+}
+
+priv fn Work.guard_cut(w: Work, rows: bool, at: u32) fails { Refused } {
+    for p in w.c.spills {
+        if p.zone.s != w.id() || w.b.forms[p.f.to_u64() - 1].mode != 2 { continue }
+        if if rows { at > p.zone.r0 && at <= p.zone.r1 } else { at > p.zone.c0 && at <= p.zone.c1 } { fail Refused { why: "That would cut the array formula in ${zone_name(p.zone)} in two" } }
+    }
+}
+
+pub fn Work.delete_rows(mut w: Work, at: u32, n: u32) fails { Refused } {
+    let s = w.id()
+    let z = Zone { s, r0: at, c0: 0, r1: at + n - 1, c1: COLS - 1 }
+    w.guard(z)?
+    let l = w.on_show(z)
+    w.begin()
+    for i in 0..l.len() {
+        // From the last one up, so the others stay where they are.
+        let q = l[l.len() - 1 - i]
+        w.act(.RowsOut { s, at: q.r0, n: q.h() })
+        w.follow(.Rows { s, at: q.r0, n: -q.h().to_i64() }, s)
+    }
+    w.done()
+}
+
+pub fn Work.insert_cols(mut w: Work, at: u32, n: u32) fails { Refused } {
+    let s = w.id()
+    if w.sheet().used().1 + n > COLS { fail Refused { why: "There is no room for more columns" } }
+    w.guard_cut(false, at)?
+    w.begin()
+    let l: Vec<(u32, Slot)> = []
+    if at > 0 { for r in 0..w.sheet().rows.len() { if w.sheet().slot(r.to_u32(), at - 1) is .Some(k) { if k.look != 0 { for i in 0..n { l.push((r.to_u32(), Slot { col: at + i, look: k.look })) } } } } }
+    w.act(.ColsIn { s, at, n, l: move l })
+    w.follow(.Cols { s, at, n: n.to_i64() }, s)
+    w.done()
+}
+
+pub fn Work.delete_cols(mut w: Work, at: u32, n: u32) fails { Refused } {
+    let s = w.id()
+    w.guard(Zone { s, r0: 0, c0: at, r1: ROWS - 1, c1: at + n - 1 })?
+    w.begin()
+    // Widths come back with the frame; the cells with the columns.
+    w.act(.Frame([w.frame()]))
+    w.act(.ColsOut { s, at, n })
+    w.follow(.Cols { s, at, n: -n.to_i64() }, s)
+    w.done()
+}
+
+/// Reads cells for copying or moving, relative to the block's first cell.
+priv fn Work.lift(w: Work, z: Zone) -> Vec<Vec<Vec<Slot>>> {
+    let out: Vec<Vec<Vec<Slot>>> = []
+    let s = w.b.sheets[w.b.find(z.s).to_u64()]
+    for r in z.r0..z.r1 + 1 {
+        let l: Vec<Vec<Slot>> = []
+        for c in z.c0..z.c1 + 1 {
+            let q: Vec<Slot> = []
+            if s.slot(r, c) is .Some(k) { q.push(k.to_owned()) } else if s.under(r, c) != 0 { q.push(Slot { col: c, look: s.under(r, c) }) }
+            l.push(move q)
+        }
+        out.push(move l)
+    }
+    out
+}
+
+/// Moves a block of cells, with all that points to it following. The clip's sheet may be another.
+pub fn Work.carry(mut w: Work, from: Zone, s: u32, r: u32, c: u32) {
+    let cells = w.lift(from)
+    let here = w.b.find(from.s).to_u64()
+    let (dr, dc) = (r.to_i64() - from.r0.to_i64(), c.to_i64() - from.c0.to_i64())
+    let to = Zone { s, r0: r, c0: c, r1: r + from.h() - 1, c1: c + from.w() - 1 }
+    w.wipe(from, 3)
+    w.wipe(to, 3)
+    let l: Vec<(u32, u32, Vec<Slot>)> = []
+    let forms: Vec<(u32, Form)> = []
+    for i in 0..cells.len() {
+        for j in 0..cells[i].len() {
+            for q0 in cells[i][j] {
+                let q = q0.clone()
+                q.col = c + j.to_u32()
+                if q.f != 0 && s != from.s {
+                    let any = false
+                    let e = moved_ex(w.b.forms[q.f.to_u64() - 1].ex, .Pin { s: from.s }, s, mut any)
+                    if any { forms.push((q.f - 1, Form { ex: move e, ..w.b.forms[q.f.to_u64() - 1].clone() })) }
+                }
+                l.push((r + i.to_u32(), c + j.to_u32(), [move q]))
+            }
+        }
+    }
+    if forms.len() > 0 { w.act(.Forms(move forms)) }
+    w.act(.Cells { s, l: move l })
+    let merged: Vec<Zone> = []
+    for m in w.b.sheets[here].merges { if m.r0 >= from.r0 && m.r1 <= from.r1 && m.c0 >= from.c0 && m.c1 <= from.c1 { merged.push(Zone { s, r0: (m.r0.to_i64() + dr).to_u32(), r1: (m.r1.to_i64() + dr).to_u32(), c0: (m.c0.to_i64() + dc).to_u32(), c1: (m.c1.to_i64() + dc).to_u32() }) } }
+    if merged.len() > 0 || w.b.sheets[w.b.find(s).to_u64()].merges.len() > 0 {
+        let f = w.frame_of(here.to_u32())
+        f.merges.retain(|m| !m.meets(from))
+        w.act(.Frame([move f]))
+        let g = w.frame_of(w.b.find(s))
+        g.merges.retain(|m| !m.meets(to))
+        w.act(.Frame([move g]))
+    }
+    w.follow(.Block { from, s, r, c }, NONE)
+    if merged.len() > 0 {
+        let g = w.frame_of(w.b.find(s))
+        for m in merged { g.merges.push(m) }
+        w.act(.Frame([move g]))
+    }
+}
+
+/// Makes room in a block by pushing cells down or right, or closes it up.
+pub fn Work.shift(mut w: Work, z: Zone, down: bool, insert: bool) fails { Refused } {
+    let u = w.sheet().used()
+    let s = w.id()
+    let rest = if down { Zone { s, r0: if insert { z.r0 } else { z.r1 + 1 }, r1: std.num.max(u.0, 1) - 1, c0: z.c0, c1: z.c1 } } else { Zone { s, r0: z.r0, r1: z.r1, c0: if insert { z.c0 } else { z.c1 + 1 }, c1: std.num.max(u.1, 1) - 1 } }
+    let some = rest.r1 >= rest.r0 && rest.c1 >= rest.c0
+    for m in w.sheet().merges { if m.meets(z) || (some && m.meets(rest)) { if (if down { m.c0 < z.c0 || m.c1 > z.c1 } else { m.r0 < z.r0 || m.r1 > z.r1 }) { fail Refused { why: "Merged cells are in the way" } } } }
+    w.guard(z)?
+    if some { w.guard(rest)? }
+    if insert && (if down { u.0 + z.h() > ROWS } else { u.1 + z.w() > COLS }) { fail Refused { why: "There is no room on the sheet" } }
+    w.begin()
+    if !insert { w.wipe(z, 3) }
+    if some {
+        if insert { w.carry(rest, s, if down { rest.r0 + z.h() } else { rest.r0 }, if down { rest.c0 } else { rest.c0 + z.w() }) } else { w.carry(rest, s, z.r0, z.c0) }
+    }
+    w.done()
+}
+
+// ---- Copying ---------------------------------------------------------------------------------
+
+/// The text a cell shows.
+pub fn Work.shown(mut w: Work, r: u32, c: u32) -> str {
+    let s = w.id()
+    let v = w.c.fetch(w.b, s, r, c)
+    if v is .Empty { return "" }
+    format(w.b.fmt_of(w.b.look(w.sheet().look_at(r, c)).fmt).to_owned(), v, w.b.mac, 11).s.clone()
+}
+
+/// Copies the selected block and gives its text, with tabs between cells.
+pub fn Work.take_copy(mut w: Work, off: bool) -> str fails { Refused } {
+    let l = w.zones()
+    let z = w.inside(l[0])
+    if l.len() > 1 { fail Refused { why: "Select one block of cells to copy" } }
+    if z.h().to_u64() * z.w().to_u64() > MOST_CELLS { fail Refused { why: "That is too much to copy at once" } }
+    if off { w.guard(z)? }
+    let s = z.s
+    let bytes: Vec<u8> = []
+    let lines: Vec<Vec<Vec<Slot>>> = []
+    let vals: Vec<Vec<Val>> = []
+    let rows: Vec<u32> = []
+    for r in z.r0..z.r1 + 1 {
+        // Rows a filter hides are left out.
+        if !off && r.to_u64() < w.sheet().rows.len() && w.sheet().rows[r.to_u64()].sift { continue }
+        lines.append_move(w.lift(Zone { r0: r, r1: r, ..z }))
+        let one: Vec<Val> = []
+        for c in z.c0..z.c1 + 1 {
+            one.push(w.c.fetch(w.b, s, r, c))
+            if c > z.c0 { bytes.push(9) }
+            let t = w.shown(r, c)
+            if t.contains("\t") || t.contains("\n") || t.contains("\"") {
+                bytes.push('"')
+                for i in 0..t.len() {
+                    if t.byte(i) == '"' { bytes.push('"') }
+                    bytes.push(t.byte(i))
+                }
+                bytes.push('"')
+            } else { bytes.push_str(t) }
+        }
+        vals.push(move one)
+        rows.push(r)
+        bytes.push_str("\r\n")
+    }
+    let merges: Vec<Zone> = []
+    if rows.len() == z.h().to_u64() { for m in w.sheet().merges { if m.meets(z) { merges.push(m) } } }
+    let widths: Vec<u32> = []
+    for c in z.c0..z.c1 + 1 { widths.push(if c.to_u64() < w.sheet().cols.len() { w.sheet().cols[c.to_u64()].w } else { 0 }) }
+    let t = std.text.from_utf8_lossy(bytes)
+    w.clip = .Some(Clip { zone: z, cut: off, l: move lines, vals: move vals, rows: move rows, merges: move merges, widths: move widths, text: t.clone() })
+    w.turn += 1
+    t
+}
+
+@derive(Copy, Eq)
+pub enum How { All, Values, Formulas, Looks, Turned, Widths, Link }
+
+/// Pastes what was copied here at the selected cell.
+pub fn Work.paste(mut w: Work, how: How) fails { Refused } {
+    let .Some(k0) = w.clip else { return }
+    let k = k0.clone()
+    let s = w.id()
+    let z = w.zone()
+    let (h, wide) = (k.l.len().to_u32(), if k.l.len() > 0 { k.l[0].len().to_u32() } else { 0 })
+    if h == 0 || wide == 0 { return }
+    if k.cut {
+        if z.r0 + h > ROWS || z.c0 + wide > COLS { fail Refused { why: "It does not fit on the sheet there" } }
+        if w.b.find(k.zone.s) == NONE { return }
+        w.guard(Zone { s, r0: z.r0, c0: z.c0, r1: z.r0 + h - 1, c1: z.c0 + wide - 1 })?
+        w.begin()
+        w.carry(k.zone, s, z.r0, z.c0)
+        w.clip = .None
+        w.at.sel = [Zone { s, r0: z.r0, c0: z.c0, r1: z.r0 + h - 1, c1: z.c0 + wide - 1 }]
+        w.done()
+        return
+    }
+    let turned = how == How.Turned
+    let (ph, pw) = if turned { (wide, h) } else { (h, wide) }
+    // A selection that is several times the size is filled with copies.
+    let zz = if z.all_rows() || z.all_cols() { Zone { r1: z.r0, c1: z.c0, ..z } } else { z }
+    let nr = if zz.h() % ph == 0 { zz.h() / ph } else { 1 }
+    let nc = if zz.w() % pw == 0 { zz.w() / pw } else { 1 }
+    let to = Zone { s, r0: z.r0, c0: z.c0, r1: z.r0 + ph * nr - 1, c1: z.c0 + pw * nc - 1 }
+    if to.r1 >= ROWS || to.c1 >= COLS { fail Refused { why: "It does not fit on the sheet there" } }
+    if to.h().to_u64() * to.w().to_u64() > MOST_CELLS { fail Refused { why: "That is too much to paste at once" } }
+    w.guard(to)?
+    w.begin()
+    if how == How.Widths {
+        let f = w.frame()
+        for i in 0..k.widths.len() {
+            let c = f.col_mut(z.c0 + i.to_u32())
+            f.cols[c].w = k.widths[i]
+        }
+        w.act(.Frame([move f]))
+        w.done()
+        return
+    }
+    let l: Vec<(u32, u32, Vec<Slot>)> = []
+    let far = k.zone.s != s
+    let gone = w.b.find(k.zone.s) == NONE
+    for r in 0..to.h() {
+        for c in 0..to.w() {
+            let (i, j) = if turned { ((c % pw).to_u64(), (r % ph).to_u64()) } else { ((r % ph).to_u64(), (c % pw).to_u64()) }
+            let (tr, tc) = (to.r0 + r, to.c0 + c)
+            let look = w.sheet().look_at(tr, tc)
+            let q = if w.sheet().slot(tr, tc) is .Some(x) { x.to_owned() } else { Slot { col: tc, look } }
+            let src: Slot = if k.l[i][j].len() > 0 { k.l[i][j][0].clone() } else { Slot { col: 0 } }
+            if how == How.Looks || how == How.All || turned { q.look = src.look }
+            if how != How.Looks {
+                q.f = 0
+                q.v = if how == How.Values || src.f != 0 { k.vals[i][j].clone() } else { src.v.clone() }
+                if how == How.Link {
+                    q.v = Val.Empty
+                    q.f = w.b.add_form(Form { ex: .Ref(Ref { s: if far { k.zone.s } else { OWN }, r0: k.rows[i], r1: k.rows[i], c0: k.zone.c0 + j.to_u32(), c1: k.zone.c0 + j.to_u32() }) })
+                } else if src.f != 0 && how != How.Values && !gone {
+                    let form = w.b.forms[src.f.to_u64() - 1].clone()
+                    if form.raw == "" {
+                        let e = shifted(form.ex, tr.to_i64() - k.rows[i].to_i64(), tc.to_i64() - k.zone.c0.to_i64() - j.to_i64())
+                        q.v = Val.Empty
+                        q.f = w.b.add_form(Form { ex: move e, mode: if form.mode == 2 { 1 } else { form.mode } })
+                    }
+                }
+            }
+            let bare = q.f == 0 && q.v is .Empty && q.look == w.sheet().under(tr, tc)
+            let none: Vec<Slot> = []
+            l.push((tr, tc, if bare { move none } else { [move q] }))
+        }
+    }
+    w.act(.Cells { s, l: move l })
+    if how == How.All && (k.merges.len() > 0 || w.sheet().merges.len() > 0) {
+        let f = w.frame()
+        f.merges.retain(|m| !m.meets(to))
+        for y in 0..nr {
+            for x in 0..nc {
+                for m in k.merges {
+                    let r0 = m.r0 - k.zone.r0 + to.r0 + y * ph
+                    let c0 = m.c0 - k.zone.c0 + to.c0 + x * pw
+                    f.merges.push(Zone { s, r0, c0, r1: r0 + m.h() - 1, c1: c0 + m.w() - 1 })
+                }
+            }
+        }
+        w.act(.Frame([move f]))
+    }
+    w.at.sel = [w.sheet().whole_blocks(to)]
+    w.done()
+}
+
+/// Splits copied text into rows of cells: tabs between cells, quotes around cells with lines.
+pub fn text_cells(s: str, sep: u8) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell: Vec<u8> = []
+    let i: u64 = 0
+    let n = s.len()
+    let start = true
+    while i < n {
+        let c = s.byte(i)
+        if start && c == '"' {
+            // Only a quote with a partner counts.
+            let j = i + 1
+            let t: Vec<u8> = []
+            let shut = false
+            while j < n {
+                if s.byte(j) == '"' {
+                    if j + 1 < n && s.byte(j + 1) == '"' { j += 1 } else {
+                        shut = true
+                        break
+                    }
+                }
+                t.push(s.byte(j))
+                j += 1
+            }
+            if shut {
+                cell = move t
+                i = j + 1
+                start = false
+                continue
+            }
+        }
+        start = false
+        if c == sep || c == 10 {
+            row.push(std.text.from_utf8_lossy(cell))
+            cell = []
+            start = true
+            if c == 10 { out.push(std.mem.replace(mut row, [])) }
+        } else if c != 13 { cell.push(c) }
+        i += 1
+    }
+    if cell.len() > 0 || row.len() > 0 {
+        row.push(std.text.from_utf8_lossy(cell))
+        out.push(move row)
+    }
+    out
+}
+
+/// Puts text from elsewhere in the cells from the selected one on.
+pub fn Work.paste_text(mut w: Work, t: str) fails { Refused } {
+    let l = text_cells(t, 9)
+    if l.len() == 0 { return }
+    let wide: u64 = 1
+    for r in l { wide = std.num.max(wide, r.len()) }
+    let z = w.zone()
+    let s = w.id()
+    if z.r0.to_u64() + l.len() > ROWS.to_u64() || z.c0.to_u64() + wide > COLS.to_u64() { fail Refused { why: "It does not fit on the sheet there" } }
+    let to = Zone { s, r0: z.r0, c0: z.c0, r1: z.r0 + l.len().to_u32() - 1, c1: z.c0 + wide.to_u32() - 1 }
+    // One value fills all that is selected.
+    if l.len() == 1 && wide == 1 && !z.all_rows() && !z.all_cols() { to = z }
+    w.guard(to)?
+    w.begin()
+    let out: Vec<(u32, u32, Vec<Slot>)> = []
+    for r in to.r0..to.r1 + 1 {
+        for c in to.c0..to.c1 + 1 {
+            let (i, j) = if l.len() == 1 && wide == 1 { (0u64, 0u64) } else { ((r - to.r0).to_u64(), (c - to.c0).to_u64()) }
+            if j >= l[i].len() { continue }
+            out.push((r, c, w.b.slot_for(l[i][j], r, c, w.year, w.sheet().look_at(r, c))))
+        }
+    }
+    w.act(.Cells { s, l: move out })
+    w.at.sel = [to]
+    w.done()
+}
+
+/// A cell for text that came from a file or another program. Formulas are kept only as text when
+/// they do not read.
+pub fn Book.slot_for(mut b: Book, t: str, r: u32, c: u32, year: i64, look: u32) -> Vec<Slot> {
+    let as_text = b.fmt_of(b.look(look).fmt) == "@"
+    let e = entry_of(b, t, r, c, year, as_text) catch { Fault { .. } => .Plain { v: Val.Text(t.clone()), fmt: "", mark: false } }
+    let q = Slot { col: c, look }
+    match move e {
+        .Nothing => { if look == 0 { return [] } }
+        .Plain { v, fmt, mark: _ } => {
+            q.v = move v
+            if fmt != "" && b.look(look).fmt == 0 {
+                let f = b.fmt_id(fmt)
+                q.look = b.look_id(Look { fmt: f, ..b.look(look) })
+            }
+        }
+        .Formula(x) => q.f = b.add_form(Form { ex: move x })
+    }
+    [move q]
+}

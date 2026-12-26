@@ -1,0 +1,1001 @@
+/// Formulas as text and as trees: reading what a person or a file wrote, and writing it back.
+namespace calc
+
+/// The largest nesting a formula may have.
+priv const DEEP: u32 = 80
+
+priv struct Reader {
+    s: Vec<u8>
+    i: u64 = 0
+    deep: u32 = 0
+    /// Where the formula is, for tables and for relative names.
+    r: u32 = 0
+    c: u32 = 0
+}
+
+pub fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+pub fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Takes a formula apart, without its `=`. Fails with E_NAME for what this program does not know
+/// and E_VALUE for what is not a formula.
+pub fn read_formula(b: Book, text: str, r: u32, c: u32) -> Ex fails { Fault } {
+    let p = Reader { s: std.bytes.of_str(text), r, c }
+    p.space()
+    let e = p.level(b, 0)?
+    p.space()
+    if p.i < p.s.len() { fail Fault { code: E_VALUE } }
+    e
+}
+
+priv fn Reader.peek(p: Reader) -> u8 { if p.i < p.s.len() { p.s[p.i] } else { 0 } }
+priv fn Reader.after(p: Reader, n: u64) -> u8 { if p.i + n < p.s.len() { p.s[p.i + n] } else { 0 } }
+priv fn Reader.space(mut p: Reader) { while p.peek() == 32 || p.peek() == 10 || p.peek() == 13 || p.peek() == 9 { p.i += 1 } }
+
+/// Operators by how tightly they bind: comparisons, &, + -, * /, ^.
+priv fn Reader.level(mut p: Reader, b: Book, n: u32) -> Ex fails { Fault } {
+    if n == 0 {
+        p.deep += 1
+        if p.deep > DEEP { fail Fault { code: E_VALUE } }
+    }
+    if n == 5 { return p.sign(b)? }
+    let l = p.level(b, n + 1)?
+    loop {
+        p.space()
+        let c = p.peek()
+        let d = p.after(1)
+        let op: u8 = match n {
+            0 => if c == '<' && d == '=' { 'l' } else if c == '>' && d == '=' { 'g' } else if c == '<' && d == '>' { 'n' } else if c == '=' || c == '<' || c == '>' { c } else { 0 }
+            1 => if c == '&' { c } else { 0 }
+            2 => if c == '+' || c == '-' { c } else { 0 }
+            3 => if c == '*' || c == '/' { c } else { 0 }
+            _ => if c == '^' { c } else { 0 }
+        }
+        if op == 0 { break }
+        p.i += if op == 'l' || op == 'g' || op == 'n' { 2 } else { 1 }
+        let r = p.level(b, n + 1)?
+        l = Ex.Bin { op, l: move l, r: move r }
+    }
+    if n == 0 { p.deep -= 1 }
+    l
+}
+
+priv fn Reader.sign(mut p: Reader, b: Book) -> Ex fails { Fault } {
+    p.space()
+    let c = p.peek()
+    if c == '-' || c == '+' || c == '@' {
+        p.i += 1
+        p.deep += 1
+        if p.deep > DEEP { fail Fault { code: E_VALUE } }
+        let x = p.sign(b)?
+        p.deep -= 1
+        return Ex.Un { op: c, x: move x }
+    }
+    let e = p.joined(b)?
+    loop {
+        p.space()
+        if p.peek() != '%' { break }
+        p.i += 1
+        e = Ex.Un { op: '%', x: move e }
+    }
+    e
+}
+
+/// References joined by a colon or a space.
+priv fn Reader.joined(mut p: Reader, b: Book) -> Ex fails { Fault } {
+    let l = p.single(b)?
+    loop {
+        let from = p.i
+        p.space()
+        let c = p.peek()
+        if c == ':' {
+            p.i += 1
+            p.space()
+            let r = p.single(b)?
+            l = Ex.Bin { op: ':', l: move l, r: move r }
+            continue
+        }
+        // A space between two references is where they cross.
+        if p.i > from && gives_ref(l) && (letter(c) || c == '$' || c == '\'' || c == '_' || c == '(') {
+            let r = p.single(b)?
+            l = Ex.Bin { op: ' ', l: move l, r: move r }
+            continue
+        }
+        break
+    }
+    l
+}
+
+priv fn gives_ref(e: Ex) -> bool {
+    match e {
+        .Ref(_) | .Name(_) | .Local { .. } | .Table { .. } => true
+        .Bin { op, .. } => op == ':' || op == ' ' || op == ','
+        .Un { op, x } => op == '(' && gives_ref(x)
+        .Call { f, .. } => {
+            let k = FUNCS[f.to_u64()]
+            k.0 == "INDEX" || k.0 == "OFFSET" || k.0 == "INDIRECT"
+        }
+        _ => false
+    }
+}
+
+priv fn Reader.single(mut p: Reader, b: Book) -> Ex fails { Fault } {
+    let e = p.atom(b)?
+    loop {
+        if p.peek() == '#' {
+            p.i += 1
+            e = Ex.Un { op: '#', x: move e }
+        } else if p.peek() == '(' {
+            let a = p.arguments(b)?
+            e = Ex.Apply { f: move e, a: move a }
+        } else { break }
+    }
+    e
+}
+
+/// What is between a pair of brackets, split at commas.
+priv fn Reader.arguments(mut p: Reader, b: Book) -> Vec<Ex> fails { Fault } {
+    p.i += 1
+    let a: Vec<Ex> = []
+    p.space()
+    if p.peek() == ')' {
+        p.i += 1
+        return a
+    }
+    loop {
+        p.space()
+        if p.peek() == ',' || p.peek() == ')' { a.push(.Skip) } else { a.push(p.level(b, 0)?) }
+        p.space()
+        let c = p.peek()
+        p.i += 1
+        if c == ')' { break }
+        if c != ',' || a.len() > 255 { fail Fault { code: E_VALUE } }
+    }
+    a
+}
+
+priv fn Reader.string(mut p: Reader, q: u8) -> str fails { Fault } {
+    p.i += 1
+    let out: Vec<u8> = []
+    loop {
+        if p.i >= p.s.len() { fail Fault { code: E_VALUE } }
+        let c = p.s[p.i]
+        p.i += 1
+        if c == q {
+            if p.peek() != q { break }
+            p.i += 1
+        }
+        out.push(c)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn Reader.number(mut p: Reader) -> f64 fails { Fault } {
+    let from = p.i
+    while digit(p.peek()) || p.peek() == '.' { p.i += 1 }
+    if p.peek() == 'e' || p.peek() == 'E' {
+        let k: u64 = if p.after(1) == '+' || p.after(1) == '-' { 2 } else { 1 }
+        if digit(p.after(k)) {
+            p.i += k
+            while digit(p.peek()) { p.i += 1 }
+        }
+    }
+    number_of(p.s.view_of()[from..p.i]) catch { _ => fail Fault { code: E_VALUE } }
+}
+
+/// A plain number such as 12, .5, 3. or 1e-7.
+pub fn number_of(d: [u8]) -> f64 fails { Fault } {
+    let t: Vec<u8> = []
+    if d.len() == 0 || d.len() > 400 { fail Fault { code: E_VALUE } }
+    let any = false
+    for i in 0..d.len() {
+        if d[i] == '.' {
+            if i == 0 || !digit(d[i - 1]) { t.push('0') }
+            t.push('.')
+            if i + 1 >= d.len() || !digit(d[i + 1]) { t.push('0') }
+        } else {
+            if digit(d[i]) { any = true }
+            if d[i] != '+' { t.push(d[i]) }
+        }
+    }
+    if !any { fail Fault { code: E_VALUE } }
+    let v = std.num.parse_f64(std.text.from_utf8_lossy(t)) catch { _ => fail Fault { code: E_VALUE } }
+    if !v.is_finite() { fail Fault { code: E_NUM } }
+    v
+}
+
+priv fn Reader.atom(mut p: Reader, b: Book) -> Ex fails { Fault } {
+    p.space()
+    let c = p.peek()
+    if c == '(' {
+        p.i += 1
+        let e = p.level(b, 0)?
+        p.space()
+        // Several areas in one pair of brackets.
+        while p.peek() == ',' {
+            p.i += 1
+            let r = p.level(b, 0)?
+            e = Ex.Bin { op: ',', l: move e, r: move r }
+            p.space()
+        }
+        if p.peek() != ')' { fail Fault { code: E_VALUE } }
+        p.i += 1
+        return Ex.Un { op: '(', x: move e }
+    }
+    if c == '"' { return Ex.Str(p.string('"')?) }
+    if c == '{' { return p.fixed()? }
+    if c == '#' {
+        for k in 1..11u64 {
+            let w = ERRORS[k]
+            if p.i + w.len() <= p.s.len() && std.text.from_utf8_lossy(p.s.view_of()[p.i..p.i + w.len()]) == w {
+                p.i += w.len()
+                return Ex.Err(k.to_u8())
+            }
+        }
+        fail Fault { code: E_VALUE }
+    }
+    if digit(c) || c == '.' {
+        // Whole rows, as in 3:5.
+        if p.rows() is .Some(f) { return Ex.Ref(f) }
+        return Ex.Num(p.number()?)
+    }
+    // A sheet's name, with or without quotes, ends with an exclamation mark.
+    let from = p.i
+    let (s, s2) = (OWN, OWN)
+    let named = false
+    if c == '\'' {
+        let name = p.string('\'')?
+        if p.peek() != '!' { fail Fault { code: E_VALUE } }
+        p.i += 1
+        let (x, y) = sheets_in(b, name)?
+        s = x
+        s2 = y
+        named = true
+    } else {
+        let k = p.i
+        while k < p.s.len() && (letter(p.s[k]) || digit(p.s[k]) || p.s[k] >= 128 || p.s[k] == '_' || p.s[k] == '.' || p.s[k] == ':' || p.s[k] == '[' || p.s[k] == ']') { k += 1 }
+        if k < p.s.len() && p.s[k] == '!' && k > p.i {
+            let name = std.text.from_utf8_lossy(p.s.view_of()[p.i..k])
+            // A1:Sheet2!B2 is a range whose end names its sheet, not a sheet called "A1:Sheet2".
+            let colon = std.bytes.find_byte(p.s, p.i, k, ':')
+            if !(colon < k && b.id_of(std.text.from_utf8_lossy(p.s.view_of()[p.i..colon])) == NONE) {
+                p.i = k + 1
+                let (x, y) = sheets_in(b, name)?
+                s = x
+                s2 = y
+                named = true
+            }
+        }
+    }
+    if named && p.peek() == '#' {
+        if p.i + 5 <= p.s.len() { p.i += 5 }
+        return Ex.Err(E_REF)
+    }
+    if p.cell_ref(s, s2) is .Some(f) { return Ex.Ref(f) }
+    if named && digit(p.peek()) { if p.rows() is .Some(f) { return Ex.Ref(Ref { s, s2, ..f }) } }
+    if c == '[' { return p.table(b, "")? }
+    if !(letter(p.peek()) || p.peek() == '_' || p.peek() == '\\' || p.peek() >= 128 || p.peek() == '$') {
+        p.i = from
+        fail Fault { code: E_VALUE }
+    }
+    if p.rows() is .Some(f) { return Ex.Ref(Ref { s, s2, ..f }) }
+    let at = p.i
+    while letter(p.peek()) || digit(p.peek()) || p.peek() >= 128 || p.peek() == '_' || p.peek() == '.' || p.peek() == '\\' || p.peek() == '?' { p.i += 1 }
+    if p.i == at { fail Fault { code: E_VALUE } }
+    let word = std.text.from_utf8_lossy(p.s.view_of()[at..p.i])
+    if p.peek() == '[' { return p.table(b, word)? }
+    let up = upper_str(word)
+    // Names newer functions carry in files.
+    for lead in ["_XLFN.", "_XLWS.", "_XLPM.", "_XLUDF."] {
+        if up.starts_with(lead) {
+            up = up[lead.len()..].clone()
+            word = word[lead.len()..].clone()
+        }
+    }
+    if p.peek() == '(' && !named {
+        if up == "SINGLE" || up == "ANCHORARRAY" {
+            let a = p.arguments(b)?
+            if a.len() != 1 { fail Fault { code: E_VALUE } }
+            return Ex.Un { op: if up == "SINGLE" { '@' } else { '#' }, x: a[0].clone() }
+        }
+        if func_no(up) is .Some(f) {
+            let a = p.arguments(b)?
+            let k = FUNCS[f.to_u64()]
+            if a.len() < k.1.to_u64() || a.len() > k.2.to_u64() { fail Fault { code: E_VALUE } }
+            return Ex.Call { f, a: move a }
+        }
+        let a = p.arguments(b)?
+        return Ex.Named { name: move word, a: move a }
+    }
+    if up == "TRUE" { return Ex.Bool(true) }
+    if up == "FALSE" { return Ex.Bool(false) }
+    if named { return Ex.Local { s, name: move word } }
+    Ex.Name(move word)
+}
+
+/// The sheet or span of sheets a name stands for.
+priv fn sheets_in(b: Book, name: str) -> (u32, u32) fails { Fault } {
+    // Other workbooks are never opened.
+    if name.contains("[") { fail Fault { code: E_NAME } }
+    let whole = b.id_of(name)
+    if whole != NONE { return (whole, OWN) }
+    let at = name.find(":") catch { _ => fail Fault { code: E_REF } }
+    let x = b.id_of(name[..at])
+    let y = b.id_of(name[at + 1..])
+    if x == NONE || y == NONE { fail Fault { code: E_REF } }
+    (x, y)
+}
+
+/// `$` if there, then letters: a column and whether it is fixed.
+priv fn Reader.column(mut p: Reader) -> Option<(u32, bool)> {
+    let from = p.i
+    let lock = p.peek() == '$'
+    if lock { p.i += 1 }
+    let (v, n) = (0u32, 0u32)
+    while letter(p.peek()) && n < 4 {
+        v = v * 26 + (p.peek() & 0xDF).to_u32() - 64
+        p.i += 1
+        n += 1
+    }
+    if n == 0 || n > 3 || v > COLS {
+        p.i = from
+        return .None
+    }
+    .Some((v - 1, lock))
+}
+
+priv fn Reader.line(mut p: Reader) -> Option<(u32, bool)> {
+    let from = p.i
+    let lock = p.peek() == '$'
+    if lock { p.i += 1 }
+    let (v, n) = (0u32, 0u32)
+    while digit(p.peek()) && n < 8 {
+        v = v * 10 + (p.peek() - '0').to_u32()
+        p.i += 1
+        n += 1
+    }
+    if n == 0 || v == 0 || v > ROWS {
+        p.i = from
+        return .None
+    }
+    .Some((v - 1, lock))
+}
+
+priv fn Reader.ends(p: Reader) -> bool {
+    let c = p.peek()
+    !(letter(c) || digit(c) || c == '_' || c == '.' || c == '(' || c == '[' || c >= 128 || c == '?' || c == '!' || c == '\\')
+}
+
+/// A cell, a block of cells or whole columns.
+priv fn Reader.cell_ref(mut p: Reader, s: u32, s2: u32) -> Option<Ref> {
+    let from = p.i
+    let .Some(c) = p.column() else { return .None }
+    if p.line() is .Some(r) {
+        if p.ends() {
+            let f = Ref { s, s2, r0: r.0, c0: c.0, r1: r.0, c1: c.0, lock: (if r.1 { 5u8 } else { 0 }) | (if c.1 { 10u8 } else { 0 }) }
+            if p.peek() != ':' { return .Some(f) }
+            let mid = p.i
+            p.i += 1
+            if p.column() is .Some(c2) {
+                if p.line() is .Some(r2) {
+                    if p.ends() {
+                        let lock = (if r.1 { 1u8 } else { 0 }) | (if c.1 { 2u8 } else { 0 }) | (if r2.1 { 4u8 } else { 0 }) | (if c2.1 { 8u8 } else { 0 })
+                        return .Some(in_order(Ref { s, s2, r0: r.0, c0: c.0, r1: r2.0, c1: c2.0, lock, kind: 1 }))
+                    }
+                }
+            }
+            p.i = mid
+            return .Some(f)
+        }
+    } else if p.peek() == ':' {
+        p.i += 1
+        if p.column() is .Some(c2) {
+            if p.ends() { return .Some(in_order(Ref { s, s2, r0: 0, c0: c.0, r1: ROWS - 1, c1: c2.0, lock: (if c.1 { 2u8 } else { 0 }) | (if c2.1 { 8u8 } else { 0 }), kind: 2 })) }
+        }
+    }
+    p.i = from
+    .None
+}
+
+/// Puts the smaller row and column first, each with its own lock.
+priv fn in_order(f: Ref) -> Ref {
+    let g = f
+    if g.r0 > g.r1 { g = Ref { r0: g.r1, r1: g.r0, lock: (g.lock & 10) | ((g.lock & 1) << 2) | ((g.lock & 4) >> 2), ..g } }
+    if g.c0 > g.c1 { g = Ref { c0: g.c1, c1: g.c0, lock: (g.lock & 5) | ((g.lock & 2) << 2) | ((g.lock & 8) >> 2), ..g } }
+    g
+}
+
+priv fn Reader.rows(mut p: Reader) -> Option<Ref> {
+    let from = p.i
+    if p.line() is .Some(a) {
+        if p.peek() == ':' {
+            p.i += 1
+            if p.line() is .Some(z) {
+                if p.ends() { return .Some(in_order(Ref { r0: a.0, c0: 0, r1: z.0, c1: COLS - 1, lock: (if a.1 { 1u8 } else { 0 }) | (if z.1 { 4u8 } else { 0 }), kind: 3 })) }
+            }
+        }
+    }
+    p.i = from
+    .None
+}
+
+/// A fixed table of values in curly brackets.
+priv fn Reader.fixed(mut p: Reader) -> Ex fails { Fault } {
+    p.i += 1
+    let v: Vec<Val> = []
+    let (w, h, n) = (0u32, 1u32, 0u32)
+    loop {
+        p.space()
+        let c = p.peek()
+        if c == '"' { v.push(Val.Text(p.string('"')?)) } else if c == '#' {
+            if p.atom(Book {})? is .Err(k) { v.push(Val.Err(k)) }
+        } else if letter(c) {
+            let from = p.i
+            while letter(p.peek()) { p.i += 1 }
+            let word = upper_str(std.text.from_utf8_lossy(p.s.view_of()[from..p.i]))
+            if word != "TRUE" && word != "FALSE" { fail Fault { code: E_VALUE } }
+            v.push(Val.Bool(word == "TRUE"))
+        } else {
+            let minus = c == '-'
+            if c == '-' || c == '+' { p.i += 1 }
+            let x = p.number()?
+            v.push(Val.Num(if minus { -x } else { x }))
+        }
+        n += 1
+        p.space()
+        let e = p.peek()
+        p.i += 1
+        if e == ',' { continue }
+        if w == 0 { w = n }
+        if n != w { fail Fault { code: E_VALUE } }
+        n = 0
+        if e == '}' { break }
+        if e != ';' { fail Fault { code: E_VALUE } }
+        h += 1
+    }
+    Ex.Grid([Grid { w, h, v: move v }])
+}
+
+/// A part of a table: [Column], [@Column], [[#This Row],[Column]], [[A]:[B]], [#All] and so on.
+priv fn Reader.table(mut p: Reader, b: Book, move name: str) -> Ex fails { Fault } {
+    let bad = Fault { code: E_NAME }
+    if name == "" {
+        // Inside a table its own name may be left out.
+        for t in b.tables { if t.zone.has(p.r, p.c) { name = t.name.clone() } }
+        if name == "" { fail bad }
+    } else {
+        let low = fold_str(name)
+        let known = false
+        for t in b.tables { if fold_str(t.name) == low { known = true } }
+        if !known { fail bad }
+    }
+    p.i += 1
+    let part: u8 = 0
+    let cols: Vec<str> = []
+    p.space()
+    if p.peek() == '@' {
+        part = 8
+        p.i += 1
+    }
+    if p.peek() == '[' {
+        loop {
+            p.space()
+            let c = p.peek()
+            if c == '[' {
+                p.i += 1
+                let w = p.bracketed()?
+                part |= part_of(w)
+                if part_of(w) == 0 { cols.push(move w) }
+            } else if c == ',' || c == ':' { p.i += 1 } else if c == ']' {
+                p.i += 1
+                break
+            } else { fail bad }
+        }
+    } else if p.peek() == ']' { p.i += 1 } else {
+        let w = p.bracketed()?
+        part |= part_of(w)
+        if part_of(w) == 0 { cols.push(move w) }
+    }
+    if cols.len() > 2 { fail bad }
+    let c1 = if cols.len() == 2 { cols[1].clone() } else { "" }
+    let c0 = if cols.len() > 0 { cols[0].clone() } else { "" }
+    Ex.Table { name: move name, part, c0: move c0, c1: move c1 }
+}
+
+priv fn part_of(w: str) -> u8 {
+    match fold_str(w) { "#headers" => 1, "#data" => 2, "#totals" => 4, "#all" => 7, "#this row" => 8, _ => 0 }
+}
+
+/// Text up to a closing square bracket; an apostrophe keeps the next character as it is.
+priv fn Reader.bracketed(mut p: Reader) -> str fails { Fault } {
+    let out: Vec<u8> = []
+    loop {
+        if p.i >= p.s.len() { fail Fault { code: E_VALUE } }
+        let c = p.s[p.i]
+        p.i += 1
+        if c == ']' { break }
+        if c == '\'' && p.i < p.s.len() {
+            out.push(p.s[p.i])
+            p.i += 1
+        } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+// ---- Back to text ----------------------------------------------------------------------------
+
+/// Whether a sheet's name needs quotes in a formula.
+pub fn quoted(name: str) -> str {
+    let plain = name.len() > 0 && !digit(name.byte(0))
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(letter(c) || digit(c) || c == '_' || c >= 128) { plain = false }
+    }
+    // Names that look like cells need them too.
+    if plain && name.len() < 11 {
+        let p = Reader { s: std.bytes.of_str(name) }
+        if p.cell_ref(OWN, OWN) is .Some(_) { plain = false }
+        let up = upper_str(name)
+        if up == "R" || up == "C" || up == "RC" || up == "TRUE" || up == "FALSE" { plain = false }
+    }
+    if plain { name.clone() } else { "'${writer.swap_byte(name, '\'', "''")}'" }
+}
+
+priv fn sheet_lead(b: Book, s: u32, s2: u32) -> str {
+    if s == OWN { return "" }
+    let i = b.find(s)
+    if i == NONE { return "#REF!" }
+    let name = b.sheets[i.to_u64()].name.clone()
+    if s2 != OWN && b.find(s2) != NONE {
+        let to = b.sheets[b.find(s2).to_u64()].name.clone()
+        if quoted(name) == name && quoted(to) == to { return "${name}:${to}!" }
+        name.push(":")
+        name.push(to)
+    }
+    "${quoted(name)}!"
+}
+
+pub fn ref_text(b: Book, f: Ref) -> str {
+    let o = sheet_lead(b, f.s, f.s2)
+    if o == "#REF!" { return o }
+    if f.kind != 3 {
+        if f.lock & 2 != 0 { o.push("$") }
+        o.push(col_name(f.c0))
+    }
+    if f.kind != 2 {
+        if f.lock & 1 != 0 { o.push("$") }
+        o.push_u64((f.r0 + 1).to_u64())
+    }
+    if f.kind == 0 { return o }
+    o.push(":")
+    if f.kind != 3 {
+        if f.lock & 8 != 0 { o.push("$") }
+        o.push(col_name(f.c1))
+    }
+    if f.kind != 2 {
+        if f.lock & 4 != 0 { o.push("$") }
+        o.push_u64((f.r1 + 1).to_u64())
+    }
+    o
+}
+
+/// A number the way a formula shows it.
+pub fn num_text(v: f64) -> str {
+    let o = ""
+    o.push_f64_shortest_compact(v)
+    if o.contains("e") { return o.replace("e-", "E-").replace("e", "E+") }
+    o
+}
+
+/// A formula as text without its `=`. With `file`, newer functions get the names files use.
+pub fn formula_text(b: Book, e: Ex, file: bool) -> str {
+    let o = ""
+    put_ex(mut o, b, e, file, [])
+    o
+}
+
+priv fn put_args(mut o: str, b: Book, a: Vec<Ex>, file: bool, names: [str]) {
+    o.push("(")
+    for i in 0..a.len() {
+        if i > 0 { o.push(",") }
+        put_ex(mut o, b, a[i], file, names)
+    }
+    o.push(")")
+}
+
+pub fn put_val(mut o: str, v: Val) {
+    match v {
+        .Num(n) => o.push(num_text(n))
+        .Text(s) => {
+            o.push("\"")
+            o.push(writer.swap_byte(s, '"', "\"\""))
+            o.push("\"")
+        }
+        .Bool(x) => o.push(if x { "TRUE" } else { "FALSE" })
+        .Err(k) => o.push(ERRORS[k.to_u64()])
+        _ => {}
+    }
+}
+
+priv fn put_col(mut o: str, c: str) {
+    for i in 0..c.len() {
+        let k = c.byte(i)
+        if k == '[' || k == ']' || k == '#' || k == '\'' { o.push("'") }
+        if k < 128 { o.push_byte(k) }
+        if k >= 128 && c.is_char_boundary(i) {
+            let j = i + 1
+            while j < c.len() && !c.is_char_boundary(j) { j += 1 }
+            o.push(c[i..j])
+        }
+    }
+}
+
+priv fn put_ex(mut o: str, b: Book, e: Ex, file: bool, names: [str]) {
+    match e {
+        .Skip => {}
+        .Num(n) => o.push(num_text(n))
+        .Str(s) => {
+            o.push("\"")
+            o.push(writer.swap_byte(s, '"', "\"\""))
+            o.push("\"")
+        }
+        .Bool(x) => o.push(if x { "TRUE" } else { "FALSE" })
+        .Err(k) => o.push(ERRORS[k.to_u64()])
+        .Ref(f) => o.push(ref_text(b, f))
+        .Name(s) => {
+            if file { for n in names { if fold_str(n) == fold_str(s) {
+                o.push("_xlpm.")
+                break
+            } } }
+            o.push(s)
+        }
+        .Local { s, name } => {
+            o.push(sheet_lead(b, s, OWN))
+            o.push(name)
+        }
+        .Call { f, a } => {
+            let k = FUNCS[f.to_u64()]
+            if file {
+                if k.4 >= 1 { o.push("_xlfn.") }
+                if k.4 == 2 { o.push("_xlws.") }
+            }
+            o.push(k.0)
+            // The names LET and LAMBDA make are marked in files.
+            if file && (k.0 == "LET" || k.0 == "LAMBDA") {
+                let more: Vec<str> = []
+                for n in names { more.push(n.clone()) }
+                for i in 0..a.len() {
+                    if i + 1 == a.len() || (k.0 == "LET" && i % 2 == 1) { continue }
+                    if a[i] is .Name(n) { more.push(n.clone()) }
+                }
+                put_args(mut o, b, a, file, more)
+            } else { put_args(mut o, b, a, file, names) }
+        }
+        .Named { name, a } => {
+            if file { for n in names { if fold_str(n) == fold_str(name) {
+                o.push("_xlpm.")
+                break
+            } } }
+            o.push(name)
+            put_args(mut o, b, a, file, names)
+        }
+        .Apply { f, a } => {
+            put_ex(mut o, b, f, file, names)
+            put_args(mut o, b, a, file, names)
+        }
+        .Un { op, x } => {
+            if op == '(' {
+                o.push("(")
+                put_ex(mut o, b, x, file, names)
+                o.push(")")
+            } else if op == '%' || op == '#' {
+                if op == '#' && file { o.push("_xlfn.ANCHORARRAY(") }
+                put_ex(mut o, b, x, file, names)
+                o.push(if op == '%' { "%" } else if file { ")" } else { "#" })
+            } else {
+                if op == '@' && file { o.push("_xlfn.SINGLE(") } else { o.push(if op == '-' { "-" } else if op == '+' { "+" } else { "@" }) }
+                put_ex(mut o, b, x, file, names)
+                if op == '@' && file { o.push(")") }
+            }
+        }
+        .Bin { op, l, r } => {
+            put_ex(mut o, b, l, file, names)
+            o.push(match op { 'l' => "<=", 'g' => ">=", 'n' => "<>", '+' => "+", '-' => "-", '*' => "*", '/' => "/", '^' => "^", '&' => "&", '=' => "=", '<' => "<", '>' => ">", ':' => ":", ',' => ",", _ => " " })
+            put_ex(mut o, b, r, file, names)
+        }
+        .Grid(g) => {
+            o.push("{")
+            for i in 0..g[0].v.len() {
+                if i > 0 { o.push(if i % g[0].w.to_u64() == 0 { ";" } else { "," }) }
+                put_val(mut o, g[0].v[i])
+            }
+            o.push("}")
+        }
+        .Table { name, part, c0, c1 } => {
+            o.push(name)
+            if part == 0 && c1 == "" {
+                // Spaces at the ends of a name count only inside brackets of their own.
+                let two = c0 != c0.trim()
+                o.push(if two { "[[" } else { "[" })
+                put_col(mut o, c0)
+                o.push(if two { "]]" } else { "]" })
+                return
+            }
+            if part == 8 && !file {
+                o.push("[@")
+                if c0 != "" {
+                    o.push("[")
+                    put_col(mut o, c0)
+                    o.push("]")
+                }
+                if c1 != "" {
+                    o.push(":[")
+                    put_col(mut o, c1)
+                    o.push("]")
+                }
+                o.push("]")
+                return
+            }
+            if c0 == "" && (part == 7 || part == 1 || part == 2 || part == 4 || part == 8) {
+                o.push(match part { 7 => "[#All]", 1 => "[#Headers]", 2 => "[#Data]", 4 => "[#Totals]", _ => "[#This Row]" })
+                return
+            }
+            o.push("[")
+            let any = false
+            if part == 7 { o.push("[#All]") } else {
+                for k in [(1u8, "[#Headers]"), (2, "[#Data]"), (4, "[#Totals]"), (8, "[#This Row]")] {
+                    if part & k.0 == 0 { continue }
+                    if any { o.push(",") }
+                    o.push(k.1)
+                    any = true
+                }
+            }
+            if c0 != "" {
+                if part != 0 { o.push(",") }
+                o.push("[")
+                put_col(mut o, c0)
+                o.push("]")
+                if c1 != "" {
+                    o.push(":[")
+                    put_col(mut o, c1)
+                    o.push("]")
+                }
+            }
+            o.push("]")
+        }
+    }
+}
+
+/// The formula in a cell as it is typed, with its `=`.
+pub fn form_text(b: Book, f: u32) -> str {
+    if f == 0 { return "" }
+    let k = b.forms[f.to_u64() - 1]
+    if k.raw != "" { "=${k.raw}" } else { "=${formula_text(b, k.ex, false)}" }
+}
+
+// ---- Changing references ---------------------------------------------------------------------
+
+/// A move of cells: rows or columns put in or taken out, or a block carried elsewhere.
+@derive(Copy)
+pub enum Move {
+    /// `n` rows (or columns) appear before `at`; negative takes them out from `at` on.
+    Rows { s: u32, at: u32, n: i64 }
+    Cols { s: u32, at: u32, n: i64 }
+    Block { from: Zone, s: u32, r: u32, c: u32 }
+    /// Sheet `s` is gone.
+    Gone { s: u32 }
+    /// The formula goes to another sheet but still means sheet `s`.
+    Pin { s: u32 }
+}
+
+/// Where a stretch of rows or columns ends up, or nothing if it was taken out.
+priv fn slide(a: u32, z: u32, at: u32, n: i64, most: u32) -> Option<(u32, u32)> {
+    if n >= 0 {
+        let k = n.to_u32()
+        let x = if a >= at { a + k } else { a }
+        let y = if z >= at { z + k } else { z }
+        if x >= most { return .None }
+        return .Some((x, std.num.min(y, most - 1)))
+    }
+    let k = (-n).to_u32()
+    let end = at + k
+    if a >= at && z < end { return .None }
+    let x = if a >= end { a - k } else if a >= at { at } else { a }
+    let y = if z >= end { z - k } else if z >= at { at - 1 } else { z }
+    .Some((x, y))
+}
+
+/// The reference after a move, nothing if what it pointed to is gone. `own` is the formula's sheet.
+pub fn Ref.moved(f: Ref, m: Move, own: u32) -> Option<Ref> {
+    let s = if f.s == OWN { own } else { f.s }
+    match m {
+        .Rows { s: on, at, n } => {
+            if s != on || f.kind == 2 { return .Some(f) }
+            let .Some(p) = slide(f.r0, f.r1, at, n, ROWS) else { return .None }
+            .Some(Ref { r0: p.0, r1: p.1, ..f })
+        }
+        .Cols { s: on, at, n } => {
+            if s != on || f.kind == 3 { return .Some(f) }
+            let .Some(p) = slide(f.c0, f.c1, at, n, COLS) else { return .None }
+            .Some(Ref { c0: p.0, c1: p.1, ..f })
+        }
+        .Block { from, s: to, r, c } => {
+            if s != from.s || !(f.r0 >= from.r0 && f.r1 <= from.r1 && f.c0 >= from.c0 && f.c1 <= from.c1) { return .Some(f) }
+            let (h, w) = (f.r1 - f.r0, f.c1 - f.c0)
+            let (r0, c0) = (f.r0 - from.r0 + r, f.c0 - from.c0 + c)
+            if r0 + h >= ROWS || c0 + w >= COLS { return .None }
+            .Some(Ref { s: if to != own || f.s != OWN { to } else { OWN }, r0, c0, r1: r0 + h, c1: c0 + w, ..f })
+        }
+        .Gone { s: on } => if f.s == on { .None } else { .Some(f) }
+        .Pin { s: on } => .Some(Ref { s: if f.s == OWN { on } else { f.s }, ..f })
+    }
+}
+
+/// The formula after a move; the flag tells whether anything changed.
+pub fn moved_ex(e: Ex, m: Move, own: u32, mut any: bool) -> Ex {
+    match e {
+        .Ref(f) => {
+            let .Some(g) = f.moved(m, own) else {
+                any = true
+                return Ex.Err(E_REF)
+            }
+            if g != f { any = true }
+            Ex.Ref(g)
+        }
+        .Call { f, a } => Ex.Call { f, a: moved_all(a, m, own, mut any) }
+        .Named { name, a } => Ex.Named { name: name.clone(), a: moved_all(a, m, own, mut any) }
+        .Apply { f, a } => {
+            let g = moved_ex(f, m, own, mut any)
+            Ex.Apply { f: move g, a: moved_all(a, m, own, mut any) }
+        }
+        .Un { op, x } => {
+            let y = moved_ex(x, m, own, mut any)
+            Ex.Un { op, x: move y }
+        }
+        .Bin { op, l, r } => {
+            let x = moved_ex(l, m, own, mut any)
+            let y = moved_ex(r, m, own, mut any)
+            Ex.Bin { op, l: move x, r: move y }
+        }
+        _ => e.clone()
+    }
+}
+
+priv fn moved_all(a: Vec<Ex>, m: Move, own: u32, mut any: bool) -> Vec<Ex> {
+    let out: Vec<Ex> = []
+    for x in a { out.push(moved_ex(x, m, own, mut any)) }
+    out
+}
+
+/// A row or column after a copy. Past an edge it comes round the other side, as in Excel's names.
+priv fn carried(v: u32, d: i64, lock: bool, most: u32) -> i64 {
+    if lock { return v.to_i64() }
+    let x = v.to_i64() + d
+    if x < 0 { x + most.to_i64() } else if x >= most.to_i64() { x - most.to_i64() } else { x }
+}
+
+/// The formula as copied `dr` rows down and `dc` columns right: only what has no `$` follows.
+pub fn shifted(e: Ex, dr: i64, dc: i64) -> Ex {
+    match e {
+        .Ref(f) => {
+            let g = f
+            if f.kind != 2 {
+                g.r0 = carried(f.r0, dr, f.lock & 1 != 0, ROWS).to_u32()
+                g.r1 = carried(f.r1, dr, f.lock & 4 != 0, ROWS).to_u32()
+            }
+            if f.kind != 3 {
+                g.c0 = carried(f.c0, dc, f.lock & 2 != 0, COLS).to_u32()
+                g.c1 = carried(f.c1, dc, f.lock & 8 != 0, COLS).to_u32()
+            }
+            Ex.Ref(in_order(g))
+        }
+        .Call { f, a } => Ex.Call { f, a: shifted_all(a, dr, dc) }
+        .Named { name, a } => Ex.Named { name: name.clone(), a: shifted_all(a, dr, dc) }
+        .Apply { f, a } => Ex.Apply { f: shifted(f, dr, dc), a: shifted_all(a, dr, dc) }
+        .Un { op, x } => Ex.Un { op, x: shifted(x, dr, dc) }
+        .Bin { op, l, r } => Ex.Bin { op, l: shifted(l, dr, dc), r: shifted(r, dr, dc) }
+        _ => e.clone()
+    }
+}
+
+priv fn shifted_all(a: Vec<Ex>, dr: i64, dc: i64) -> Vec<Ex> { [shifted(x, dr, dc) for x in a] }
+
+/// Whether any part of the formula goes past the sheet's edge when copied.
+pub fn falls_off(e: Ex, dr: i64, dc: i64) -> bool {
+    match e {
+        .Ref(f) => {
+            let out = false
+            if f.kind != 2 {
+                if f.lock & 1 == 0 && (f.r0.to_i64() + dr < 0 || f.r0.to_i64() + dr >= ROWS.to_i64()) { out = true }
+                if f.lock & 4 == 0 && (f.r1.to_i64() + dr < 0 || f.r1.to_i64() + dr >= ROWS.to_i64()) { out = true }
+            }
+            if f.kind != 3 {
+                if f.lock & 2 == 0 && (f.c0.to_i64() + dc < 0 || f.c0.to_i64() + dc >= COLS.to_i64()) { out = true }
+                if f.lock & 8 == 0 && (f.c1.to_i64() + dc < 0 || f.c1.to_i64() + dc >= COLS.to_i64()) { out = true }
+            }
+            out
+        }
+        .Call { a, .. } | .Named { a, .. } => any_off(a, dr, dc)
+        .Apply { f, a } => falls_off(f, dr, dc) || any_off(a, dr, dc)
+        .Un { x, .. } => falls_off(x, dr, dc)
+        .Bin { l, r, .. } => falls_off(l, dr, dc) || falls_off(r, dr, dc)
+        _ => false
+    }
+}
+
+priv fn any_off(a: Vec<Ex>, dr: i64, dc: i64) -> bool {
+    for x in a { if falls_off(x, dr, dc) { return true } }
+    false
+}
+
+/// Whether the formula may give more than one value.
+pub fn may_spill(e: Ex) -> bool {
+    match e {
+        .Ref(f) => f.kind != 0
+        .Table { part, .. } => part != 8
+        .Grid(_) | .Name(_) | .Local { .. } | .Named { .. } | .Apply { .. } => true
+        .Un { op, x } => op == '#' || (op != '@' && may_spill(x))
+        .Bin { op, l, r } => op == ':' || op == ' ' || op == ',' || may_spill(l) || may_spill(r)
+        .Call { f, a } => {
+            let k = FUNCS[f.to_u64()]
+            if k.3.starts_with("*") { return true }
+            // Arguments taken one value at a time pass their size on.
+            for i in 0..a.len() { if sign_at(k.3, i) == 's' && may_spill(a[i]) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Whether the result changes without any cell changing.
+pub fn changes_alone(e: Ex) -> bool {
+    match e {
+        .Call { f, a } => {
+            let k = FUNCS[f.to_u64()]
+            let n = k.0
+            if n == "NOW" || n == "TODAY" || n == "RAND" || n == "RANDBETWEEN" || n == "RANDARRAY" { return true }
+            for x in a { if changes_alone(x) { return true } }
+            false
+        }
+        .Named { a, .. } => {
+            for x in a { if changes_alone(x) { return true } }
+            false
+        }
+        .Apply { f, a } => {
+            for x in a { if changes_alone(x) { return true } }
+            changes_alone(f)
+        }
+        .Un { x, .. } => changes_alone(x)
+        .Bin { l, r, .. } => changes_alone(l) || changes_alone(r)
+        _ => false
+    }
+}
+
+/// How a function takes its argument number `i`; see `FUNCS`.
+@inline
+pub fn sign_at(k: str, i: u64) -> u8 {
+    let from: u64 = if k.len() > 0 && k.byte(0) == '*' { 1 } else { 0 }
+    let n = k.len()
+    if n >= 3 && k.byte(n - 3) == '+' {
+        let lead = n - 3 - from
+        return if i < lead { k.byte(from + i) } else { k.byte(n - 2 + (i - lead) % 2) }
+    }
+    k.byte(std.num.min(from + i, n - 1))
+}
+
+/// Every block a formula names directly, for the coloured frames while it is edited.
+pub fn refs_in(e: Ex, own: u32, mut out: Vec<Zone>) {
+    match e {
+        .Ref(f) => out.push(Zone { s: if f.s == OWN { own } else { f.s }, r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 })
+        .Call { a, .. } | .Named { a, .. } => { for x in a { refs_in(x, own, mut out) } }
+        .Apply { f, a } => {
+            refs_in(f, own, mut out)
+            for x in a { refs_in(x, own, mut out) }
+        }
+        .Un { x, .. } => refs_in(x, own, mut out)
+        .Bin { l, r, .. } => {
+            refs_in(l, own, mut out)
+            refs_in(r, own, mut out)
+        }
+        _ => {}
+    }
+}

@@ -1,0 +1,630 @@
+namespace calc
+
+/// Puts text such as `B2|=A1*2` into cells, as if typed.
+priv fn put(mut b: Book, s: u64, list: str) {
+    for l in lines_of(list) {
+        let at = l.find("|") catch { _ => continue }
+        let e = read_formula(b, l[..at].clone(), 0, 0) catch { _ => continue }
+        let .Ref(f) = e else { continue }
+        let (r, c) = (f.r0, f.c0)
+        put_at(mut b, s, r, c, l[at + 1..].clone())
+    }
+}
+
+priv fn put_at(mut b: Book, s: u64, r: u32, c: u32, t: str) {
+    let e = entry_of(b, t, r, c, 2025, false) catch { Fault { code } => Entry.Plain { v: Val.Err(code), fmt: "", mark: false } }
+    let i = b.sheets[s].make(r, c)
+    match move e {
+        .Nothing => {}
+        .Plain { v, fmt, mark } => { b.sheets[s].rows[r.to_u64()].cells[i].v = v.clone() }
+        .Formula(x) => {
+            let spill = may_spill(x)
+            b.sheets[s].rows[r.to_u64()].cells[i].f = b.add_form(Form { ex: x.clone(), mode: if spill { 1 } else { 1 } })
+        }
+    }
+    b.age += 1
+}
+
+priv fn lines_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..s.len() + 1 { if i == s.len() || s.byte(i) == '\n' {
+        out.push(s[from..i].trim().clone())
+        from = i + 1
+    } }
+    out
+}
+
+priv fn close(a: str, z: str) -> bool {
+    if a == z { return true }
+    let p = std.num.parse_f64(a) catch { _ => return false }
+    let q = std.num.parse_f64(z) catch { _ => return false }
+    (p - q).abs() <= q.abs() * 1e-9 + 6e-9
+}
+
+/// Works out each line `formula => answer`, and gives those that differ.
+priv fn wrong(data: str, list: str) -> str {
+    let b = Book.new()
+    let two = b.add_sheet("My Data")
+    let _ = two
+    put(mut b, 0, data)
+    put(mut b, 1, "A1|7\nA2|=Sheet1!A1+1")
+    let bad = ""
+    for l in lines_of(list) {
+        let at = l.find(" => ") catch { _ => continue }
+        let (f, want) = (l[..at].trim().clone(), l[at + 4..].trim().clone())
+        put_at(mut b, 0, 60, 30, f)
+        let c = Calc { now: 45658.5 }
+        c.begin(b)
+        let _ = c.value(b, b.sheets[0].id, 60, 30)
+        let out = ""
+        let i = b.sheets[0].slot(60, 30)
+        let form = if i is .Some(k) { k.f } else { 0u32 }
+        if form == 0 { if i is .Some(k) { put_val(mut out, k.v) } } else { match c.vals[form.to_u64() - 1] { .Grid(g) => {
+            for n in 0..g[0].v.len() {
+                if n > 0 { out.push(if n % g[0].w.to_u64() == 0 { ";" } else { "," }) }
+                put_val(mut out, g[0].v[n])
+            }
+        }, _ => put_val(mut out, c.vals[form.to_u64() - 1]) } }
+        let same = close(out, want)
+        if !same && out.contains(",") {
+            let p = std.text.split(out, ",")
+            let q = std.text.split(want, ",")
+            same = p.len() == q.len()
+            if same { for n in 0..p.len() { if !close(p[n], q[n]) { same = false } } }
+        }
+        if !same { bad.push("\n${f}  gave ${out}  not ${want}") }
+    }
+    if bad.len() > 180 { bad = bad[..180].clone() }
+    bad
+}
+
+priv const DATA: str = "A1|1\nA2|2\nA3|3\nA4|4\nA5|5\nB1|apple\nB2|Banana\nB3|cherry\nB4|apple\nB5|date\nC1|10\nC2|20\nC3|30\nC4|40\nC5|50\nD1|TRUE\nD2|FALSE\nD4|text\nE1|2024-01-15\nE2|2024-02-29\nE3|2024-12-31\nF1|=A1+A2\nF2|=SUM(A1:A5)\nF3|=F2/0\nF4|=F1&\"x\""
+
+test "sums, logic and operators" {
+    let w = wrong(DATA, "
+=1+2*3 => 7
+=(1+2)*3 => 9
+=2^3^2 => 64
+=-2^2 => 4
+=0-2^2 => -4
+=10% => 0.1
+=50%*2 => 1
+=\"a\"&\"b\"&1 => \"ab1\"
+=1=1 => TRUE
+=\"A\"=\"a\" => TRUE
+=1<\"a\" => TRUE
+=\"b\">\"a\" => TRUE
+=TRUE>5 => TRUE
+=1/0 => #DIV/0!
+=\"a\"+1 => #VALUE!
+=\"5\"+1 => 6
+=TRUE+1 => 2
+=0.1+0.2=0.3 => TRUE
+=0.1+0.2-0.3 => 0
+=1E3+1.5e-2 => 1000.015
+=SUM(A1:A5) => 15
+=SUM(A1:A5,10,\"5\",TRUE) => 31
+=SUM(A:A) => 15
+=SUM(A1:C1) => 11
+=SUM(D1:D4) => 0
+=SUM((A1,A3,A5)) => 9
+=SUM(A1:C3 A2:A5) => 5
+=SUM(A1:INDEX(A1:A5,3)) => 6
+=F1 => 3
+=F2 => 15
+=F3 => #DIV/0!
+=F4 => \"3x\"
+=G99 => 0
+=G99=\"\" => TRUE
+=G99=0 => TRUE
+='My Data'!A1 => 7
+='My Data'!A2 => 2
+=SUM('Sheet1:My Data'!A1) => 8
+=AVERAGE(A1:A5) => 3
+=MIN(A1:A5)&MAX(C1:C5) => \"150\"
+=COUNT(A1:F5) => 15
+=COUNTA(B1:B9) => 5
+=COUNTBLANK(D1:D5) => 2
+=IF(A1>0,\"yes\",\"no\") => \"yes\"
+=IF(A1>5,\"yes\") => FALSE
+=IF(FALSE,1/0,7) => 7
+=IFERROR(1/0,\"e\") => \"e\"
+=IFNA(NA(),5) => 5
+=IFNA(1/0,5) => #DIV/0!
+=IFS(A1=2,\"a\",A1=1,\"b\") => \"b\"
+=SWITCH(A2,1,\"one\",2,\"two\",\"other\") => \"two\"
+=SWITCH(9,1,\"one\",\"other\") => \"other\"
+=CHOOSE(2,\"a\",\"b\",\"c\") => \"b\"
+=AND(TRUE,1,A1=1) => TRUE
+=OR(FALSE,0) => FALSE
+=XOR(TRUE,TRUE,TRUE) => TRUE
+=NOT(0) => TRUE
+=SUMIF(B1:B5,\"apple\",C1:C5) => 50
+=SUMIF(A1:A5,\">2\") => 12
+=SUMIF(B1:B5,\"*a*\",C1:C5) => 120
+=COUNTIF(B1:B5,\"?????\") => 2
+=COUNTIF(A1:A5,\"<>3\") => 4
+=SUMIFS(C1:C5,B1:B5,\"apple\",A1:A5,\">1\") => 40
+=COUNTIFS(A1:A5,\">1\",A1:A5,\"<5\") => 3
+=AVERAGEIF(A1:A5,\">=4\") => 4.5
+=AVERAGEIFS(C1:C5,A1:A5,\"<3\") => 15
+=MAXIFS(C1:C5,B1:B5,\"apple\") => 40
+=MINIFS(C1:C5,B1:B5,\"apple\") => 10
+=SUMPRODUCT(A1:A5,C1:C5) => 550
+=SUMPRODUCT((B1:B5=\"apple\")*C1:C5) => 50
+=SUMPRODUCT(--(A1:A5>2)) => 3
+=SUBTOTAL(9,A1:A5) => 15
+=SUBTOTAL(1,A1:A5) => 3
+=AGGREGATE(9,6,F1:F3) => 18
+=NOSUCH(1) => #NAME?
+")
+    assert w == ""
+}
+
+test "arithmetic functions" {
+    let w = wrong(DATA, "
+=ROUND(2.5,0) => 3
+=ROUND(-2.5,0) => -3
+=ROUND(1.005,2) => 1.01
+=ROUND(1234.567,-2) => 1200
+=ROUNDUP(1.21,1) => 1.3
+=ROUNDDOWN(-1.29,1) => -1.2
+=INT(-1.5) => -2
+=TRUNC(-1.59,1) => -1.5
+=MOD(-3,2) => 1
+=MOD(3,-2) => -1
+=QUOTIENT(-7,2) => -3
+=CEILING(2.5,1) => 3
+=CEILING(-2.5,-2) => -4
+=FLOOR(2.5,1) => 2
+=CEILING.MATH(-5.5,2,-1) => -6
+=FLOOR.MATH(-8.1,2) => -10
+=MROUND(10,3) => 9
+=MROUND(1.3,0.2) => 1.4
+=EVEN(1.5) => 2
+=ODD(1.5) => 3
+=ODD(-2) => -3
+=ABS(-4) => 4
+=SIGN(-4) => -1
+=SQRT(16) => 4
+=SQRT(-1) => #NUM!
+=SQRTPI(2) => 2.506628274631
+=EXP(1) => 2.71828182845905
+=LN(86) => 4.45434729625351
+=LOG(8,2) => 3
+=LOG10(1000) => 3
+=PI() => 3.14159265358979
+=SIN(PI()/2) => 1
+=COS(0) => 1
+=TAN(0.785398163397448) => 1
+=ATAN2(1,1) => 0.785398163397448
+=ACOT(2) => 0.463647609000806
+=DEGREES(PI()) => 180
+=RADIANS(270) => 4.71238898038469
+=FACT(5) => 120
+=FACTDOUBLE(7) => 105
+=COMBIN(8,2) => 28
+=COMBINA(4,3) => 20
+=PERMUT(100,3) => 970200
+=GCD(24,36) => 12
+=LCM(24,36) => 72
+=MULTINOMIAL(2,3,4) => 1260
+=PRODUCT(A1:A5) => 120
+=SUMSQ(3,4) => 25
+=SUMX2MY2(A1:A3,C1:C3) => -1386
+=SUMXMY2(A1:A3,C1:C3) => 1134
+=POWER(5,2) => 25
+=ROMAN(499) => \"CDXCIX\"
+=ROMAN(499,4) => \"ID\"
+=ARABIC(\"LVII\") => 57
+=BASE(7,2) => \"111\"
+=BASE(100,16,4) => \"0064\"
+=DECIMAL(\"FF\",16) => 255
+=MDETERM({1,3,8,5;1,3,6,1;1,1,1,0;7,3,10,2}) => 88
+=MMULT({1,3;7,2},{2,0;0,2}) => 2,6;14,4
+=MINVERSE({4,-1;2,0}) => 0,0.5;-1,2
+=MUNIT(2) => 1,0;0,1
+=SEQUENCE(2,3) => 1,2,3;4,5,6
+=SERIESSUM(2,0,1,{1,1,1}) => 7
+=A1:A3*2 => 2;4;6
+=A1:A2+{10,20} => 11,21;12,22
+")
+    assert w == ""
+}
+
+test "text functions" {
+    let w = wrong(DATA, "
+=LEN(\"hello\") => 5
+=LEFT(\"hello\",2)&RIGHT(\"hello\",2) => \"helo\"
+=MID(\"hello\",2,3) => \"ell\"
+=UPPER(\"abc\")&LOWER(\"DEF\") => \"ABCdef\"
+=PROPER(\"this is a TITLE 2-way street\") => \"This Is A Title 2-Way Street\"
+=TRIM(\"  a   b  \") => \"a b\"
+=FIND(\"M\",\"Miriam McGovern\") => 1
+=FIND(\"z\",\"abc\") => #VALUE!
+=SEARCH(\"e\",\"Statements\",6) => 7
+=SEARCH(\"b?d\",\"abcd bxd\") => 2
+=SUBSTITUTE(\"Quarter 1, 2011\",\"1\",\"2\",3) => \"Quarter 1, 2012\"
+=SUBSTITUTE(\"aaa\",\"a\",\"b\") => \"bbb\"
+=REPLACE(\"abcdefghijk\",6,5,\"*\") => \"abcde*k\"
+=REPT(\"-\",3) => \"---\"
+=EXACT(\"a\",\"A\") => FALSE
+=CONCAT(A1:A3,\"x\") => \"123x\"
+=TEXTJOIN(\", \",TRUE,B1:B3) => \"apple, Banana, cherry\"
+=CHAR(65)&CODE(\"A\") => \"A65\"
+=UNICHAR(8364) => \"€\"
+=UNICODE(\"€\") => 8364
+=VALUE(\"$$1,000\") => 1000
+=VALUE(\"16:48:00\")-VALUE(\"12:00:00\") => 0.2
+=NUMBERVALUE(\"2.500,27\",\",\",\".\") => 2500.27
+=NUMBERVALUE(\"3.5%\") => 0.035
+=FIXED(1234.567,1) => \"1,234.6\"
+=FIXED(-1234.567,-1,TRUE) => \"-1230\"
+=DOLLAR(-1234.567,2) => \"($$1,234.57)\"
+=TEXT(1234.567,\"#,##0.00\") => \"1,234.57\"
+=TEXT(0.285,\"0.0%\") => \"28.5%\"
+=TEXT(45306,\"dd/mm/yyyy\") => \"15/01/2024\"
+=TEXT(45306,\"dddd, mmmm d\") => \"Monday, January 15\"
+=TEXT(0.75,\"h:mm AM/PM\") => \"6:00 PM\"
+=TEXT(4.34,\"# ?/?\") => \"4 1/3\"
+=TEXT(12200000,\"0.00E+00\") => \"1.22E+07\"
+=TEXT(1234,\"0000000\") => \"0001234\"
+=TEXT(-5,\"0;(0)\") => \"(5)\"
+=TEXT(1.5,\"[h]:mm\") => \"36:00\"
+=TEXT(1234567,\"#,##0,\") => \"1,235\"
+=TEXT(5551234,\"###-####\") => \"555-1234\"
+=TEXTBEFORE(\"a-b-c\",\"-\",2) => \"a-b\"
+=TEXTAFTER(\"a-b-c\",\"-\",-1) => \"c\"
+=TEXTSPLIT(\"a,b;c,d\",\",\",\";\") => \"a\",\"b\";\"c\",\"d\"
+=T(\"x\")&T(5) => \"x\"
+=ENCODEURL(\"a b&c\") => \"a%20b%26c\"
+=REGEXTEST(\"alpha 42\",\"\\d+\") => TRUE
+=REGEXEXTRACT(\"tel 555-1234 now\",\"[0-9]{3}-(\\d+)\") => \"555-1234\"
+=REGEXREPLACE(\"a1b22\",\"[0-9]+\",\"#\") => \"a#b#\"
+=REGEXREPLACE(\"john smith\",\"(\\w+) (\\w+)\",\"$$2 $$1\") => \"smith john\"
+=REGEXTEST(\"color colour\",\"^colou?r( |$$)\") => TRUE
+=ARRAYTOTEXT({1,2;3,\"a\"},1) => \"{1,2;3,\"\"a\"\"}\"
+=CLEAN(CHAR(9)&\"x\") => \"x\"
+=BAHTTEXT(1234) => \"หนึ่งพันสองร้อยสามสิบสี่บาทถ้วน\"
+")
+    assert w == ""
+}
+
+test "dates and times" {
+    let w = wrong(DATA, "
+=DATE(2024,1,15) => 45306
+=DATE(2024,14,1) => 45689
+=DATE(108,1,2) => 39449
+=YEAR(E1)&MONTH(E2)&DAY(E3) => \"2024231\"
+=TIME(12,0,0) => 0.5
+=HOUR(0.75)&MINUTE(0.503)&SECOND(TIME(4,48,18)) => \"18418\"
+=DATEVALUE(\"22-Aug-2011\") => 40777
+=TIMEVALUE(\"2:24 AM\") => 0.1
+=WEEKDAY(39492) => 5
+=WEEKDAY(39492,2) => 4
+=WEEKNUM(DATE(2012,3,9)) => 10
+=WEEKNUM(DATE(2012,3,9),2) => 11
+=ISOWEEKNUM(DATE(2012,3,9)) => 10
+=EDATE(DATE(2011,1,31),1) => 40602
+=EOMONTH(DATE(2011,1,1),-3) => 40482
+=DAYS(E3,E1) => 351
+=DAYS360(DATE(2011,1,30),DATE(2011,2,1)) => 1
+=DAYS360(DATE(2011,1,1),DATE(2011,12,31)) => 360
+=YEARFRAC(DATE(2012,1,1),DATE(2012,7,30)) => 0.58055556
+=YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),1) => 0.57650273
+=YEARFRAC(DATE(2012,1,1),DATE(2012,7,30),3) => 0.57808219
+=DATEDIF(DATE(2001,6,1),DATE(2002,8,15),\"D\") => 440
+=DATEDIF(DATE(2001,6,1),DATE(2002,8,15),\"YD\") => 75
+=DATEDIF(DATE(2001,6,1),DATE(2002,8,15),\"YM\") => 2
+=NETWORKDAYS(DATE(2012,10,1),DATE(2013,3,1)) => 110
+=NETWORKDAYS(DATE(2012,10,1),DATE(2013,3,1),DATE(2012,11,22)) => 109
+=NETWORKDAYS.INTL(DATE(2006,1,1),DATE(2006,1,31)) => 22
+=NETWORKDAYS.INTL(DATE(2006,2,28),DATE(2006,1,31)) => -21
+=WORKDAY(DATE(2008,10,1),151) => 39933
+=WORKDAY.INTL(DATE(2012,1,1),90,11) => 41013
+=TODAY() => 45658
+=NOW() => 45658.5
+")
+    assert w == ""
+}
+
+test "money functions" {
+    let w = wrong(DATA, "
+=PMT(0.08/12,10,10000) => -1037.03208936
+=PMT(0.06/12,18*12,0,50000) => -129.08116087
+=PMT(0.08/12,10,10000,0,1) => -1030.16432717
+=FV(0.06/12,10,-200,-500,1) => 2581.40337406
+=PV(0.08/12,12*20,500) => -59777.14585119
+=NPER(0.12/12,-100,-1000,10000,1) => 59.67386567
+=RATE(4*12,-200,8000) => 0.00770147
+=IPMT(0.1/12,1,3*12,8000) => -66.66666667
+=IPMT(0.1,3,3,8000) => -292.44712991
+=PPMT(0.1/12,1,24,2000) => -75.62318601
+=PPMT(0.08,10,10,200000) => -27598.05346242
+=CUMIPMT(0.09/12,30*12,125000,13,24,0) => -11135.23213075
+=CUMPRINC(0.09/12,30*12,125000,13,24,0) => -934.10712342
+=ISPMT(0.1/12,1,3*12,8000000) => -64814.81481481
+=NPV(0.1,-10000,3000,4200,6800) => 1188.44341234
+=IRR({-70000,12000,15000,18000,21000,26000}) => 0.08663095
+=IRR({-70000,12000,15000},-0.1) => -0.44350694
+=MIRR({-120000,39000,30000,21000,37000,46000},0.1,0.12) => 0.12609413
+=XNPV(0.09,{-10000,2750,4250,3250,2750},{39448,39508,39751,39859,39904}) => 2086.64760203
+=XIRR({-10000,2750,4250,3250,2750},{39448,39508,39751,39859,39904},0.1) => 0.37336253
+=SLN(30000,7500,10) => 2250
+=SYD(30000,7500,10,1) => 4090.90909091
+=DB(1000000,100000,6,1,7) => 186083.33333333
+=DB(1000000,100000,6,7,7) => 15845.09847397
+=DDB(2400,300,10,1,2) => 480
+=DDB(2400,300,10,10) => 22.1225472
+=VDB(2400,300,10*365,0,1) => 1.31506849
+=VDB(2400,300,10,0,0.875,1.5) => 315
+=VDB(2400,300,10*12,6,18) => 396.30605326
+=EFFECT(0.0525,4) => 0.05354267
+=NOMINAL(0.053543,4) => 0.05250032
+=RRI(96,10000,11000) => 0.00099331
+=PDURATION(0.025,2000,2200) => 3.85986616
+=DOLLARDE(1.02,16) => 1.125
+=DOLLARFR(1.125,16) => 1.02
+=TBILLEQ(39538,39600,0.0914) => 0.09415149
+=TBILLPRICE(39538,39600,0.09) => 98.45
+=TBILLYIELD(39538,39600,98.45) => 0.09141696
+=DISC(43282,43646,97.975,100,1) => 0.02030563
+=INTRATE(39493,39583,1000000,1014420,2) => 0.05768
+=RECEIVED(39493,39583,1000000,0.0575,2) => 1014584.6544071
+=PRICEDISC(39494,39508,0.0525,100,2) => 99.79583333
+=YIELDDISC(39494,39508,99.795,100,2) => 0.05282257
+=ACCRINTM(39539,39614,0.1,1000,3) => 20.54794521
+=PRICEMAT(39493,39551,39397,0.061,0.061,0) => 99.98449888
+=YIELDMAT(39522,39755,39394,0.0625,100.0123,0) => 0.06095433
+=COUPDAYBS(40568,40862,2,1) => 71
+=COUPDAYS(40568,40862,2,1) => 181
+=COUPDAYSNC(40568,40862,2,1) => 110
+=COUPNCD(40568,40862,2,1) => 40678
+=COUPNUM(39107,39767,2,1) => 4
+=COUPPCD(40568,40862,2,1) => 40497
+=PRICE(39493,43054,0.0575,0.065,100,2,0) => 94.63436162
+=YIELD(39493,42689,0.0575,95.04287,100,2,0) => 0.06500001
+=DURATION(43282,54058,0.08,0.09,2,1) => 10.91914528
+=MDURATION(39448,42370,0.08,0.09,2,1) => 5.73566981
+=ACCRINT(39508,39691,39569,0.1,1000,2,0) => 16.66666667
+=ACCRINT(39512,39691,39569,0.1,1000,2,0,FALSE) => 15.55555556
+=ODDFPRICE(39763,44256,39736,39873,0.0785,0.0625,100,2,1) => 113.59771747
+=ODDFYIELD(39763,44256,39736,39873,0.0575,84.50,100,2,0) => 0.07724554
+=ODDLPRICE(39485,39614,39370,0.0375,0.0405,100,2,0) => 99.87828601
+=ODDLYIELD(39558,39614,39440,0.0375,99.875,100,2,0) => 0.04519223
+=AMORLINC(2400,39679,39813,300,1,0.15,1) => 360
+=AMORDEGRC(2400,39679,39813,300,1,0.15,1) => 776
+=FVSCHEDULE(1,{0.09,0.11,0.1}) => 1.33089
+")
+    assert w == ""
+}
+
+test "engineering functions" {
+    let w = wrong(DATA, "
+=BIN2DEC(1111111111) => -1
+=BIN2HEX(11111011,4) => \"00FB\"
+=DEC2BIN(9,4) => \"1001\"
+=DEC2BIN(-100) => \"1110011100\"
+=DEC2HEX(-54) => \"FFFFFFFFCA\"
+=HEX2DEC(\"FFFFFFFF5B\") => -165
+=OCT2BIN(7777777000) => \"1000000000\"
+=BITAND(13,25) => 9
+=BITLSHIFT(4,2) => 16
+=CONVERT(1,\"lbm\",\"kg\") => 0.45359237
+=CONVERT(68,\"F\",\"C\") => 20
+=CONVERT(2.5,\"ft\",\"sec\") => #N/A
+=CONVERT(CONVERT(100,\"ft\",\"m\"),\"ft\",\"m\") => 9.290304
+=CONVERT(1,\"mi\",\"km\") => 1.609344
+=ERF(0.745) => 0.70792892
+=ERFC(1) => 0.15729921
+=BESSELI(1.5,1) => 0.98166643
+=BESSELJ(1.9,2) => 0.32992573
+=BESSELK(1.5,1) => 0.27738780
+=BESSELY(2.5,1) => 0.14591814
+=COMPLEX(3,4) => \"3+4i\"
+=COMPLEX(0,1) => \"i\"
+=IMSUM(\"3+4i\",\"5-3i\") => \"8+i\"
+=IMPRODUCT(\"3+4i\",\"5-3i\") => \"27+11i\"
+=IMDIV(\"-238+240i\",\"10+24i\") => \"5+12i\"
+=IMABS(\"5+12i\") => 13
+=IMCONJUGATE(\"3+4i\") => \"3-4i\"
+=IMREAL(\"6-9i\") => 6
+=DELTA(5,4) => 0
+=GESTEP(5,4) => 1
+")
+    assert w == ""
+}
+
+test "statistics" {
+    let w = wrong(DATA, "
+=MEDIAN(1,2,3,4,5,6) => 3.5
+=MODE.SNGL({5.6,4,4,3,2,4}) => 4
+=MODE({1,2,3}) => #N/A
+=STDEV.S({1345,1301,1368,1322,1310,1370,1318,1350,1303,1299}) => 27.46391572
+=STDEV.P({1345,1301,1368,1322,1310,1370,1318,1350,1303,1299}) => 26.05455814
+=VAR.S({1345,1301,1368,1322,1310,1370,1318,1350,1303,1299}) => 754.26666667
+=LARGE({3,5,3,5,4;4,2,4,6,7},3) => 5
+=SMALL({3,4,5,2,3,4,6,4,7},4) => 4
+=RANK(3,A1:A5) => 3
+=RANK.AVG(3,A1:A5,1) => 3
+=PERCENTILE.INC(A1:A4,0.3) => 1.9
+=PERCENTILE.EXC({1,2,3,6,6,6,7,8,9},0.25) => 2.5
+=QUARTILE.INC({1,2,4,7,8,9,10,12},1) => 3.5
+=QUARTILE.EXC({6,7,15,36,39,40,41,42,43,47,49},1) => 15
+=PERCENTRANK.INC({13,12,11,8,4,3,2,1,1,1},2) => 0.333
+=PERCENTRANK.EXC({1,2,3,6,6,6,7,8,9},7) => 0.7
+=CORREL({3,2,4,5,6},{9,7,12,15,17}) => 0.99705449
+=COVARIANCE.P({3,2,4,5,6},{9,7,12,15,17}) => 5.2
+=COVARIANCE.S({2,4,8},{5,11,12}) => 9.66666667
+=SLOPE({2,3,9,1,8,7,5},{6,5,11,7,5,4,4}) => 0.30555556
+=INTERCEPT({2,3,9,1,8},{6,5,11,7,5}) => 0.04838710
+=RSQ({2,3,9,1,8,7,5},{6,5,11,7,5,4,4}) => 0.05795019
+=STEYX({2,3,9,1,8,7,5},{6,5,11,7,5,4,4}) => 3.30571895
+=FORECAST.LINEAR(30,{6,7,9,15,21},{20,28,31,38,40}) => 10.60725309
+=LINEST({1,9,5,7},{0,4,2,3}) => 2,1
+=GROWTH({33100,47300,69000,102000,150000,220000},{11,12,13,14,15,16},{17,18}) => 320196.71836,468536.05419
+=TREND({1,2,3},{1,2,3},{4;5}) => 4;5
+=NORM.DIST(42,40,1.5,TRUE) => 0.90878878
+=NORM.DIST(42,40,1.5,FALSE) => 0.10934005
+=NORM.INV(0.908789,40,1.5) => 42.00000201
+=NORM.S.DIST(1.333333,TRUE) => 0.90878873
+=NORM.S.INV(0.908789) => 1.33333467
+=T.DIST(60,1,TRUE) => 0.99469533
+=T.DIST.2T(1.959999998,60) => 0.05464493
+=T.INV.2T(0.546449,60) => 0.60653308
+=T.INV(0.75,2) => 0.81649658
+=T.TEST({3,4,5,8,9,1,2,4,5},{6,19,3,2,14,4,5,17,1},2,1) => 0.19601579
+=F.DIST(15.2069,6,4,TRUE) => 0.99000004
+=F.INV.RT(0.01,6,4) => 15.20686486
+=F.TEST({6,7,9,15,21},{20,28,31,38,40}) => 0.64831785
+=CHISQ.DIST(0.5,1,TRUE) => 0.52049988
+=CHISQ.DIST.RT(18.307,10) => 0.05000059
+=CHISQ.INV.RT(0.050001,10) => 18.30697346
+=CHISQ.TEST({58,35;11,25;10,23},{45.35,47.65;17.56,18.44;16.09,16.91}) => 0.00030819
+=GAMMA(2.5) => 1.32934039
+=GAMMALN(4) => 1.79175947
+=GAMMA.DIST(10.00001131,9,2,TRUE) => 0.06809400
+=GAMMA.INV(0.068094,9,2) => 10.00001119
+=BETA.DIST(2,8,10,TRUE,1,3) => 0.68547058
+=BETA.INV(0.685470581,8,10,1,3) => 2.00000000
+=BINOM.DIST(6,10,0.5,FALSE) => 0.20507813
+=BINOM.INV(6,0.5,0.75) => 4
+=BINOM.DIST.RANGE(60,0.75,48) => 0.08397497
+=NEGBINOM.DIST(10,5,0.25,FALSE) => 0.05504866
+=HYPGEOM.DIST(1,4,8,20,FALSE) => 0.36326109
+=POISSON.DIST(2,5,TRUE) => 0.12465202
+=EXPON.DIST(0.2,10,TRUE) => 0.86466472
+=WEIBULL.DIST(105,20,100,TRUE) => 0.92958139
+=LOGNORM.DIST(4,3.5,1.2,TRUE) => 0.03908356
+=LOGNORM.INV(0.039084,3.5,1.2) => 4.00002522
+=CONFIDENCE.NORM(0.05,2.5,50) => 0.69295191
+=CONFIDENCE.T(0.05,1,50) => 0.28419685
+=Z.TEST({3,6,7,8,6,5,4,2,1,9},4) => 0.09057420
+=KURT({3,4,5,2,3,4,5,6,4,7}) => -0.15179964
+=SKEW({3,4,5,2,3,4,5,6,4,7}) => 0.35954307
+=SKEW.P({3,4,5,2,3,4,5,6,4,7}) => 0.30319334
+=GEOMEAN({4,5,8,7,11,4,3}) => 5.47698697
+=HARMEAN({4,5,8,7,11,4,3}) => 5.02837596
+=TRIMMEAN({4,5,6,7,2,3,4,5,1,2,3},0.2) => 3.77777778
+=DEVSQ({4,5,8,7,11,4,3}) => 48
+=AVEDEV({4,5,6,7,5,4,3}) => 1.02040816
+=STANDARDIZE(42,40,1.5) => 1.33333333
+=FISHER(0.75) => 0.97295507
+=PHI(0.75) => 0.30113743
+=GAUSS(2) => 0.47724987
+=FREQUENCY({79,85,78,85,50,81,95,88,97},{70,79,89}) => 1;2;4;2
+=PROB({0,1,2,3},{0.2,0.3,0.1,0.4},1,3) => 0.8
+")
+    assert w == ""
+}
+
+test "looking things up and rearranging" {
+    let w = wrong(DATA, "
+=VLOOKUP(3,A1:C5,3,FALSE) => 30
+=VLOOKUP(3.5,A1:C5,3) => 30
+=VLOOKUP(\"ch*\",B1:C5,2,FALSE) => 30
+=VLOOKUP(9,A1:C5,3,FALSE) => #N/A
+=VLOOKUP(1,A1:C5,9,FALSE) => #REF!
+=HLOOKUP(\"b\",{\"a\",\"b\";1,2},2,FALSE) => 2
+=LOOKUP(4.19,{4.14,4.19,5.17,5.77,6.39},{1,2,3,4,5}) => 2
+=MATCH(\"cherry\",B1:B5,0) => 3
+=MATCH(25,C1:C5) => 2
+=MATCH(25,{50,40,30,20,10},-1) => 3
+=INDEX(A1:C5,2,3) => 20
+=INDEX(C1:C5,4) => 40
+=SUM(INDEX(A1:C5,0,3)) => 150
+=XLOOKUP(\"date\",B1:B5,C1:C5) => 50
+=XLOOKUP(\"zzz\",B1:B5,C1:C5,\"none\") => \"none\"
+=XLOOKUP(2.5,A1:A5,C1:C5,0,-1) => 20
+=XLOOKUP(2.5,A1:A5,C1:C5,0,1) => 30
+=XLOOKUP(\"apple\",B1:B5,C1:C5,0,0,-1) => 40
+=XMATCH(\"ba\",B1:B5,1) => 2
+=OFFSET(A1,2,2) => 30
+=SUM(OFFSET(A1,0,0,3,1)) => 6
+=INDIRECT(\"C\"&2) => 20
+=INDIRECT(\"'My Data'!A1\") => 7
+=INDIRECT(\"R2C3\",FALSE) => 20
+=ADDRESS(2,3) => \"$$C$$2\"
+=ADDRESS(2,3,4,TRUE,\"My Data\") => \"'My Data'!C2\"
+=ROW() => 61
+=ROW(A5)&COLUMN(C1) => \"53\"
+=ROWS(A1:C5)*COLUMNS(A1:C5) => 15
+=FORMULATEXT(F2) => \"=SUM(A1:A5)\"
+=TRANSPOSE({1,2;3,4}) => 1,3;2,4
+=FILTER(C1:C5,B1:B5=\"apple\") => 10;40
+=FILTER(C1:C5,B1:B5=\"none\",\"nothing\") => \"nothing\"
+=SORT({3;1;2}) => 1;2;3
+=SORT({3,\"c\";1,\"a\";2,\"b\"},1,-1) => 3,\"c\";2,\"b\";1,\"a\"
+=SORTBY(B1:B3,C1:C3,-1) => \"cherry\";\"Banana\";\"apple\"
+=UNIQUE(B1:B5) => \"apple\";\"Banana\";\"cherry\";\"date\"
+=UNIQUE(B1:B5,FALSE,TRUE) => \"Banana\";\"cherry\";\"date\"
+=TAKE(A1:A5,-2) => 4;5
+=DROP(A1:A5,3) => 4;5
+=CHOOSECOLS({1,2,3;4,5,6},3,1) => 3,1;6,4
+=HSTACK({1;2},{3;4}) => 1,3;2,4
+=VSTACK({1,2},{3,4}) => 1,2;3,4
+=TOCOL({1,2;3,4}) => 1;2;3;4
+=TOROW({1,2;3,4},0,TRUE) => 1,3,2,4
+=WRAPROWS({1,2,3},2,0) => 1,2;3,0
+=WRAPCOLS({1,2,3,4},2) => 1,3;2,4
+=EXPAND({1},2,2,\"-\") => 1,\"-\";\"-\",\"-\"
+=LET(x,5,y,x*2,x+y) => 15
+=LAMBDA(a,b,a*b)(3,4) => 12
+=MAP({1,2,3},LAMBDA(x,x^2)) => 1,4,9
+=REDUCE(0,A1:A5,LAMBDA(t,x,t+x)) => 15
+=SCAN(0,{1,2,3},LAMBDA(t,x,t+x)) => 1,3,6
+=BYROW({1,2;3,4},LAMBDA(r,SUM(r))) => 3;7
+=BYCOL({1,2;3,4},LAMBDA(r,SUM(r))) => 4,6
+=MAKEARRAY(2,2,LAMBDA(r,c,r*10+c)) => 11,12;21,22
+=ISNUMBER(A1)&ISTEXT(B1)&ISBLANK(G9)&ISERROR(F3) => \"TRUETRUETRUETRUE\"
+=ISFORMULA(F1) => TRUE
+=TYPE(\"a\")&TYPE(1)&TYPE(TRUE) => \"214\"
+=ERROR.TYPE(NA()) => 7
+=N(TRUE)+N(\"x\") => 1
+=CELL(\"address\",B2) => \"$$B$$2\"
+=SHEETS() => 2
+=SHEET(\"My Data\") => 2
+=DSUM({\"n\",\"v\";\"a\",1;\"b\",2;\"a\",3},\"v\",{\"n\";\"a\"}) => 4
+=DGET({\"n\",\"v\";\"a\",1;\"b\",2},\"v\",{\"n\";\"b\"}) => 2
+")
+    assert w == ""
+}
+
+test "every listed function is there" {
+    let missing = ""
+    for f in FUNCS {
+        if f.0 == "LET" { continue }
+        let l = ""
+        for i in 0..f.1 {
+            if i > 0 { l.push(",") }
+            l.push("1")
+        }
+        let w = wrong(DATA, "=${f.0}(${l}) => #NAME?")
+        if w == "" { missing.push(" ${f.0}") }
+        for i in f.1..std.num.min(f.2, 9) {
+            l.push(if i == 0 { "A1:A3" } else { ",2" })
+            if wrong(DATA, "=${f.0}(${l}) => #NAME?") == "" { missing.push(" ${f.0}:${i}") }
+        }
+    }
+    assert missing == ""
+}
+
+test "long chains, circles and spills" {
+    let b = Book.new()
+    put_at(mut b, 0, 0, 0, "1")
+    for i in 1..20000u32 { put_at(mut b, 0, i, 0, "=A${i}+1") }
+    put(mut b, 0, "C1|=D1+1\nD1|=C1+1\nE1|={1,2,3}\nE2|=SUM(E1:G1)\nE3|=E1#\nI1|=SEQUENCE(3)\nI2|x")
+    let c = Calc {}
+    c.begin(b)
+    let id = b.sheets[0].id
+    let out = ""
+    put_val(mut out, c.value(b, id, 19999, 0))
+    assert out == "20000"
+    let l = ""
+    for p in [(0u32, 2u32), (0, 5), (0, 6), (1, 4), (2, 6), (0, 8)] {
+        l.push(" ")
+        put_val(mut l, c.value(b, id, p.0, p.1))
+    }
+    assert l == " #CIRC! 2 3 6 3 #SPILL!"
+}

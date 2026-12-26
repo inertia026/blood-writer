@@ -1,0 +1,788 @@
+/// More for documents: whole lines and paragraphs, tidying, tables, pictures, ready-made documents
+/// and the bridge to the sheets.
+namespace writer
+
+pub const W_DUP: u32 = 930
+pub const W_UP: u32 = 931
+pub const W_DOWN: u32 = 932
+pub const W_DEL_PARA: u32 = 933
+pub const W_JOIN: u32 = 934
+pub const W_NO_BLANKS: u32 = 935
+pub const W_NO_SPACES: u32 = 936
+pub const W_NO_REPEATS: u32 = 937
+pub const W_SORT_BACK: u32 = 938
+pub const W_REVERSE: u32 = 939
+pub const W_PICK_PARA: u32 = 940
+pub const W_CURLY: u32 = 941
+pub const W_STRAIGHT: u32 = 942
+pub const W_NO_LINKS: u32 = 943
+pub const W_DATES: u32 = 944
+pub const W_TICKS: u32 = 945
+pub const W_SIGN: u32 = 946
+pub const W_TO_TABLE: u32 = 947
+pub const W_TO_TEXT: u32 = 948
+pub const W_TSORT: u32 = 949
+pub const W_TSUM: u32 = 950
+pub const W_STRIPES: u32 = 951
+pub const W_WHOLE: u32 = 952
+pub const W_COUNT_HITS: u32 = 953
+pub const W_MARK_HITS: u32 = 954
+pub const W_PICK_SENTENCE: u32 = 955
+pub const W_TURN_LEFT: u32 = 956
+pub const W_TURN_RIGHT: u32 = 957
+pub const W_FLIP: u32 = 958
+pub const W_GREY: u32 = 959
+pub const W_BRIGHT: u32 = 960
+pub const W_DIM: u32 = 961
+pub const W_WORK_OUT: u32 = 963
+pub const W_HARD_SPACE: u32 = 966
+pub const W_DASH: u32 = 967
+pub const W_TSORT_BACK: u32 = 970
+pub const W_MADE0: u32 = 980
+pub const W_DATE0: u32 = 990
+/// The headings listed for jumping to.
+pub const W_HEAD0: u32 = 9900
+
+/// Ready-made documents: name and contents as Markdown.
+pub const MADE: [(str, str); 6] = [
+    ("Letter", "Your name  \nYour address  \nPhone and e-mail\n\nDate\n\nName of the person  \nTheir address\n\n**Subject: what this letter is about**\n\nDear Sir or Madam,\n\nSay in one or two sentences why you are writing.\n\nGive the details here: dates, numbers and what has happened so far.\n\nSay what you would like to happen next and by when.\n\nYours faithfully,\n\n\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\n\nYour name\n"),
+    ("CV", "# Your name\n\nCity  |  Phone  |  E-mail\n\n## About me\n\nTwo or three sentences about your experience and what you are looking for.\n\n## Work\n\n**Job title, Company** (from year to now)\n\n- What you did and what came of it\n- Another result, with a number if you can\n\n**Job title, Company** (year to year)\n\n- What you did there\n\n## Education\n\n**Degree or certificate, School** (year)\n\n## Skills\n\n- Languages\n- Computer programs\n- Other skills\n"),
+    ("Report", "# Title of the report\n\nPrepared by: name  \nDate: day month year\n\n## Summary\n\nThe main point in a few lines.\n\n## Background\n\nWhy this report was written.\n\n## Findings\n\n1. First finding\n2. Second finding\n3. Third finding\n\n## What to do next\n\n| Step | Who | By when |\n| --- | --- | --- |\n| First step |  |  |\n| Second step |  |  |\n"),
+    ("Invoice", "# Invoice\n\n**From:** your name or company, address, phone\n\n**To:** customer, address\n\n**Invoice no.:** 001\n\n**Date:** day month year\n\n| Item | Count | Price | Amount |\n| --- | --- | --- | --- |\n| First item | 1 | 0 | 0 |\n| Second item | 1 | 0 | 0 |\n|  |  | **Total** | 0 |\n\nPlease pay within 30 days. Bank account: \n\nThank you for your business.\n"),
+    ("Minutes", "# Minutes of the meeting\n\n**Date and time:** \n\n**Place:** \n\n**Present:** \n\n**Absent:** \n\n## Points discussed\n\n1. First point\n2. Second point\n\n## Decisions\n\n- First decision\n\n## Tasks\n\n| Task | Who | By when |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\nNext meeting: \n"),
+    ("To-do list", "# To do\n\n☐ First task\n\n☐ Second task\n\n☐ Third task\n\n## Later\n\n☐ Something for later\n")
+]
+
+// ---- Paragraphs ------------------------------------------------------------------------------
+
+/// The paragraphs an operation works on: the selected ones, or all of the text when nothing is.
+priv fn Doc.reached(d: Doc, all: bool) -> (u64, u64) {
+    if d.sel.is_empty() && all && d.paras[d.sel.b.p].f.zone == BODY { (0, d.body()) } else { (d.sel.lo().p, d.sel.hi().p + 1) }
+}
+
+/// Puts `out` in place of paragraphs `a` to `b` as one step of undo.
+priv fn Doc.swap_paras(mut d: Doc, a: u64, b: u64, move out: Vec<Para>, sel: Sel) {
+    let n = out.len()
+    d.open(a, b - a, .Other)
+    let _ = splice<Para>(mut d.paras, a, b - a, move out)
+    d.close(a, b - a, n, sel)
+}
+
+/// Whether paragraphs `a` to `b` are plain ones of one part, outside tables.
+priv fn Doc.plain_run(d: Doc, a: u64, b: u64) -> bool {
+    for p in a..b { if d.paras[p].f.table != 0 || !d.paras[p].f.same_zone(d.paras[a].f) { return false } }
+    true
+}
+
+priv fn both(p: u64, i: u64) -> Sel { Sel { a: Pos { p, i }, b: Pos { p, i } } }
+
+/// Writes the selected paragraphs once more below.
+pub fn Doc.double_paras(mut d: Doc) -> bool {
+    let (a, b) = d.reached(false)
+    if !d.plain_run(a, b) { return false }
+    let out: Vec<Para> = []
+    for k in 0..2u32 { for p in a..b {
+        let q = d.paras[p].clone()
+        if k == 1 {
+            q.f.brk = 0
+            // A footnote belongs to one place only.
+            let i: u64 = 0
+            while i < q.text.len() { if q.text[i] == OBJ && d.style(q.st[i]).note != 0 { q.cut(i, i + 1) } else { i += 1 } }
+        }
+        out.push(move q)
+    } }
+    let i = d.sel.b.i
+    let p = d.sel.b.p + (b - a)
+    d.swap_paras(a, b, move out, both(p, std.num.min(i, d.paras[d.sel.b.p].text.len())))
+    let at = d.sel.b
+    if at.i > d.paras[at.p].text.len() { d.sel = both(at.p, d.paras[at.p].text.len()) }
+    true
+}
+
+/// Moves the selected paragraphs past the one above or below.
+pub fn Doc.move_paras(mut d: Doc, up: bool) -> bool {
+    let (a, b) = d.reached(false)
+    let end = d.zone_span(a)
+    if (up && a == end.0) || (!up && b >= end.1) { return false }
+    let (x, y) = if up { (a - 1, b) } else { (a, b + 1) }
+    if !d.plain_run(x, y) { return false }
+    let out: Vec<Para> = []
+    if up {
+        for p in a..b { out.push(d.paras[p].clone()) }
+        out.push(d.paras[a - 1].clone())
+    } else {
+        out.push(d.paras[b].clone())
+        for p in a..b { out.push(d.paras[p].clone()) }
+    }
+    let s = d.sel
+    if up {
+        s.a.p -= 1
+        s.b.p -= 1
+    } else {
+        s.a.p += 1
+        s.b.p += 1
+    }
+    d.swap_paras(x, y, move out, s)
+    true
+}
+
+pub fn Doc.drop_para(mut d: Doc) -> bool {
+    let (a, b) = d.reached(false)
+    if !d.plain_run(a, b) { return false }
+    let z = d.zone_span(a)
+    let out: Vec<Para> = []
+    if b - a == z.1 - z.0 || (b == z.1 && a > 0 && d.paras[a - 1].f.table != 0) { out.push(Para.empty(d.paras[a].f, d.paras[a].end)) }
+    let p = if out.len() == 0 && b >= z.1 { a - 1 } else { a }
+    d.swap_paras(a, b, move out, both(p, 0))
+    true
+}
+
+/// Joins the selected lines into one paragraph with spaces between.
+pub fn Doc.join_paras(mut d: Doc) -> bool {
+    let (a, b) = d.reached(false)
+    if b - a < 2 || !d.plain_run(a, b) { return false }
+    let one = d.paras[a].clone()
+    for p in a + 1..b {
+        let q = d.paras[p].clone()
+        if one.text.len() > 0 && q.text.len() > 0 && one.text[one.text.len() - 1] != ' ' {
+            let id = one.st[one.st.len() - 1]
+            one.text.push(' ')
+            one.st.push(id)
+        }
+        one.text.append_move(q.text.clone())
+        one.st.append_move(q.st.clone())
+    }
+    let n = one.text.len()
+    d.swap_paras(a, b, [move one], Sel { a: Pos { p: a, i: 0 }, b: Pos { p: a, i: n } })
+    true
+}
+
+/// Tidies paragraphs: 0 takes out empty ones, 1 spare spaces, 2 repeated ones, 3 turns their order
+/// round. Returns how many were changed or taken out.
+pub fn Doc.tidy(mut d: Doc, how: u32) -> u64 {
+    let (a, b) = d.reached(how < 3)
+    let out: Vec<Para> = []
+    let hits: u64 = 0
+    let seen = std.Map.new<str, bool>()
+    if how == 3 {
+        if b - a < 2 || !d.plain_run(a, b) { return 0 }
+        for k in 0..b - a { out.push(d.paras[b - 1 - k].clone()) }
+        hits = b - a
+    } else {
+        for p in a..b {
+            let q = d.paras[p].clone()
+            if q.f.table != 0 && how != 1 {
+                out.push(move q)
+                continue
+            }
+            let empty = true
+            for c in q.text { if char_class(c) != 0 || c == OBJ { empty = false } }
+            // One that parts two tables or starts a page has a use.
+            let needed = q.f.brk != 0 || q.f.border != 0 || (p > 0 && d.paras[p - 1].f.table != 0) || p + 1 >= d.body()
+            match how {
+                0 => if empty && !needed {
+                    hits += 1
+                    continue
+                }
+                1 => {
+                    let t: Vec<u16> = []
+                    let st: Vec<u16> = []
+                    for i in 0..q.text.len() {
+                        let gap = q.text[i] == ' ' && (t.len() == 0 || t[t.len() - 1] == ' ' || i + 1 == q.text.len())
+                        if gap && q.f.head != 7 { continue }
+                        t.push(q.text[i])
+                        st.push(q.st[i])
+                    }
+                    while t.len() > 0 && t[t.len() - 1] == ' ' && q.f.head != 7 {
+                        t.truncate(t.len() - 1)
+                        st.truncate(t.len())
+                    }
+                    if t.len() != q.text.len() {
+                        hits += 1
+                        q.text = move t
+                        q.st = move st
+                    }
+                }
+                _ => if !empty {
+                    let key = from16(q.text)
+                    if seen.contains(key) && !needed {
+                        hits += 1
+                        continue
+                    }
+                    let _ = seen.insert(key, true)
+                }
+            }
+            out.push(move q)
+        }
+    }
+    if hits == 0 { return 0 }
+    if out.len() == 0 { out.push(d.paras[a].clone()) }
+    let n = a + out.len() - 1
+    let i = out[out.len() - 1].text.len()
+    let kept = Sel { a: Pos { p: a, i: 0 }, b: Pos { p: n, i } }
+    d.swap_paras(a, b, move out, if d.sel.is_empty() { both(a, 0) } else { kept })
+    hits
+}
+
+pub fn Doc.pick_para(mut d: Doc) {
+    let (a, b) = d.reached(false)
+    d.sel = Sel { a: Pos { p: a, i: 0 }, b: Pos { p: b - 1, i: d.paras[b - 1].text.len() } }
+}
+
+pub fn Doc.pick_sentence(mut d: Doc) {
+    let at = d.sel.b
+    let t = d.paras[at.p].text.clone()
+    let (s, e) = (at.i, at.i)
+    while s > 0 && !(s < t.len() && t[s - 1] == ' ' && s > 1 && (t[s - 2] == '.' || t[s - 2] == '!' || t[s - 2] == '?')) { s -= 1 }
+    while e < t.len() && !(t[e] == '.' || t[e] == '!' || t[e] == '?') { e += 1 }
+    while e < t.len() && (t[e] == '.' || t[e] == '!' || t[e] == '?') { e += 1 }
+    d.sel = Sel { a: Pos { p: at.p, i: s }, b: Pos { p: at.p, i: e } }
+}
+
+/// Changes quotation marks everywhere, or in the selection: curly or straight.
+pub fn Doc.set_quotes(mut d: Doc, curly: bool) -> u64 {
+    let (a, b) = d.reached(true)
+    let sel = d.sel
+    d.open(a, b - a, .Other)
+    let hits: u64 = 0
+    for p in a..b {
+        if d.paras[p].f.head == 7 { continue }
+        for i in 0..d.paras[p].text.len() {
+            let c = d.paras[p].text[i]
+            let before: u16 = if i == 0 { ' ' } else { d.paras[p].text[i - 1] }
+            let opens = before == ' ' || before == 9 || before == 10 || before == '(' || before == '[' || before == 0x201C || before == 0x2014
+            let to: u16 = if curly { if c == '"' { if opens { 0x201C } else { 0x201D } } else if c == 39 { if opens { 0x2018 } else { 0x2019 } } else { c } } else if c == 0x201C || c == 0x201D || c == 0x201E { '"' } else if c == 0x2018 || c == 0x2019 || c == 0x201A { 39 } else { c }
+            if to != c {
+                d.paras[p].text[i] = to
+                hits += 1
+            }
+        }
+    }
+    d.close(a, b - a, b - a, sel)
+    hits
+}
+
+/// Takes web links off the text, keeping the words.
+pub fn Doc.drop_links(mut d: Doc) -> u64 {
+    let (a, b) = d.reached(true)
+    let sel = d.sel
+    d.open(a, b - a, .Other)
+    let hits: u64 = 0
+    for p in a..b {
+        let last: u16 = 0
+        for i in 0..d.paras[p].st.len() {
+            let id = d.paras[p].st[i]
+            let s = d.style(id)
+            if s.link == 0 { continue }
+            if id != last { hits += 1 }
+            last = id
+            d.paras[p].st[i] = d.style_id(Style { link: 0, flags: s.flags & ~UNDERLINE, color: 0, ..s })
+        }
+    }
+    d.close(a, b - a, b - a, sel)
+    hits
+}
+
+/// A tick box before each selected line; again, ticked; again, empty.
+pub fn Doc.tick(mut d: Doc) {
+    let (a, b) = d.reached(false)
+    let sel = d.sel
+    d.open(a, b - a, .Other)
+    for p in a..b {
+        let first: u16 = if d.paras[p].text.len() > 0 { d.paras[p].text[0] } else { 0 }
+        if first == 0x2610 { d.paras[p].text[0] = 0x2611 } else if first == 0x2611 { d.paras[p].text[0] = 0x2610 } else {
+            let id = if d.paras[p].st.len() > 0 && first != OBJ { d.paras[p].st[0] } else { d.paras[p].end }
+            let one = Para { text: [0x2610, ' '], st: [id, id], end: id, f: d.paras[p].f }
+            one.text.append_move(d.paras[p].text.clone())
+            one.st.append_move(d.paras[p].st.clone())
+            one.end = d.paras[p].end
+            d.paras[p] = move one
+            if sel.a.p == p { sel.a.i += 2 }
+            if sel.b.p == p { sel.b.i += 2 }
+        }
+    }
+    d.close(a, b - a, b - a, sel)
+}
+
+/// Marks every match with a colour. Returns how many there are.
+pub fn Doc.mark_hits(mut d: Doc, what: [u16], exact: bool, hi: Option<u32>) -> u64 {
+    let hits: u64 = 0
+    let n = d.body()
+    let m = what.len()
+    if m == 0 { return 0 }
+    let sel = d.sel
+    if hi is .Some(_) { d.open(0, n, .Other) }
+    for p in 0..n {
+        let i: u64 = 0
+        while i + m <= d.paras[p].text.len() {
+            if !d.fits(p, i, what, exact) {
+                i += 1
+                continue
+            }
+            hits += 1
+            if hi is .Some(c) { for k in i..i + m { d.paras[p].st[k] = d.style_id(Style { hi: c, ..d.style(d.paras[p].st[k]) }) } }
+            i += m
+        }
+    }
+    if hi is .Some(_) { d.close(0, n, n, sel) }
+    hits
+}
+
+/// Whether `what` is at a place in the text, as a whole word when that is asked for.
+pub fn Doc.fits(d: Doc, p: u64, i: u64, what: [u16], exact: bool) -> bool {
+    if !d.paras[p].matches(i, what, exact) { return false }
+    if !d.whole { return true }
+    let t = d.paras[p].text.view_of()
+    let e = i + what.len()
+    !(i > 0 && char_class(t[i - 1]) == 1 && char_class(t[i]) == 1) && !(e < t.len() && char_class(t[e]) == 1 && char_class(t[e - 1]) == 1)
+}
+
+// ---- Tables ----------------------------------------------------------------------------------
+
+/// Makes a table of the selected lines, cut at tabs, or else at commas or semicolons.
+pub fn Doc.to_table(mut d: Doc) -> bool {
+    let (a, b) = d.reached(false)
+    if !d.plain_run(a, b) || d.paras[a].f.zone != BODY { return false }
+    let n: [u64; 3] = [0, 0, 0]
+    for p in a..b { for c in d.paras[p].text { if c == 9 { n[0] += 1 } else if c == ',' { n[1] += 1 } else if c == ';' { n[2] += 1 } } }
+    let sep: u16 = if n[0] > 0 { 9 } else if n[1] >= b - a { ',' } else if n[2] >= b - a { ';' } else { 0 }
+    let rows: Vec<Vec<Para>> = []
+    let cols: u64 = 1
+    for p in a..b {
+        let q = d.paras[p].clone()
+        let row: Vec<Para> = []
+        let from: u64 = 0
+        for i in 0..q.text.len() + 1 {
+            if i < q.text.len() && (sep == 0 || q.text[i] != sep) { continue }
+            let s = from
+            while s < i && q.text[s] == ' ' { s += 1 }
+            row.push(q.part(s, i))
+            from = i + 1
+            if row.len() >= 40 { break }
+        }
+        cols = std.num.max(cols, row.len())
+        rows.push(move row)
+    }
+    let t = d.next_table
+    d.next_table += 1
+    let out: Vec<Para> = []
+    for r in 0..rows.len() {
+        for c in 0..cols {
+            let q = if c < rows[r].len() { rows[r][c].clone() } else { Para.empty(PFmt {}, d.paras[a].end) }
+            q.f = PFmt { after: 0, space: 100, table: t, row: r.to_u32(), col: c.to_u32(), cols: cols.to_u32(), sect: d.paras[a].f.sect }
+            out.push(move q)
+        }
+    }
+    if b >= d.body() || d.paras[b].f.table != 0 { out.push(Para.empty(PFmt { sect: d.paras[a].f.sect }, d.paras[a].end)) }
+    d.swap_paras(a, b, move out, both(a, 0))
+    true
+}
+
+/// Turns the table at the caret into lines with tabs between the cells.
+pub fn Doc.table_to_text(mut d: Doc) -> bool {
+    let p0 = d.sel.b.p
+    if d.paras[p0].f.table == 0 { return false }
+    let (a, b) = d.table_span(p0)
+    let out: Vec<Para> = []
+    for p in a..b {
+        let q = d.paras[p].clone()
+        let new_row = p == a || q.f.row != d.paras[p - 1].f.row
+        let new_cell = new_row || q.f.col != d.paras[p - 1].f.col
+        if new_row { out.push(Para { text: [], st: [], end: q.end, f: PFmt { sect: q.f.sect } }) } else {
+            let k = out.len() - 1
+            let id = out[k].end
+            out[k].text.push(if new_cell { 9 } else { ' ' })
+            out[k].st.push(id)
+        }
+        let k = out.len() - 1
+        out[k].text.append_move(move q.text)
+        out[k].st.append_move(move q.st)
+    }
+    let n = out.len()
+    let i = out[n - 1].text.len()
+    d.swap_paras(a, b, move out, Sel { a: Pos { p: a, i: 0 }, b: Pos { p: a + n - 1, i } })
+    true
+}
+
+priv fn number_in(p: Para) -> Option<f64> {
+    let t = from16(p.text).trim().clone()
+    if t == "" { return .None }
+    if calc.typed_num(t, 2025) is .Some(q) { .Some(q.0) } else { .None }
+}
+
+/// Sorts the table's rows by the caret's column, leaving the first row as headings.
+pub fn Doc.sort_table(mut d: Doc, back: bool) -> bool {
+    let at = d.sel.b
+    let f = d.paras[at.p].f
+    if f.table == 0 { return false }
+    let (a, b) = d.table_span(at.p)
+    let rows: Vec<Vec<Para>> = []
+    for p in a..b {
+        let q = d.paras[p].clone()
+        if q.f.rs != 1 { return false }
+        while rows.len() <= q.f.row.to_u64() { rows.push([]) }
+        rows[q.f.row.to_u64()].push(move q)
+    }
+    if rows.len() < 3 { return false }
+    let keys: Vec<Para> = []
+    for r in rows {
+        let k = Para.empty(f, 0)
+        for q in r { if q.f.col <= f.col && q.f.col + q.f.cs > f.col { k.text.append_move(q.text.clone()) } }
+        keys.push(move k)
+    }
+    let order: Vec<u64> = [0]
+    for r in 1..rows.len() {
+        let k = order.len()
+        while k > 1 {
+            let (x, y) = if back { (r, order[k - 1]) } else { (order[k - 1], r) }
+            let (m, n) = (number_in(keys[x]), number_in(keys[y]))
+            let past = if m is .Some(u) && n is .Some(v) { u > v } else if m is .Some(_) { false } else if n is .Some(_) { true } else { after_in_order(keys[x], keys[y]) }
+            if !past { break }
+            k -= 1
+        }
+        put_at(mut order, k, r)
+    }
+    let out: Vec<Para> = []
+    for k in 0..order.len() { for q0 in rows[order[k]] {
+        let q = q0.clone()
+        q.f.row = k.to_u32()
+        out.push(move q)
+    } }
+    d.swap_paras(a, b, move out, both(at.p, 0))
+    true
+}
+
+/// The sum of the numbers above the caret's cell, or left of it in a first row.
+pub fn Doc.table_sum(d: Doc) -> Option<f64> {
+    let f = d.paras[d.sel.b.p].f
+    if f.table == 0 { return .None }
+    let (a, b) = d.table_span(d.sel.b.p)
+    let (up, side): (f64, f64) = (0.0, 0.0)
+    let (n, m) = (0u32, 0u32)
+    for p in a..b {
+        let q = d.paras[p].f
+        let .Some(v) = number_in(d.paras[p]) else { continue }
+        if q.col == f.col && q.row < f.row {
+            up += v
+            n += 1
+        } else if q.row == f.row && q.col < f.col {
+            side += v
+            m += 1
+        }
+    }
+    if n > 0 { .Some(up) } else if m > 0 { .Some(side) } else { .None }
+}
+
+/// Colours the table: a dark first row and every other row light.
+pub fn Doc.stripe(mut d: Doc, ink: u32) -> bool {
+    if d.paras[d.sel.b.p].f.table == 0 { return false }
+    let (a, b) = d.table_span(d.sel.b.p)
+    let sel = d.sel
+    let off = d.paras[a].f.fill == ink
+    d.open(a, b - a, .Other)
+    for p in a..b {
+        let r = d.paras[p].f.row
+        d.paras[p].f.fill = if off { NO_COLOR } else if r == 0 { ink } else if r % 2 == 0 { calc.tinted(ink, 0.85) } else { NO_COLOR }
+        if r != 0 { continue }
+        for i in 0..d.paras[p].st.len() {
+            let s = d.style(d.paras[p].st[i])
+            d.paras[p].st[i] = d.style_id(Style { color: if off { 0 } else { 0xFFFFFF }, flags: if off { s.flags & ~BOLD } else { s.flags | BOLD }, ..s })
+        }
+        let e = d.style(d.paras[p].end)
+        d.paras[p].end = d.style_id(Style { color: if off { 0 } else { 0xFFFFFF }, flags: if off { e.flags & ~BOLD } else { e.flags | BOLD }, ..e })
+    }
+    d.close(a, b - a, b - a, sel)
+    true
+}
+
+// ---- Pictures --------------------------------------------------------------------------------
+
+/// Changes the pixels of a picture: turned left or right, mirrored, grey, lighter or darker.
+pub fn changed_picture(p: Picture, how: u32) -> Picture {
+    let (w, h) = (p.w, p.h)
+    let turn = how == W_TURN_LEFT || how == W_TURN_RIGHT
+    let out = Picture { w: if turn { h } else { w }, h: if turn { w } else { h }, px: Vec.with_capacity(p.px.len()) }
+    for y in 0..out.h { for x in 0..out.w {
+        let (u, v) = match how { W_TURN_LEFT => (w - 1 - y, x), W_TURN_RIGHT => (y, h - 1 - x), W_FLIP => (w - 1 - x, y), _ => (x, y) }
+        let c = p.px[(v * w + u).to_u64()]
+        if !turn && how != W_FLIP {
+            let (r, g, b) = (((c >> 16) & 255).to_i32(), ((c >> 8) & 255).to_i32(), (c & 255).to_i32())
+            if how == W_GREY {
+                let k = (r * 77 + g * 151 + b * 28) / 256
+                r = k
+                g = k
+                b = k
+            } else {
+                let k = if how == W_BRIGHT { 24 } else { -24 }
+                r = std.num.clamp(r + k, 0, 255)
+                g = std.num.clamp(g + k, 0, 255)
+                b = std.num.clamp(b + k, 0, 255)
+            }
+            c = (c & 0xFF000000) | r.to_u32() << 16 | g.to_u32() << 8 | b.to_u32()
+        }
+        out.px.push(c)
+    } }
+    out
+}
+
+priv fn App.change_picture(mut a: App, how: u32) needs { Win, Measure } {
+    let .Some(at) = a.d.picked_pic() else {
+        a.note = "Click on a picture first"
+        a.repaint()
+        return
+    }
+    let s = a.d.style(a.d.paras[at.p].st[at.i])
+    let old = a.d.pics[s.pic.to_u64() - 1]
+    let b = old.blob.to_u64()
+    a.decode(b)
+    if a.pics[b].px.len() == 0 { return }
+    let made = changed_picture(a.pics[b], how)
+    let turn = how == W_TURN_LEFT || how == W_TURN_RIGHT
+    let blob = a.d.add_blob(1, write_png(made))
+    let room = a.here().room().to_u32()
+    let (w, h) = if turn { (old.h, old.w) } else { (old.w, old.h) }
+    if w > room {
+        h = std.num.max(h * room / w, 15)
+        w = room
+    }
+    let id = a.d.pic_style(Pic { blob, w, h }, s)
+    let sel = a.d.sel
+    a.d.open(at.p, 1, .Other)
+    a.d.paras[at.p].st[at.i] = id
+    a.d.close(at.p, 1, 1, sel)
+    a.edited()
+}
+
+// ---- Commands --------------------------------------------------------------------------------
+
+priv const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/// Today written in several ways.
+pub fn date_ways() -> Vec<str> needs { Win } {
+    let t = clock()
+    let out: Vec<str> = []
+    for f in ["d mmmm yyyy", "mmmm d, yyyy", "dddd, d mmmm yyyy", "dd/mm/yyyy", "mm/dd/yyyy", "yyyy-mm-dd", "dd-mmm-yyyy", "d mmmm yyyy h:mm AM/PM"] { out.push(calc.format(f.clone(), .Num(t), false, 40).s.clone()) }
+    out
+}
+
+/// Works out the sum just written, such as 12*7+3 or =ROUND(10/3,2).
+priv fn App.work_out(mut a: App) needs { Win, Measure } {
+    let (lo, hi) = (a.d.sel.lo(), a.d.sel.hi())
+    if lo.p != hi.p { return }
+    let from = if a.d.sel.is_empty() { 0u64 } else { lo.i }
+    let t = from16(a.d.paras[lo.p].part(from, hi.i).text).trim().clone()
+    if t.ends_with("=") { t = t[..t.len() - 1].trim().clone() }
+    if a.d.sel.is_empty() {
+        // Only the end of the line that can be a sum.
+        let k = t.len()
+        while k > 0 {
+            let c = t.byte(k - 1)
+            if !((c >= '0' && c <= '9') || c == '.' || c == ',' || c == '+' || c == '-' || c == '*' || c == '/' || c == '(' || c == ')' || c == '^' || c == '%' || c == ' ') { break }
+            k -= 1
+        }
+        t = t[k..].trim().clone()
+    }
+    if t.starts_with("=") { t = t[1..].clone() }
+    // Commas between thousands are not separators here.
+    if !t.contains("(") { t = swap_byte(t, ',', "") }
+    let b = calc.Book.new()
+    let c = calc.Calc {}
+    c.now = clock()
+    c.begin(b)
+    let ok = try {
+        let v = c.judge(b, calc.read_formula(b, t, 0, 0)?, b.sheets[0].id, 0, 0)
+        if v is .Num(n) {
+            let end = a.d.sel.hi()
+            a.d.sel = Sel { a: end, b: end }
+            let s = calc.general(calc.clean(n))
+            let i = end.i
+            let done = i > 0 && a.d.paras[end.p].text[i - 1] == '='
+            a.type_words(if done { " $s" } else { " = $s" })
+            true
+        } else { false }
+    } catch { calc.Fault { .. } => false }
+    if !ok {
+        a.note = "Write a sum first, such as 12*7+3, and choose this again"
+        a.repaint()
+    }
+}
+
+priv fn App.said(mut a: App, n: u64, one: str, many: str, none: str) needs { Win, Measure } {
+    a.edited()
+    a.note = if n == 0 { none.clone() } else if n == 1 { "1 $one" } else { "$n $many" }
+    a.repaint()
+}
+
+/// The headings of the text, for jumping to: paragraph, level and words.
+pub fn App.headings(a: App) -> Vec<(u64, u32, str)> {
+    let out: Vec<(u64, u32, str)> = []
+    for p in 0..a.d.body() {
+        let f = a.d.paras[p].f
+        if f.head >= 1 && f.head <= 4 && a.d.paras[p].text.len() > 0 {
+            out.push((p, if f.head == 4 { 1 } else { f.head }, from16(a.d.paras[p].text)))
+            if out.len() >= 90 { break }
+        }
+    }
+    out
+}
+
+/// Runs one of the commands of this file. False when it is not one of them.
+pub fn App.more_run(mut a: App, id: u32) -> bool needs { All } {
+    if id >= W_HEAD0 && id < W_HEAD0 + 100 {
+        let l = a.headings()
+        let i = (id - W_HEAD0).to_u64()
+        if i < l.len() {
+            a.moved(Pos { p: l[i].0, i: 0 }, false)
+            let y = a.l.caret(a.d, a.d.sel.b).1
+            a.scroll_to(near(y.to_f64() * a.scale()))
+        }
+        return true
+    }
+    if id >= W_DATE0 && id < W_DATE0 + 8 {
+        a.type_words(date_ways()[(id - W_DATE0).to_u64()])
+        return true
+    }
+    if id < W_DUP || id > W_DATE0 { return false }
+    if id >= W_MADE0 && id < W_MADE0 + MADE.len().to_u32() {
+        a.leave(id)
+        return true
+    }
+    let what = a.fields[F_FIND.to_u64()].t.clone()
+    let ok = true
+    match id {
+        W_DUP => ok = a.d.double_paras()
+        W_UP => ok = a.d.move_paras(true)
+        W_DOWN => ok = a.d.move_paras(false)
+        W_DEL_PARA => ok = a.d.drop_para()
+        W_JOIN => ok = a.d.join_paras()
+        W_REVERSE => ok = a.d.tidy(3) > 0
+        W_SORT_BACK => {
+            ok = a.d.sort_paras()
+            if ok {
+                let _ = a.d.tidy(3)
+                a.d.join_edit()
+            }
+        }
+        W_NO_BLANKS => {
+            a.said(a.d.tidy(0), "empty line removed", "empty lines removed", "No empty lines found")
+            return true
+        }
+        W_NO_SPACES => {
+            a.said(a.d.tidy(1), "paragraph tidied", "paragraphs tidied", "No extra spaces found")
+            return true
+        }
+        W_NO_REPEATS => {
+            a.said(a.d.tidy(2), "repeated line removed", "repeated lines removed", "No repeated lines found")
+            return true
+        }
+        W_CURLY | W_STRAIGHT => {
+            a.said(a.d.set_quotes(id == W_CURLY), "mark changed", "marks changed", "No quotation marks to change")
+            return true
+        }
+        W_NO_LINKS => {
+            a.said(a.d.drop_links(), "link removed", "links removed", "No links found")
+            return true
+        }
+        W_PICK_PARA => a.d.pick_para()
+        W_PICK_SENTENCE => a.d.pick_sentence()
+        W_TICKS => a.d.tick()
+        W_SIGN => {
+            a.d.insert_plain(to16("______________________________\nName and date"))
+        }
+        W_HARD_SPACE => a.d.type_text([0xA0])
+        W_DASH => a.d.type_text([0x2014])
+        W_DATES => {
+            let (x, y) = a.menu_spot(id)
+            let l: Vec<(u32, u64, str)> = []
+            let w = date_ways()
+            for i in 0..w.len() { l.push((W_DATE0 + i.to_u32(), 0, w[i].clone())) }
+            a.open_menu(x, y, 250, 0, move l)
+            return true
+        }
+        W_TO_TABLE => ok = a.d.to_table()
+        W_TO_TEXT => ok = a.d.table_to_text()
+        W_TSORT | W_TSORT_BACK => {
+            if !a.d.sort_table(id == W_TSORT_BACK) {
+                a.note = "This table cannot be sorted: it needs two rows under the headings and no cells merged downwards"
+                a.repaint()
+                return true
+            }
+        }
+        W_TSUM => {
+            if a.d.table_sum() is .Some(n) { a.type_words(calc.general(calc.clean(n))) } else {
+                a.note = "There are no numbers above or beside this cell"
+                a.repaint()
+            }
+            return true
+        }
+        W_STRIPES => ok = a.d.stripe(0x3F51B5)
+        W_WHOLE => {
+            a.d.whole = !a.d.whole
+            a.repaint()
+            return true
+        }
+        W_COUNT_HITS | W_MARK_HITS => {
+            let n = a.d.mark_hits(what, a.match_case, if id == W_MARK_HITS { .Some(a.marker) } else { .None })
+            if id == W_MARK_HITS { a.said(n, "match marked", "matches marked", "Not found") } else {
+                a.note = if n == 0 { "Not found" } else if n == 1 { "Found once" } else { "Found $n times" }
+                a.repaint()
+            }
+            return true
+        }
+        W_TURN_LEFT | W_TURN_RIGHT | W_FLIP | W_GREY | W_BRIGHT | W_DIM => {
+            a.change_picture(id)
+            return true
+        }
+        W_WORK_OUT => {
+            a.work_out()
+            return true
+        }
+        _ => return false
+    }
+    a.d.typing = .None
+    a.edited()
+    if !ok {
+        a.note = "That does not work here. Select some ordinary lines first"
+        a.repaint()
+    }
+    true
+}
+
+/// Opens ready-made document `i`.
+pub fn App.show_made(mut a: App, i: u64) needs { Win, Measure } {
+    a.path = ""
+    a.format = .Docx
+    a.show_doc(read_md(std.bytes.of_str(MADE[i].1)))
+}
+
+/// How many sentences the text has.
+pub fn Doc.sentences(d: Doc) -> u64 {
+    let n: u64 = 0
+    for p in 0..d.body() {
+        let open = false
+        for c in d.paras[p].text { if char_class(c) == 1 { open = true } else if open && (c == '.' || c == '!' || c == '?') {
+            n += 1
+            open = false
+        } }
+        if open { n += 1 }
+    }
+    n
+}
+
+pub fn words_in(t: str) -> u64 {
+    let n: u64 = 0
+    let on = false
+    for i in 0..t.len() {
+        let gap = t.byte(i) <= 32
+        if !gap && !on { n += 1 }
+        on = !gap
+    }
+    n
+}
+
+/// Closes an open menu and runs the command if it belongs here.
+pub fn App.more_run_first(mut a: App, id: u32) -> bool needs { All } {
+    if !((id >= W_DUP && id < W_DATE0 + 8) || (id >= W_HEAD0 && id < W_HEAD0 + 100)) { return false }
+    a.menu_open = false
+    a.more_run(id)
+}

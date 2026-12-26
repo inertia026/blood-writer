@@ -415,14 +415,20 @@ priv fn Page.ask_paper(g: Page, mut mode: Vec<u8>) {
 }
 
 /// Prints pages `first` to `last` on a printer.
-pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: i32) -> bool needs { Win, Measure } {
+pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: i32, sheet: Paper) -> bool needs { Win, Measure } {
     let who = wide(printer)
     let none = Vec.zeroed_u8(1)
     let size = Win.printer_setup(0, 0, who, mut none.view_of_mut(), 0, 0)
     if size <= 0 || size > 100000 { return false }
     let mode = Vec.zeroed_u8(size.to_u64())
     let _ = Win.printer_setup(0, 0, who, mut mode.view_of_mut(), 0, 2)
-    let now = a.d.sheet(a.l.sheet(first - 1).sect)
+    let cells = sheet.leaves.len() > 0
+    if cells {
+        a.k.w.c.now = clock()
+        a.k.w.ready_rules(mut a.k.rules)
+    }
+    let flat = Page { w: near(sheet.w * 20.0).to_u32(), h: near(sheet.h * 20.0).to_u32(), ..a.d.sheet(0) }
+    let now = if cells { flat } else { a.d.sheet(a.l.sheet(first - 1).sect) }
     now.ask_paper(mut mode)
     let dc = Win.printer_dc(wide("WINSPOOL"), who, 0, mode)
     if dc == 0 { return false }
@@ -435,8 +441,8 @@ pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: 
     let screen = std.mem.replace(mut a.cv, Canvas.new(1, 1))
     for _ in 0..copies {
         for g in first - 1..last {
-            let s = a.l.sheet(g)
-            let q = a.d.sheet(s.sect)
+            let s = if cells { a.l.sheet(0) } else { a.l.sheet(g) }
+            let q = if cells { flat } else { a.d.sheet(s.sect) }
             let w = near(q.w.to_f64() * sc)
             let h = near(q.h.to_f64() * sc)
             if ok && q != now {
@@ -449,8 +455,8 @@ pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: 
                 ok = false
                 break
             }
-            a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, q.paper)
-            a.draw_pages(View { sc, ox: -s.x.to_f64() * sc, oy: -s.y.to_f64() * sc, clean: true }, s.y, s.y + q.h.to_i32())
+            a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, if cells { 0xFFFFFF } else { q.paper })
+            if cells { a.sheet_page(sheet, g.to_u64(), sc * 20.0) } else { a.draw_pages(View { sc, ox: -s.x.to_f64() * sc, oy: -s.y.to_f64() * sc, clean: true }, s.y, s.y + q.h.to_i32()) }
             let _ = Win.print_pixels(dc, -Win.caps(dc, 112), -Win.caps(dc, 113), near(q.w.to_f64() * grow), near(q.h.to_f64() * grow), 0, 0, w, h, a.cv.px, BitmapInfo { w, h: -h }, 0, 0x00CC0020)
             let _ = Win.end_page(dc)
         }

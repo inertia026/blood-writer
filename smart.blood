@@ -43,7 +43,7 @@ pub fn Doc.change_case(mut d: Doc, how: Case) {
 }
 
 /// Whether `a` sorts after `b`, ignoring case.
-priv fn after_in_order(a: Para, b: Para) -> bool {
+pub fn after_in_order(a: Para, b: Para) -> bool {
     let n = std.num.min(a.text.len(), b.text.len())
     for i in 0..n {
         let x = fold(a.text[i])

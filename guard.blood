@@ -1,0 +1,74 @@
+/// Safety: what may be opened at all. Nothing in a file is ever run; this also turns away files
+/// that only pretend to be documents.
+namespace writer
+
+/// Larger files are not opened, so that a trap cannot fill the memory.
+priv const LARGEST: u64 = 600000000
+
+priv fn begins(b: [u8], with: [u8]) -> bool {
+    if b.len() < with.len() { return false }
+    for i in 0..with.len() { if b[i] != with[i] { return false } }
+    true
+}
+
+/// Why a file must not be opened, or nothing.
+pub fn unsafe_file(b: [u8]) -> str {
+    if b.len() > LARGEST { return "This file is too large to open safely." }
+    let program = begins(b, ['M', 'Z']) && b.len() > 64 && {
+        let at = b[60].to_u64() | b[61].to_u64() << 8 | b[62].to_u64() << 16 | b[63].to_u64() << 24
+        at + 4 < b.len() && b[at] == 'P' && b[at + 1] == 'E'
+    }
+    if program || begins(b, [0x7F, 'E', 'L', 'F']) || begins(b, [0xCF, 0xFA, 0xED, 0xFE]) || begins(b, [0xCA, 0xFE, 0xBA, 0xBE]) { return "This is a program, not a document, whatever its name says. It was not opened and nothing in it was run. Do not open it in other ways unless you trust where it came from." }
+    if begins(b, [0x4C, 0, 0, 0, 1, 0x14, 2, 0]) { return "This is a shortcut that can start a program, not a document. It was not opened." }
+    if begins(b, ['I', 'T', 'S', 'F']) || begins(b, ['M', 'S', 'C', 'F']) || begins(b, ['R', 'a', 'r', '!']) || begins(b, ['7', 'z', 0xBC, 0xAF]) { return "This is a package of other files, not a document. It was not opened." }
+    if begins(b, ['%', 'P', 'D', 'F']) { return "This is a PDF. The app can make PDF files but cannot open them." }
+    ""
+}
+
+/// Whether some bytes hold a run of others, looking no further than `most`.
+pub fn holds(b: [u8], what: [u8], most: u64) -> bool {
+    if what.len() == 0 || b.len() < what.len() { return false }
+    let end = std.num.min(b.len() - what.len(), most)
+    let first = what[0]
+    for i in 0..end + 1 {
+        if b[i] != first { continue }
+        let k: u64 = 1
+        while k < what.len() && b[i + k] == what[k] { k += 1 }
+        if k == what.len() { return true }
+    }
+    false
+}
+
+/// Whether an archive has a file whose name holds `part`.
+priv fn inside_zip(b: [u8], part: str) -> bool {
+    let z = try { Zip.open(b)? } catch { BadPack {} => return false }
+    for f in z.list { if f.0.contains(part) { return true } }
+    false
+}
+
+/// What was in a file that can do things by itself. The app leaves all of it out.
+pub fn traps_in(b: [u8]) -> str {
+    let zip = begins(b, ['P', 'K'])
+    let old = is_old(b)
+    if !zip && !old { return "" }
+    if zip {
+        let z = try { Zip.open(b)? } catch { BadPack {} => return "" }
+        let found = ""
+        for f in z.list {
+            if f.0.ends_with("vbaProject.bin") { return "macros" }
+            if f.0.contains("activeX/") { found = "ActiveX controls" } else if f.0.contains("/oleObject") && found == "" { found = "embedded objects" }
+        }
+        return found
+    }
+    if holds(b, std.bytes.of_str("_\0V\0B\0A\0_\0P\0R\0O\0J"), b.len()) { return "macros" }
+    if holds(b, std.bytes.of_str("O\0b\0j\0e\0c\0t\0P\0o\0o\0l"), b.len()) { return "embedded objects" }
+    ""
+}
+
+/// Whether a file belongs on the sheet side, by what is in it and only then by its name.
+pub fn is_book(b: [u8], x: str) -> bool {
+    if begins(b, ['P', 'K']) { return inside_zip(b, "xl/workbook") || (sheet_kind(x) && !inside_zip(b, "word/document")) }
+    if is_old(b) { return has_book(b) }
+    if begins(b, ['{', '\\', 'r', 't', 'f']) { return false }
+    sheet_kind(x)
+}

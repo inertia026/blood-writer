@@ -158,6 +158,18 @@ pub fn Pdf.picture(mut p: Pdf, blob: u64, kind: u32, data: [u8], pic: Picture, x
     p.page.push("q $c 0 0 $d $a $b cm /I$id Do Q\n")
 }
 
+/// Keeps what follows inside a box, until `pop_clip`.
+pub fn Pdf.push_clip(mut p: Pdf, x: f64, y: f64, w: f64, h: f64) {
+    let (a, b, c, d) = (num(x), num(p.h - y - h), num(w), num(h))
+    p.page.push("q $a $b $c $d re W n\n")
+}
+
+pub fn Pdf.pop_clip(mut p: Pdf) {
+    p.page.push("Q\n")
+    p.font = 1000000
+    p.ink = 0xFFFFFFFF
+}
+
 /// Whether a JPEG has the usual three colours, which PDF readers show without extra settings.
 priv fn jpeg_is_plain(d: [u8]) -> bool {
     let i: u64 = 2

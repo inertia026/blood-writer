@@ -1,0 +1,258 @@
+/// Tests of changing a workbook.
+namespace calc
+
+/// A workbook with rows of cells typed in from A1, `|` between cells.
+priv fn made(rows: [str]) -> Work {
+    let w = Work.of(Book.new())
+    for r in 0..rows.len() {
+        let c: u32 = 0
+        for t in writer.pieces(rows[r], '|') {
+            w.pick(r.to_u32(), c)
+            try { w.enter(w.zones(), t, false)? } catch { _ => {} }
+            c += 1
+        }
+    }
+    w.pick(0, 0)
+    w
+}
+
+/// What shows in a block, rows with `/` between and cells with `|`.
+priv fn look_at(mut w: Work, a: str) -> str {
+    let out = ""
+    if area(a, w.id()) is .Some(z) {
+        for r in z.r0..z.r1 + 1 {
+            if r > z.r0 { out.push("/") }
+            for c in z.c0..z.c1 + 1 {
+                if c > z.c0 { out.push("|") }
+                out.push(w.shown(r, c))
+            }
+        }
+    }
+    out
+}
+
+priv fn mark(mut w: Work, a: str) { if area(a, w.id()) is .Some(z) {
+    w.at.r = z.r0
+    w.at.c = z.c0
+    w.select(z)
+} }
+
+test "typing, undo and redo" {
+    let w = made(["1|2|=A1+B1", "5%|1/2/2024|'007", "TRUE|=1/0|abc"])
+    assert look_at(mut w, "A1:C3") == "1|2|3/5%|1/2/2024|007/TRUE|#DIV/0!|abc"
+    assert w.typed(0, 2) == "=A1+B1"
+    assert w.typed(1, 0) == "5%"
+    assert w.typed(1, 1) == "1/2/2024"
+    assert w.typed(1, 2) == "'007"
+    mark(mut w, "A1")
+    w.enter(w.zones(), "10", false)?
+    assert look_at(mut w, "C1") == "12"
+    assert w.step_back(false)
+    assert look_at(mut w, "C1") == "3"
+    assert w.step_back(true)
+    assert look_at(mut w, "C1") == "12"
+    while w.step_back(false) {}
+    assert look_at(mut w, "A1:C3") == "||/||/||"
+    while w.step_back(true) {}
+    assert look_at(mut w, "A1:C3") == "10|2|12/5%|1/2/2024|007/TRUE|#DIV/0!|abc"
+}
+
+test "rows and columns in and out" {
+    let w = made(["1|2|3", "4|5|6", "7|8|9", "=SUM(A1:A3)|=B2|=SUM(A2:C2)"])
+    w.insert_rows(1, 2)?
+    assert look_at(mut w, "A1:C6") == "1|2|3/||/||/4|5|6/7|8|9/12|5|15"
+    assert w.typed(5, 0) == "=SUM(A1:A5)"
+    assert w.typed(5, 1) == "=B4"
+    w.delete_rows(1, 2)?
+    assert w.typed(3, 0) == "=SUM(A1:A3)"
+    w.insert_cols(1, 1)?
+    assert w.typed(3, 3) == "=SUM(A2:D2)"
+    assert look_at(mut w, "A4:D4") == "12||5|15"
+    w.delete_cols(2, 1)?
+    assert look_at(mut w, "A1:C4") == "1||3/4||6/7||9/12||10"
+    w.delete_rows(0, 3)?
+    assert look_at(mut w, "A1:C1") == "#REF!||#REF!"
+    while w.step_back(false) {}
+    while w.step_back(true) {}
+    for _ in 0..5u32 { assert w.step_back(false) }
+    assert look_at(mut w, "A1:C4") == "1|2|3/4|5|6/7|8|9/12|5|15"
+    assert w.typed(3, 0) == "=SUM(A1:A3)"
+}
+
+test "copying, cutting and pasting" {
+    let w = made(["1|2|=A1*10", "3|4|=A2*$$B$$1"])
+    mark(mut w, "C1:C2")
+    let t = w.take_copy(false)?
+    assert t == "10\r\n6\r\n"
+    mark(mut w, "D1")
+    w.paste(.All)?
+    assert w.typed(0, 3) == "=B1*10"
+    assert w.typed(1, 3) == "=B2*$$B$$1"
+    mark(mut w, "F1")
+    w.paste(.Values)?
+    assert w.typed(0, 5) == "10"
+    mark(mut w, "A5")
+    w.paste(.Turned)?
+    assert look_at(mut w, "A5:B5") == "#REF!|#REF!" || w.typed(4, 0).starts_with("=")
+    mark(mut w, "A1:B2")
+    let _ = w.take_copy(true)?
+    mark(mut w, "H8")
+    w.paste(.All)?
+    assert w.typed(0, 2) == "=H8*10"
+    assert w.typed(1, 2) == "=H9*$$I$$8"
+    assert look_at(mut w, "A1:C2") == "||10/||6"
+    w.paste_text("x\t\"two\nlines\"\r\n5\t=1+1\r\n")?
+    assert look_at(mut w, "H8:I9") == "x|two\nlines/5|2"
+    // A copied cell fills a larger selection.
+    mark(mut w, "H9")
+    let _ = w.take_copy(false)?
+    mark(mut w, "K1:L3")
+    w.paste(.All)?
+    assert look_at(mut w, "K1:L3") == "5|5/5|5/5|5"
+}
+
+test "filling series" {
+    let w = made(["1|Mon|Item 1|1/31/2024|=A1*2|2", "3|Tue|Item 2|2/29/2024|=A2*2|"])
+    if area("A1:D2", w.id()) is .Some(a) { if area("A1:D5", w.id()) is .Some(b) { w.fill(a, b, false)? } }
+    assert look_at(mut w, "A3:C5") == "5|Wed|Item 3/7|Thu|Item 4/9|Fri|Item 5"
+    if area("E1:E2", w.id()) is .Some(a) { if area("E1:E4", w.id()) is .Some(b) { w.fill(a, b, false)? } }
+    assert w.typed(3, 4) == "=A4*2"
+    if area("F1:F1", w.id()) is .Some(a) { if area("F1:F3", w.id()) is .Some(b) { w.fill(a, b, false)? } }
+    assert look_at(mut w, "F1:F3") == "2/2/2"
+    let v = made(["10|20"])
+    if area("A1:B1", v.id()) is .Some(a) { if area("A1:E1", v.id()) is .Some(b) { v.fill(a, b, false)? } }
+    assert look_at(mut v, "A1:E1") == "10|20|30|40|50"
+}
+
+test "sorting and filters" {
+    let w = made(["Name|Age|Twice", "Bob|30|=B2*2", "ann|25|=B3*2", "Cy||=B4*2", "Dee|41|=B5*2"])
+    mark(mut w, "B3")
+    let z = w.target()
+    assert zone_name(z) == "A1:C5"
+    assert w.has_heads(z)
+    let body = Zone { r0: 1, ..z }
+    w.sort(body, [(1u32, true)])?
+    assert look_at(mut w, "A2:C5") == "Dee|41|82/Bob|30|60/ann|25|50/Cy||0"
+    assert w.typed(1, 2) == "=B2*2"
+    w.sort(body, [(0u32, false)])?
+    assert look_at(mut w, "A2:A5") == "ann/Bob/Cy/Dee"
+    mark(mut w, "A1")
+    w.toggle_filter()?
+    assert w.choices(0).len() == 4
+    w.set_rule(0, .Some(Rule { col: 0, keep: ["Bob", "Dee"] }))
+    assert w.sheet().rows[1].sift && !w.sheet().rows[2].sift && w.sheet().rows[3].sift
+    // Hidden rows stay as they are when what is selected is emptied, coloured, filled or deleted.
+    mark(mut w, "B2:B5")
+    w.clear(1)?
+    assert look_at(mut w, "B2:B5") == "25///"
+    let _ = w.step_back(false)
+    w.dress(.Fill(0xFF0000))?
+    assert w.b.look(w.sheet().look_at(1, 1)).fill == NONE && w.b.look(w.sheet().look_at(2, 1)).fill == 0xFF0000
+    let _ = w.step_back(false)
+    w.delete_rows(1, 4)?
+    assert look_at(mut w, "A1:A3") == "Name/ann/Cy"
+    let _ = w.step_back(false)
+    assert look_at(mut w, "A2:A5") == "ann/Bob/Cy/Dee"
+    w.sort(body, [(0u32, true)])?
+    assert !w.sheet().rows[1].sift && w.sheet().rows[2].sift && !w.sheet().rows[3].sift
+    w.sort(body, [(0u32, false)])?
+    w.set_rule(0, .None)
+    assert !w.sheet().rows[1].sift
+    w.set_rule(1, .Some(Rule { col: 1, op: 5, a: "26" }))
+    assert w.sheet().rows[1].sift && !w.sheet().rows[2].sift
+}
+
+test "merging, sheets and searching" {
+    let w = made(["a|b|c", "d|e|f"])
+    mark(mut w, "A1:B2")
+    w.merge(0)?
+    assert look_at(mut w, "A1:C2") == "a||c/||f"
+    assert w.b.look(w.sheet().look_at(0, 0)).across == 2
+    w.pick(1, 1)
+    assert zone_name(w.zone()) == "A1:B2"
+    w.merge(3)?
+    assert w.sheet().merges.len() == 0
+    let first = w.id()
+    w.new_sheet()
+    w.enter(w.zones(), "=Sheet1!C1&\"!\"", false)?
+    assert look_at(mut w, "A1") == "c!"
+    w.name_sheet(0, "My Data")?
+    assert w.typed(0, 0) == "='My Data'!C1&\"!\""
+    assert (try w.name_sheet(1, "my data")).is_err()
+    w.go_sheet(0)
+    w.copy_sheet()
+    assert w.sheet().name == "My Data (2)"
+    w.drop_sheet(0)?
+    w.go_sheet(1)
+    assert look_at(mut w, "A1") == "#REF!"
+    assert w.b.find(first) == NONE
+    for _ in 0..1u32 { let _ = w.step_back(false) }
+    w.go_sheet(2)
+    assert look_at(mut w, "A1") == "c!"
+    let v = made(["one|two", "Two too|2"])
+    assert v.hunt("two", Hunt {}, false) && v.at.r == 0 && v.at.c == 1
+    assert v.hunt("two", Hunt {}, false) && v.at.r == 1 && v.at.c == 0
+    v.pick(0, 0)
+    assert v.exchange("two", "2", Hunt {}, true) == 2
+    assert look_at(mut v, "A1:B2") == "one|2/2 too|2"
+}
+
+test "looks and totals" {
+    let w = made(["1.5|2", "3|4", "|"])
+    mark(mut w, "A1:B2")
+    w.dress(.Places(1))?
+    assert look_at(mut w, "A1:B2") == "1.5|2.0/3.0|4.0"
+    assert with_places("#,##0.00_);(#,##0.00)", -1) == "#,##0.0_);(#,##0.0)"
+    assert with_places("0.0%", -1) == "0%"
+    w.dress(.Flag { bit: BOLD, on: true })?
+    assert w.b.look(w.sheet().look_at(1, 1)).flags & BOLD != 0
+    mark(mut w, "A1:B3")
+    assert w.totals("SUM")?
+    assert look_at(mut w, "A3:B3") == "4.5|6.0" || look_at(mut w, "A3:B3") == "4.5|6"
+    w.pick(3, 0)
+    assert w.sum_range(3, 0) is .Some(z) && zone_name(z) == "A1:A3"
+    mark(mut w, "A1:B2")
+    let t = w.tally()
+    assert t.sum == 10.5 && t.nums == 4 && t.least == 1.5 && t.most == 4.0
+    if area("C1:C1", w.id()) is .Some(z) { w.select(Zone { r1: ROWS - 1, ..z }) }
+    w.dress(.Fill(0xFF0000))?
+    assert w.b.look(w.sheet().look_at(500000, 2)).fill == 0xFF0000
+    w.name_block("Total")?
+    assert (try w.name_block("A1")).is_err()
+    assert w.go_to("B2") && w.at.r == 1 && w.at.c == 1
+    assert w.go_to("Total") && w.at.c == 2
+    assert !w.go_to("nowhere")
+}
+
+test "colour rules and typing rules" {
+    let w = made(["1|x|5", "2|y|6", "3|x|7", "4|z|8"])
+    let f = w.frame()
+    let id = f.id
+    let z = Zone { s: id, r0: 0, c0: 0, r1: 3, c1: 0 }
+    f.conds.push(Cond { zones: [z], kind: 0, op: 5, a: .Num(2.0), tint: Tint { fill: 0xFF0000 } })
+    f.conds.push(Cond { zones: [Zone { c0: 1, c1: 1, ..z }], kind: 4, tint: Tint { color: 0x00FF00 } })
+    f.conds.push(Cond { zones: [Zone { c0: 2, c1: 2, ..z }], kind: 6, stops: [Stop { kind: 0, color: 0 }, Stop { kind: 1, color: 0xFFFFFF }] })
+    f.conds.push(Cond { zones: [Zone { c0: 2, c1: 2, ..z }], kind: 8, text: "3Arrows", stops: [Stop { kind: 3, ex: .Num(0.0) }, Stop { kind: 3, ex: .Num(33.0) }, Stop { kind: 3, ex: .Num(67.0) }] })
+    f.conds.push(Cond { zones: [z], kind: 1, a: read_formula(w.b, "$$C1=8", 0, 0)?, tint: Tint { flags: BOLD } })
+    f.checks.push(Check { zones: [z], kind: 1, op: 1, a: .Num(1.0), b: .Num(10.0) })
+    f.checks.push(Check { zones: [Zone { c0: 1, c1: 1, ..z }], kind: 3, a: .Str("x, y,z") })
+    w.reframe(move f)
+    let k = RuleBook {}
+    w.ready_rules(mut k)
+    let v = w.c.fetch(w.b, id, 1, 0)
+    assert w.painted(k, 1, 0, v).tint.fill == NONE
+    v = w.c.fetch(w.b, id, 3, 0)
+    let p = w.painted(k, 3, 0, v)
+    assert p.tint.fill == 0xFF0000 && p.tint.flags == BOLD
+    v = w.c.fetch(w.b, id, 2, 1)
+    assert w.painted(k, 2, 1, v).tint.color == 0x00FF00
+    v = w.c.fetch(w.b, id, 3, 1)
+    assert w.painted(k, 3, 1, v).tint.color == NONE
+    v = w.c.fetch(w.b, id, 3, 2)
+    let q = w.painted(k, 3, 2, v)
+    assert q.tint.fill == 0xFFFFFF && q.icon == 3
+    let i = w.check_at(0, 0) ?? 9
+    assert w.allowed(i, 0, 0, .Num(5.0), "5") && !w.allowed(i, 0, 0, .Num(5.5), "5.5") && !w.allowed(i, 0, 0, .Num(11.0), "11")
+    let j = w.check_at(0, 1) ?? 9
+    assert w.check_list(j, 0, 1).len() == 3 && w.allowed(j, 0, 1, .Text("Y"), "Y") && !w.allowed(j, 0, 1, .Text("q"), "q")
+}

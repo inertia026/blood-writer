@@ -1,0 +1,726 @@
+/// Functions of text, and small regular expressions.
+namespace calc
+
+/// Text as letters. Lengths count as Excel does, where rare signs such as 😀 are two.
+priv fn units(v: Val) -> Vec<u16> fails { Fault } { writer.to16(text(v)?) }
+
+priv fn said(u: [u16]) -> Val { Val.Text(writer.from16(u)) }
+
+priv fn most(s: str) -> str fails { Fault } {
+    need(s.len() <= 131000, E_VALUE)?
+    s.clone()
+}
+
+/// A number with commas and fixed places.
+priv fn fixed(v: f64, places: i64, commas: bool) -> str {
+    let r = round_at(v, places)
+    let s = std.text.fmt_f64_fixed(r.abs(), std.num.clamp(places, 0, 18).to_u64())
+    let at = s.find(".") catch { _ => s.len() }
+    let o = ""
+    for i in 0..at {
+        if commas && i > 0 && (at - i) % 3 == 0 { o.push(",") }
+        o.push_byte(s.byte(i))
+    }
+    o.push(s[at..])
+    if r < 0.0 { "-${o}" } else { o }
+}
+
+/// The separators TEXTSPLIT, TEXTBEFORE and TEXTAFTER take: one or several.
+priv fn Calc.marks_in(mut c: Calc, b: Book, v: Val) -> Vec<Vec<u16>> fails { Fault } {
+    let out: Vec<Vec<u16>> = []
+    for x in c.every(b, [v.clone()])? { out.push(units(x)?) }
+    out
+}
+
+/// The first separator from `at` on: its place and length.
+priv fn next_mark(u: [u16], at: u64, marks: Vec<Vec<u16>>, exact: bool) -> Option<(u64, u64)> {
+    for i in at..u.len() {
+        let best: u64 = 0
+        for m in marks {
+            if m.len() == 0 || i + m.len() > u.len() || m.len() <= best { continue }
+            let same = true
+            for k in 0..m.len() { if u[i + k] != m[k] && (exact || writer.fold(u[i + k]) != writer.fold(m[k])) {
+                same = false
+                break
+            } }
+            if same { best = m.len() }
+        }
+        if best > 0 { return .Some((i, best)) }
+    }
+    .None
+}
+
+priv fn thai(n0: u64) -> str {
+    let names = ["ศูนย์", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"]
+    let places = ["", "สิบ", "ร้อย", "พัน", "หมื่น", "แสน"]
+    let n = n0
+    if n == 0 { return names[0].clone() }
+    let o = ""
+    if n >= 1000000 {
+        o.push(thai(n / 1000000))
+        o.push("ล้าน")
+        n = n % 1000000
+    }
+    let some = o != ""
+    let k: u64 = 6
+    let unit: u64 = 100000
+    let any = n >= 10
+    while k > 0 {
+        k -= 1
+        let d = n / unit % 10
+        unit = std.num.max(unit / 10, 1)
+        if d == 0 { continue }
+        if k == 0 && d == 1 && (any || some) { o.push("เอ็ด") } else {
+            if k == 1 && d == 1 {} else if k == 1 && d == 2 { o.push("ยี่") } else { o.push(names[d]) }
+            o.push(places[k])
+        }
+    }
+    o
+}
+
+pub fn Calc.fx_text(mut c: Calc, b: Book, h: Host, n: str, a: Vec<Val>) -> Val fails { Fault } {
+    let _ = h
+    match n {
+        "CONCATENATE" | "CONCAT" => {
+            let o = ""
+            for v in c.every(b, a)? {
+                o.push(text(v)?)
+                need(o.len() <= 131000, E_VALUE)?
+            }
+            Val.Text(move o)
+        }
+        "TEXTJOIN" => {
+            let marks = c.every(b, [a[0].clone()])?
+            let skip = arg_flag(a, 1, true)?
+            let o = ""
+            let k: u64 = 0
+            for i in 2..a.len() { for v in c.every(b, [a[i].clone()])? {
+                let s = text(v)?
+                if skip && s == "" { continue }
+                if k > 0 && marks.len() > 0 { o.push(text(marks[(k - 1) % marks.len()])?) }
+                o.push(s)
+                k += 1
+                need(o.len() <= 131000, E_VALUE)?
+            } }
+            Val.Text(move o)
+        }
+        "ARRAYTOTEXT" | "VALUETOTEXT" => {
+            let strict = arg(a, 1, 0.0)? == 1.0
+            c.hold(b, a[0])
+            let (rows, cols) = c.size(a[0])
+            let o = if strict && n == "ARRAYTOTEXT" { "{" } else { "" }
+            for i in 0..rows { for j in 0..cols {
+                if i + j > 0 { o.push(if strict { if j == 0 { ";" } else { "," } } else { ", " }) }
+                let v = c.item(b, a[0], i, j)
+                if strict { put_val(mut o, v) } else if v is .Err(k) { o.push(ERRORS[k.to_u64()]) } else { o.push(text(v)?) }
+            } }
+            if strict && n == "ARRAYTOTEXT" { o.push("}") }
+            Val.Text(move o)
+        }
+        "T" => {
+            let v = if a[0] is .Zone(z) { c.fetch(b, z.s, z.r0, z.c0) } else { c.single(b, Host { arr: true }, a[0].clone()) }
+            match v { .Text(_) | .Err(_) => v, _ => Val.Text("") }
+        }
+        "TEXTSPLIT" => {
+            let u = units(a[0])?
+            let cols = c.marks_in(b, a[1])?
+            let rows: Vec<Vec<u16>> = if a.len() > 2 && !(a[2] is .Skip) { c.marks_in(b, a[2])? } else { [] }
+            let skip = arg_flag(a, 3, false)?
+            let exact = arg(a, 4, 0.0)? == 0.0
+            let pad = if a.len() > 5 && !(a[5] is .Skip) { a[5].clone() } else { Val.Err(E_NA) }
+            let out: Vec<Vec<Val>> = []
+            let widest: u64 = 1
+            for line in split_at(u, rows, exact, skip) {
+                let l: Vec<Val> = []
+                for p in split_at(line, cols, exact, skip) { l.push(said(p)) }
+                widest = std.num.max(widest, l.len())
+                out.push(move l)
+            }
+            let k = out.len().to_u32()
+            let all: Vec<Val> = []
+            for l in move out {
+                let short = widest - l.len()
+                for v in move l { all.push(move v) }
+                for _ in 0..short { all.push(pad.clone()) }
+            }
+            need(all.len() > 0, E_CALC)?
+            grid(widest.to_u32(), k, move all)
+        }
+        "TEXTBEFORE" | "TEXTAFTER" => {
+            let u = units(a[0])?
+            let marks = c.marks_in(b, a[1])?
+            let k = arg_whole(a, 2, 1)?
+            let exact = arg(a, 3, 0.0)? == 0.0
+            let ends = arg(a, 4, 0.0)? != 0.0
+            need(k != 0, E_VALUE)?
+            let before = n == "TEXTBEFORE"
+            for m in marks { if m.len() == 0 { return if before == (k > 0) { Val.Text("") } else { said(u) } } }
+            let found: Vec<(u64, u64)> = []
+            let at: u64 = 0
+            while next_mark(u, at, marks, exact) is .Some(p) {
+                found.push(p)
+                at = p.0 + p.1
+            }
+            if ends { if k > 0 { found.push((u.len(), 0)) } else { found.insert_front((0, 0)) } }
+            let count = found.len().to_i64()
+            let i = if k > 0 { k - 1 } else { count + k }
+            if i < 0 || i >= count {
+                if a.len() > 5 { return a[5].clone() }
+                fail Fault { code: E_NA }
+            }
+            let p = found[i.to_u64()]
+            said(if before { u.view_of()[..p.0] } else { u.view_of()[p.0 + p.1..] })
+        }
+        "LEN" | "LENB" => Val.Num(units(a[0])?.len().to_f64())
+        "LEFT" | "LEFTB" | "RIGHT" | "RIGHTB" => {
+            let u = units(a[0])?
+            let k = arg_whole(a, 1, 1)?
+            need(k >= 0, E_VALUE)?
+            let m = std.num.min(k.to_u64(), u.len())
+            said(if n.starts_with("LEFT") { u.view_of()[..m] } else { u.view_of()[u.len() - m..] })
+        }
+        "MID" | "MIDB" => {
+            let u = units(a[0])?
+            let (s, k) = (cut(a[1])?, cut(a[2])?)
+            need(s >= 1 && k >= 0, E_VALUE)?
+            let from = std.num.min((s - 1).to_u64(), u.len())
+            said(u.view_of()[from..std.num.min(from + std.num.min(k.to_u64(), u.len()), u.len())])
+        }
+        "REPLACE" | "REPLACEB" => {
+            let u = units(a[0])?
+            let (s, k) = (cut(a[1])?, cut(a[2])?)
+            need(s >= 1 && k >= 0, E_VALUE)?
+            let from = std.num.min((s - 1).to_u64(), u.len())
+            let to = std.num.min(from + std.num.min(k.to_u64(), u.len()), u.len())
+            let o = u.view_of()[..from].to_vec()
+            o.append_copy(units(a[3])?)
+            o.append_move(u.view_of()[to..].to_vec())
+            said(o)
+        }
+        "UPPER" => Val.Text(upper_str(text(a[0])?))
+        "LOWER" => Val.Text(fold_str(text(a[0])?))
+        "PROPER" => {
+            let o: Vec<u16> = []
+            let start = true
+            for u in units(a[0])? {
+                let is_letter = writer.fold(u) != writer.raise(u)
+                o.push(if start { writer.raise(u) } else { writer.fold(u) })
+                start = !is_letter
+            }
+            said(o)
+        }
+        "TRIM" => {
+            let o: Vec<u16> = []
+            for u in units(a[0])? { if u != 32 || (o.len() > 0 && o[o.len() - 1] != 32) { o.push(u) } }
+            if o.len() > 0 && o[o.len() - 1] == 32 { o.truncate(o.len() - 1) }
+            said(o)
+        }
+        "CLEAN" => {
+            let o = [u for u in units(a[0])? if u >= 32]
+            said(o)
+        }
+        "REPT" => {
+            let s = text(a[0])?
+            let k = cut(a[1])?
+            need(k >= 0 && (s.len() == 0 || k.to_u64() <= 131000 / s.len()), E_VALUE)?
+            let o = ""
+            for _ in 0..k { o.push(s) }
+            Val.Text(move o)
+        }
+        "EXACT" => Val.Bool(text(a[0])? == text(a[1])?)
+        "FIND" | "FINDB" | "SEARCH" | "SEARCHB" => {
+            let s = arg_whole(a, 2, 1)?
+            let exact = n.starts_with("FIND")
+            let what = units(a[0])?
+            let u = units(a[1])?
+            need(s >= 1 && s.to_u64() <= u.len() + 1, E_VALUE)?
+            if exact {
+                for i in s.to_u64() - 1..u.len() + 1 {
+                    if i + what.len() <= u.len() && u.view_of()[i..i + what.len()] == what.view_of() { return Val.Num((i + 1).to_f64()) }
+                }
+                fail Fault { code: E_VALUE }
+            }
+            let p = [writer.fold(x).to_u32() for x in what]
+            let t = [writer.fold(x).to_u32() for x in u]
+            let .Some(i) = like_in(p, t, s.to_u64() - 1) else { fail Fault { code: E_VALUE } }
+            Val.Num((i + 1).to_f64())
+        }
+        "SUBSTITUTE" => {
+            let s = text(a[0])?
+            let what = text(a[1])?
+            let with = text(a[2])?
+            let only = arg_whole(a, 3, 0)?
+            need(a.len() < 4 || only >= 1, E_VALUE)?
+            if what == "" { return Val.Text(move s) }
+            let o = ""
+            let (at, k) = (0u64, 0i64)
+            loop {
+                let p = s.find_from(what, at) catch { _ => break }
+                k += 1
+                o.push(s[at..p])
+                o.push(if only == 0 || only == k { with } else { what })
+                at = p + what.len()
+                need(o.len() <= 131000, E_VALUE)?
+            }
+            o.push(s[at..])
+            Val.Text(move o)
+        }
+        "CHAR" | "UNICHAR" => {
+            let k = cut(a[0])?
+            need(k >= 1 && (if n == "CHAR" { k <= 255 } else { k <= 0x10FFFF && !(k >= 0xD800 && k <= 0xDFFF) }), if n == "CHAR" { E_VALUE } else { E_NA })?
+            let o = ""
+            o.push_scalar(if n == "CHAR" { writer.from1252(k.to_u8()) } else { k.to_u32() })
+            Val.Text(move o)
+        }
+        "CODE" | "UNICODE" => {
+            let l = writer.scalars(text(a[0])?)
+            need(l.len() > 0, E_VALUE)?
+            if n == "CODE" && l[0] >= 128 {
+                for k in 128..256u32 { if writer.from1252(k.to_u8()) == l[0] { return Val.Num(k.to_f64()) } }
+                return Val.Num(63.0)
+            }
+            Val.Num(l[0].to_f64())
+        }
+        "VALUE" => {
+            if a[0] is .Num(_) { return a[0].clone() }
+            if a[0] is .Bool(_) { fail Fault { code: E_VALUE } }
+            let s = text(a[0])?
+            if a[0] is .Empty { return Val.Num(0.0) }
+            let .Some(p) = typed_num(s, c.year()) else { fail Fault { code: E_VALUE } }
+            Val.Num(p.0)
+        }
+        "NUMBERVALUE" => {
+            let s = text(a[0])?
+            let point = if a.len() > 1 && !(a[1] is .Skip) { text(a[1])? } else { "." }
+            let comma = if a.len() > 2 && !(a[2] is .Skip) { text(a[2])? } else { "," }
+            need(point.len() > 0, E_VALUE)?
+            let t = ""
+            let (seen, tail) = (false, 0u32)
+            for i in 0..s.len() {
+                let k = s.byte(i)
+                if k <= 32 { continue }
+                if k == point.byte(0) {
+                    need(!seen, E_VALUE)?
+                    seen = true
+                    t.push(".")
+                } else if comma.len() > 0 && k == comma.byte(0) { need(!seen, E_VALUE)? } else if k == '%' { tail += 1 } else {
+                    need(k < 128 && tail == 0, E_VALUE)?
+                    t.push_byte(k)
+                }
+            }
+            if t == "" { return Val.Num(0.0) }
+            let minus = t.starts_with("-")
+            let v = number_of(std.bytes.of_str(if minus { t[1..].clone() } else { t }))?
+            for _ in 0..tail { v = v / 100.0 }
+            Val.Num(if minus { 0.0 - v } else { v })
+        }
+        "TEXT" => {
+            let code = text(a[1])?
+            if a[0] is .Err(k) { fail Fault { code: k } }
+            if code == "" { return Val.Text("") }
+            let v = a[0].clone()
+            if v is .Text(s) { if parse_num(s) is .Some(x) { v = Val.Num(x) } }
+            if v is .Empty { v = Val.Num(0.0) }
+            let room: u64 = if v is .Num(x) { if x < 0.0 { 12 } else { 11 } } else { 11 }
+            Val.Text(format(code, v, b.mac, room).s)
+        }
+        "FIXED" => Val.Text(fixed(num(a[0])?, std.num.clamp(arg_whole(a, 1, 2)?, -127, 127), !arg_flag(a, 2, false)?))
+        "DOLLAR" => {
+            let v = num(a[0])?
+            let k = std.num.clamp(arg_whole(a, 1, 2)?, -127, 127)
+            let s = "$$${fixed(v.abs(), k, true)}"
+            Val.Text(if round_at(v, k) < 0.0 { "(${s})" } else { s })
+        }
+        "BAHTTEXT" => {
+            let v = round_at(num(a[0])?.abs(), 2)
+            need(v < 1e15, E_VALUE)?
+            let (w, s) = (v.floor().to_u64(), ((v - v.floor()) * 100.0).round().to_u64())
+            let o = if num(a[0])? < 0.0 { "ลบ" } else { "" }
+            if w > 0 || s == 0 {
+                o.push(thai(w))
+                o.push("บาท")
+            }
+            if s == 0 { o.push("ถ้วน") } else {
+                o.push(thai(s))
+                o.push("สตางค์")
+            }
+            Val.Text(move o)
+        }
+        "ASC" | "DBCS" => {
+            let o: Vec<u16> = []
+            for u in units(a[0])? { o.push(if n == "ASC" { if u >= 0xFF01 && u <= 0xFF5E { u - 0xFEE0 } else if u == 0x3000 { 32 } else { u } } else if u >= 33 && u <= 126 { u + 0xFEE0 } else if u == 32 { 0x3000 } else { u }) }
+            said(o)
+        }
+        "ENCODEURL" => {
+            let o = ""
+            for k in std.bytes.of_str(text(a[0])?) {
+                if letter(k) || digit(k) || k == '-' || k == '_' || k == '.' || k == '~' { o.push_byte(k) } else {
+                    o.push("%")
+                    let x = in_base(k.to_u64(), 16)
+                    if x.len() < 2 { o.push("0") }
+                    o.push(x)
+                }
+            }
+            Val.Text(most(o)?)
+        }
+        "REGEXTEST" | "REGEXEXTRACT" | "REGEXREPLACE" => {
+            let t = writer.scalars(text(a[0])?)
+            let p = pattern_of(text(a[1])?)?
+            let last = arg(a, if n == "REGEXTEST" { 2 } else if n == "REGEXEXTRACT" { 3 } else { 4 }, 0.0)? != 0.0
+            if n == "REGEXTEST" { return Val.Bool(p.look(t, 0, last)? is .Some(_)) }
+            if n == "REGEXEXTRACT" {
+                let how = arg_whole(a, 2, 0)?
+                let out: Vec<Val> = []
+                let at: u64 = 0
+                while p.look(t, at, last)? is .Some(m) {
+                    if how == 2 {
+                        for g in 1..m.len() { out.push(Val.Text(part_text(t, m[g]))) }
+                        let k = out.len().to_u32()
+                        return if k == 0 { Val.Text(part_text(t, m[0])) } else { grid(k, 1, move out) }
+                    }
+                    out.push(Val.Text(part_text(t, m[0])))
+                    if how == 0 { break }
+                    at = if m[0].1 > m[0].0 { m[0].1 } else { m[0].1 + 1 }
+                }
+                need(out.len() > 0, E_NA)?
+                let k = out.len().to_u32()
+                return if k == 1 { out[0].clone() } else { grid(1, k, move out) }
+            }
+            let with = writer.scalars(text(a[2])?)
+            let only = arg_whole(a, 3, 0)?
+            let found: Vec<Vec<(u64, u64)>> = []
+            let at: u64 = 0
+            while p.look(t, at, last)? is .Some(m) {
+                at = if m[0].1 > m[0].0 { m[0].1 } else { m[0].1 + 1 }
+                found.push(move m)
+            }
+            let o = ""
+            let from: u64 = 0
+            for i in 0..found.len() {
+                if only > 0 && i + 1 != only.to_u64() { continue }
+                if only < 0 && (found.len() - i).to_i64() != -only { continue }
+                o.push(part_text(t, (from, found[i][0].0)))
+                let k: u64 = 0
+                while k < with.len() {
+                    if with[k] == '$' && k + 1 < with.len() && with[k + 1] >= '0' && with[k + 1] <= '9' {
+                        let g = (with[k + 1] - 48).to_u64()
+                        if g < found[i].len() { o.push(part_text(t, found[i][g])) }
+                        k += 2
+                        continue
+                    }
+                    o.push_scalar(with[k])
+                    k += 1
+                }
+                from = found[i][0].1
+            }
+            o.push(part_text(t, (from, t.len())))
+            Val.Text(most(o)?)
+        }
+        _ => fail Fault { code: E_NAME }
+    }
+}
+
+priv fn std.Vec.insert_front(mut v: Vec<(u64, u64)>, x: (u64, u64)) { try { v.insert(0, x)? } catch { std.NotFound {} => {} } }
+
+priv fn part_text(t: [u32], p: (u64, u64)) -> str {
+    let o = ""
+    if p.0 <= p.1 && p.1 <= t.len() { for k in t[p.0..p.1] { o.push_scalar(k) } }
+    o
+}
+
+priv fn split_at(u: [u16], marks: Vec<Vec<u16>>, exact: bool, skip: bool) -> Vec<Vec<u16>> {
+    let out: Vec<Vec<u16>> = []
+    let at: u64 = 0
+    loop {
+        let p = next_mark(u, at, marks, exact)
+        let e = if p is .Some(q) { q.0 } else { u.len() }
+        if !(skip && e == at) { out.push(u[at..e].to_vec()) }
+        let .Some(q) = p else { break }
+        at = q.0 + q.1
+    }
+    out
+}
+
+// ---- Regular expressions ---------------------------------------------------------------------
+
+/// A step of a pattern. The choice steps say where to go on, and where else to try.
+priv enum Step {
+    One(u32)
+    Any
+    Set { no: bool, l: Vec<(u32, u32)> }
+    Start
+    End
+    Word(bool)
+    /// Try `a` first, then `b`.
+    Fork { a: u64, b: u64 }
+    Go(u64)
+    Open(u64)
+    Shut(u64)
+    Same(u64)
+    Found
+}
+
+pub struct Pattern { p: Vec<Step> = [], groups: u64 = 1 }
+
+priv struct Maker { s: Vec<u32>, i: u64 = 0, p: Vec<Step> = [], groups: u64 = 1, deep: u32 = 0 }
+
+pub fn pattern_of(s: str) -> Pattern fails { Fault } {
+    let m = Maker { s: writer.scalars(s) }
+    m.p.push(.Open(0))
+    m.either()?
+    need(m.i == m.s.len(), E_VALUE)?
+    m.p.push(.Shut(0))
+    m.p.push(.Found)
+    Pattern { p: move m.p, groups: m.groups }
+}
+
+priv fn Maker.at(m: Maker) -> u32 { if m.i < m.s.len() { m.s[m.i] } else { 0 } }
+
+/// Puts a step in, moving the places later steps go to.
+priv fn Maker.wedge(mut m: Maker, at: u64, move s: Step) {
+    for i in 0..m.p.len() {
+        let n: Option<Step> = match m.p[i] { .Fork { a, b } => .Some(.Fork { a: if a >= at { a + 1 } else { a }, b: if b >= at { b + 1 } else { b } }), .Go(a) => if a >= at { .Some(.Go(a + 1)) } else { .None }, _ => .None }
+        if move n is .Some(x) { m.p[i] = move x }
+    }
+    try { m.p.insert(at, move s)? } catch { std.NotFound {} => {} }
+}
+
+priv fn Maker.either(mut m: Maker) fails { Fault } {
+    m.deep += 1
+    need(m.deep < 40 && m.p.len() < 3000, E_VALUE)?
+    let from = m.p.len()
+    m.run_on()?
+    while m.at() == '|' {
+        m.i += 1
+        m.wedge(from, .Fork { a: from + 1, b: 0 })
+        let go = m.p.len()
+        m.p.push(.Go(0))
+        m.p[from] = .Fork { a: from + 1, b: m.p.len() }
+        let second = m.p.len()
+        m.run_on()?
+        let _ = second
+        m.p[go] = .Go(m.p.len())
+    }
+    m.deep -= 1
+}
+
+priv fn Maker.run_on(mut m: Maker) fails { Fault } {
+    while m.i < m.s.len() && m.at() != '|' && m.at() != ')' {
+        let from = m.p.len()
+        m.piece()?
+        need(m.p.len() < 3000, E_VALUE)?
+        let c = m.at()
+        let (lo, hi) = (1u64, 1u64)
+        if c == '*' || c == '+' || c == '?' {
+            lo = if c == '+' { 1 } else { 0 }
+            hi = if c == '?' { 1 } else { 9999 }
+            m.i += 1
+        } else if c == '{' && m.i + 1 < m.s.len() && m.s[m.i + 1] >= '0' && m.s[m.i + 1] <= '9' {
+            m.i += 1
+            lo = m.count()
+            hi = lo
+            if m.at() == ',' {
+                m.i += 1
+                hi = if m.at() == '}' { 9999 } else { m.count() }
+            }
+            need(m.at() == '}' && hi >= lo && lo <= 200 && (hi == 9999 || hi <= 200), E_VALUE)?
+            m.i += 1
+        } else { continue }
+        let lazy = m.at() == '?'
+        if lazy { m.i += 1 }
+        // The piece written out as often as it must come, then as often as it may.
+        let one: Vec<Step> = []
+        while m.p.len() > from { one.push(m.p.pop() catch { _ => Step.Any }) }
+        one.reverse()
+        for _ in 0..lo { m.again(one, from) }
+        if hi == 9999 {
+            let at = m.p.len()
+            m.p.push(.Any)
+            m.again(one, from)
+            m.p.push(.Go(at))
+            let end = m.p.len()
+            m.p[at] = if lazy { .Fork { a: end, b: at + 1 } } else { .Fork { a: at + 1, b: end } }
+        } else {
+            let forks: Vec<u64> = []
+            for _ in lo..hi {
+                forks.push(m.p.len())
+                m.p.push(.Any)
+                m.again(one, from)
+                need(m.p.len() < 5000, E_VALUE)?
+            }
+            let end = m.p.len()
+            for f in forks { m.p[f] = if lazy { .Fork { a: end, b: f + 1 } } else { .Fork { a: f + 1, b: end } } }
+        }
+    }
+}
+
+/// Adds a copy of steps that were first at `from`.
+priv fn Maker.again(mut m: Maker, one: Vec<Step>, from: u64) {
+    let off = m.p.len() - from
+    for s in one { m.p.push(match s { .Fork { a, b } => .Fork { a: a + off, b: b + off }, .Go(a) => .Go(a + off), _ => s.clone() }) }
+}
+
+priv fn Maker.count(mut m: Maker) -> u64 {
+    let v: u64 = 0
+    while m.at() >= '0' && m.at() <= '9' && v < 100000 {
+        v = v * 10 + (m.at() - 48).to_u64()
+        m.i += 1
+    }
+    v
+}
+
+priv fn class_of(c: u32) -> Option<(bool, Vec<(u32, u32)>)> {
+    match c {
+        'd' => .Some((false, [(48, 57)]))
+        'D' => .Some((true, [(48, 57)]))
+        'w' => .Some((false, [(48, 57), (65, 90), (95, 95), (97, 122)]))
+        'W' => .Some((true, [(48, 57), (65, 90), (95, 95), (97, 122)]))
+        's' => .Some((false, [(9, 13), (32, 32), (160, 160)]))
+        'S' => .Some((true, [(9, 13), (32, 32), (160, 160)]))
+        _ => .None
+    }
+}
+
+priv fn plain_sign(c: u32) -> u32 { match c { 'n' => 10, 't' => 9, 'r' => 13, _ => c } }
+
+priv fn Maker.piece(mut m: Maker) fails { Fault } {
+    let c = m.at()
+    m.i += 1
+    match c {
+        '.' => m.p.push(.Any)
+        '^' => m.p.push(.Start)
+        '$' => m.p.push(.End)
+        '(' => {
+            let keep = !(m.at() == '?' && m.i + 1 < m.s.len() && m.s[m.i + 1] == ':')
+            if !keep { m.i += 2 } else { need(m.at() != '?', E_VALUE)? }
+            let g = m.groups
+            if keep {
+                m.groups += 1
+                m.p.push(.Open(g))
+            }
+            m.either()?
+            need(m.at() == ')', E_VALUE)?
+            m.i += 1
+            if keep { m.p.push(.Shut(g)) }
+        }
+        '[' => {
+            let no = m.at() == '^'
+            if no { m.i += 1 }
+            let l: Vec<(u32, u32)> = []
+            let first = true
+            while m.i < m.s.len() && (m.at() != ']' || first) {
+                first = false
+                let x = m.at()
+                m.i += 1
+                if x == '\\' && m.i < m.s.len() {
+                    x = m.at()
+                    m.i += 1
+                    if class_of(x) is .Some(k) {
+                        need(!k.0, E_VALUE)?
+                        for r in k.1 { l.push(r) }
+                        continue
+                    }
+                    x = plain_sign(x)
+                }
+                let y = x
+                if m.at() == '-' && m.i + 1 < m.s.len() && m.s[m.i + 1] != ']' {
+                    m.i += 1
+                    y = m.at()
+                    m.i += 1
+                    if y == '\\' && m.i < m.s.len() {
+                        y = plain_sign(m.at())
+                        m.i += 1
+                    }
+                }
+                need(x <= y, E_VALUE)?
+                l.push((x, y))
+            }
+            need(m.at() == ']', E_VALUE)?
+            m.i += 1
+            m.p.push(.Set { no, l: move l })
+        }
+        '\\' => {
+            need(m.i < m.s.len(), E_VALUE)?
+            let x = m.at()
+            m.i += 1
+            if class_of(x) is .Some(k) { m.p.push(.Set { no: k.0, l: k.1.clone() }) } else if x == 'b' || x == 'B' { m.p.push(.Word(x == 'b')) } else if x >= '1' && x <= '9' { m.p.push(.Same((x - 48).to_u64())) } else { m.p.push(.One(plain_sign(x))) }
+        }
+        '*' | '+' | '?' | ')' => fail Fault { code: E_VALUE }
+        _ => m.p.push(.One(c))
+    }
+}
+
+priv fn wordy(c: u32) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0xC0 }
+
+/// The first match from `from` on: where it and each bracketed part begin and end.
+pub fn Pattern.look(p: Pattern, t: [u32], from: u64, fold: bool) -> Option<Vec<(u64, u64)>> fails { Fault } {
+    let work: u64 = 0
+    for start in from..t.len() + 1 {
+        let g: Vec<(u64, u64)> = Vec.filled(p.groups, (0, 0))
+        // Places to go back to, and what the groups were there.
+        let back: Vec<(u64, u64, Vec<(u64, u64)>)> = []
+        let (i, k) = (start, 0u64)
+        loop {
+            work += 1
+            // A pattern that would take forever is refused.
+            need(work < 3000000 && back.len() < 100000, E_VALUE)?
+            let ok = match p.p[k] {
+                .One(c) => i < t.len() && (t[i] == c || (fold && low_char(t[i]) == low_char(c)))
+                .Any => i < t.len() && t[i] != 10
+                .Set { no, l } => {
+                    let hit = false
+                    if i < t.len() { for r in l {
+                        let c = t[i]
+                        if (c >= r.0 && c <= r.1) || (fold && ((low_char(c) >= r.0 && low_char(c) <= r.1) || (up_char(c) >= r.0 && up_char(c) <= r.1))) { hit = true }
+                    } }
+                    i < t.len() && hit != no
+                }
+                .Start => i == 0
+                .End => i == t.len()
+                .Word(x) => {
+                    let l = i > 0 && wordy(t[i - 1])
+                    let r = i < t.len() && wordy(t[i])
+                    (l != r) == x
+                }
+                .Same(n) => {
+                    let q = if n < g.len() { g[n] } else { (0u64, 0u64) }
+                    let len = q.1 - std.num.min(q.0, q.1)
+                    if i + len <= t.len() && t[i..i + len] == t[q.0..q.0 + len] {
+                        i += len
+                        true
+                    } else { false }
+                }
+                _ => true
+            }
+            if ok {
+                match p.p[k] {
+                    .One(_) | .Any | .Set { .. } => {
+                        i += 1
+                        k += 1
+                    }
+                    .Fork { a, b } => {
+                        back.push((b, i, g.clone()))
+                        k = a
+                    }
+                    .Go(a) => { k = a }
+                    .Open(n) => {
+                        g[n] = (i, i)
+                        k += 1
+                    }
+                    .Shut(n) => {
+                        g[n] = (g[n].0, i)
+                        k += 1
+                    }
+                    .Found => { return .Some(move g) }
+                    _ => { k += 1 }
+                }
+                continue
+            }
+            let q = back.pop() catch { _ => break }
+            k = q.0
+            i = q.1
+            g = q.2.clone()
+        }
+    }
+    .None
+}

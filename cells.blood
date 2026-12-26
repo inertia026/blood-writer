@@ -1,0 +1,656 @@
+/// A workbook in memory: sheets of rows of cells, how cells look, and moving them about.
+namespace calc
+
+pub const ROWS: u32 = 1048576
+pub const COLS: u32 = 16384
+/// Stands for "the sheet the formula is on".
+pub const OWN: u32 = 0xFFFFFFFF
+pub const NONE: u32 = 0xFFFFFFFF
+
+pub const E_NULL: u8 = 1
+pub const E_DIV: u8 = 2
+pub const E_VALUE: u8 = 3
+pub const E_REF: u8 = 4
+pub const E_NAME: u8 = 5
+pub const E_NUM: u8 = 6
+pub const E_NA: u8 = 7
+pub const E_BUSY: u8 = 8
+pub const E_SPILL: u8 = 9
+pub const E_CALC: u8 = 10
+pub const E_CIRC: u8 = 11
+
+pub const ERRORS: [str; 12] = ["", "#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA", "#SPILL!", "#CALC!", "#CIRC!"]
+
+pub fn error_no(s: str) -> u8 {
+    for i in 1..12u8 { if s == ERRORS[i.to_u64()] { return i } }
+    0
+}
+
+/// A formula that cannot give a value fails with one of the `E_` codes.
+@derive(Copy)
+pub struct Fault { code: u8 }
+
+/// A block of cells on one sheet, ends included.
+@derive(Copy, Eq)
+pub struct Zone {
+    s: u32 = 0
+    r0: u32 = 0
+    c0: u32 = 0
+    r1: u32 = 0
+    c1: u32 = 0
+}
+
+pub fn Zone.has(z: Zone, r: u32, c: u32) -> bool { r >= z.r0 && r <= z.r1 && c >= z.c0 && c <= z.c1 }
+pub fn Zone.h(z: Zone) -> u32 { z.r1 - z.r0 + 1 }
+pub fn Zone.w(z: Zone) -> u32 { z.c1 - z.c0 + 1 }
+pub fn Zone.meets(z: Zone, o: Zone) -> bool { z.s == o.s && z.r0 <= o.r1 && o.r0 <= z.r1 && z.c0 <= o.c1 && o.c0 <= z.c1 }
+pub fn Zone.one(z: Zone) -> bool { z.r0 == z.r1 && z.c0 == z.c1 }
+pub fn zone_of(s: u32, r: u32, c: u32) -> Zone { Zone { s, r0: r, c0: c, r1: r, c1: c } }
+/// The block between two corners given in any order.
+pub fn span_zone(s: u32, r0: u32, c0: u32, r1: u32, c1: u32) -> Zone {
+    Zone { s, r0: std.num.min(r0, r1), c0: std.num.min(c0, c1), r1: std.num.max(r0, r1), c1: std.num.max(c0, c1) }
+}
+
+/// Any value a cell or a step of a formula can have. Cells hold only the first five.
+pub enum Val {
+    Empty
+    Num(f64)
+    Text(str)
+    Bool(bool)
+    Err(u8)
+    /// An argument left out.
+    Skip
+    Zone(Zone)
+    Zones(Vec<Zone>)
+    Grid(Vec<Grid>)
+    Fun(Vec<Fun>)
+}
+
+pub struct Grid {
+    w: u32
+    h: u32
+    v: Vec<Val>
+}
+
+/// A LAMBDA with the names it could see where it was written.
+pub struct Fun {
+    names: Vec<str>
+    body: Ex
+    env: Vec<(str, Val)>
+}
+
+pub fn Val.none(v: Val) -> bool { v is .Empty | .Skip }
+
+pub fn grid(w: u32, h: u32, move v: Vec<Val>) -> Val { Val.Grid([Grid { w, h, v: move v }]) }
+
+/// A cell or block in a formula. `lock` has a bit for each `$`: 1 first row, 2 first column, 4 last
+/// row, 8 last column. `kind` is 0 for a cell, 1 a block, 2 whole columns, 3 whole rows.
+@derive(Copy, Eq)
+pub struct Ref {
+    s: u32 = OWN
+    /// The last sheet of a span over several.
+    s2: u32 = OWN
+    r0: u32 = 0
+    c0: u32 = 0
+    r1: u32 = 0
+    c1: u32 = 0
+    lock: u8 = 0
+    kind: u8 = 0
+}
+
+/// A formula taken apart.
+pub enum Ex {
+    Skip
+    Num(f64)
+    Str(str)
+    Bool(bool)
+    Err(u8)
+    Ref(Ref)
+    /// A defined name, or one from LET or LAMBDA.
+    Name(str)
+    /// A name that belongs to one sheet, as in Sheet1!Total.
+    Local { s: u32, name: str }
+    /// A function from `FUNCS`.
+    Call { f: u32, a: Vec<Ex> }
+    /// A function by a name that is not in `FUNCS`: one defined in the workbook.
+    Named { name: str, a: Vec<Ex> }
+    Apply { f: Ex, a: Vec<Ex> }
+    /// `op` is one of - + % ( @ and #.
+    Un { op: u8, x: Ex }
+    /// `op` is one of + - * / ^ & = < > with l for <=, g for >=, n for <>, : , and space.
+    Bin { op: u8, l: Ex, r: Ex }
+    Grid(Vec<Grid>)
+    /// Columns of a table: `part` has a bit for 1 headings, 2 values, 4 totals, 8 this row.
+    Table { name: str, part: u8, c0: str, c1: str }
+}
+
+/// A cell's formula. `mode`: 0 as older files mean it, 1 may spill, 2 fills a fixed block.
+pub struct Form {
+    ex: Ex
+    /// The text of a formula this program cannot work out; its saved result is kept.
+    raw: str = ""
+    mode: u8 = 1
+    w: u32 = 1
+    h: u32 = 1
+    /// Whether it may fill more than its own cell.
+    arr: bool = false
+}
+
+pub struct Slot {
+    col: u32
+    look: u32 = 0
+    v: Val = .Empty
+    /// The formula's place in `Book.forms` plus one, 0 for none.
+    f: u32 = 0
+}
+
+pub struct Row {
+    cells: Vec<Slot> = []
+    /// Twentieths of a point, 0 for as tall as its text needs.
+    h: u32 = 0
+    look: u32 = 0
+    hide: bool = false
+    /// Hidden by a filter rather than by hand.
+    sift: bool = false
+    level: u8 = 0
+    /// Pixels at 96 dots an inch that its text needs, 0 when that is no more than usual.
+    fit: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Col {
+    /// Pixels at 96 dots an inch, 0 for the sheet's usual width.
+    w: u32 = 0
+    look: u32 = 0
+    hide: bool = false
+    level: u8 = 0
+}
+
+pub const BOLD: u32 = 1
+pub const ITALIC: u32 = 2
+pub const UNDER: u32 = 4
+pub const STRIKE: u32 = 8
+pub const DOUBLE: u32 = 16
+pub const WRAP: u32 = 32
+pub const SHRINK: u32 = 64
+pub const RAISED: u32 = 128
+pub const LOWERED: u32 = 256
+pub const OPEN: u32 = 512
+
+/// How a cell looks. An edge holds its line style in the top byte and its colour below.
+@derive(Copy, Eq)
+pub struct Look {
+    font: u32 = 0
+    /// Hundredths of a point.
+    size: u32 = 1100
+    flags: u32 = 0
+    color: u32 = 0
+    fill: u32 = NONE
+    /// 0 by kind of value, 1 left, 2 centre, 3 right, 4 fill, 5 justify, 6 centre over blanks.
+    across: u8 = 0
+    /// 0 bottom, 1 middle, 2 top.
+    down: u8 = 0
+    indent: u8 = 0
+    /// Degrees up from the line, 255 for letters one below another.
+    turn: i32 = 0
+    fmt: u32 = 0
+    l: u32 = 0
+    r: u32 = 0
+    t: u32 = 0
+    b: u32 = 0
+}
+
+/// What a condition changes. `NONE` leaves a colour as it is.
+@derive(Copy, Eq)
+pub struct Tint {
+    color: u32 = NONE
+    fill: u32 = NONE
+    flags: u32 = 0
+    edge: u32 = 0
+}
+
+/// A point on a colour scale, bar or icon set: `kind` 0 least, 1 most, 2 number, 3 percent,
+/// 4 percentile, 5 formula.
+pub struct Stop {
+    kind: u8 = 0
+    ex: Ex = .Skip
+    color: u32 = 0
+}
+
+/// Conditional formatting. `kind`: 0 compare, 1 formula, 2 top or bottom, 3 above average,
+/// 4 duplicates, 5 unique, 6 colour scale, 7 bar, 8 icons, 9 text holds, 10 blanks, 11 not blanks,
+/// 12 errors, 13 no errors, 14 text lacks, 15 begins, 16 ends, 17 dates.
+pub struct Cond {
+    zones: Vec<Zone> = []
+    kind: u8 = 0
+    /// 1 between, 2 not between, 3 =, 4 <>, 5 >, 6 <, 7 >=, 8 <=.
+    op: u8 = 0
+    a: Ex = .Skip
+    b: Ex = .Skip
+    text: str = ""
+    rank: u32 = 10
+    percent: bool = false
+    low: bool = false
+    equal: bool = false
+    halt: bool = false
+    tint: Tint = Tint {}
+    stops: Vec<Stop> = []
+}
+
+/// What may be typed. `kind`: 0 anything, 1 whole, 2 decimal, 3 list, 4 date, 5 time, 6 length,
+/// 7 formula. `op` is as in `Cond`.
+pub struct Check {
+    zones: Vec<Zone> = []
+    kind: u8 = 0
+    op: u8 = 1
+    a: Ex = .Skip
+    b: Ex = .Skip
+    blank: bool = true
+    /// 0 refuses, 1 warns, 2 tells.
+    style: u8 = 0
+    title: str = ""
+    say: str = ""
+    hint_title: str = ""
+    hint: str = ""
+}
+
+pub struct Link { zone: Zone, url: str }
+
+pub struct Note { r: u32, c: u32, who: str, text: str }
+
+/// Where a picture or chart sits: a cell and an offset in pixels from it, and a size.
+@derive(Copy, Eq)
+pub struct Seat {
+    r: u32 = 0
+    c: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+}
+
+pub struct Series {
+    name: Ex = .Skip
+    cats: Ex = .Skip
+    vals: Ex = .Skip
+    color: u32 = NONE
+    /// Overrides the chart's kind when charts are combined.
+    kind: u8 = 255
+    size: Ex = .Skip
+}
+
+/// `kind`: 0 columns, 1 bars, 2 lines, 3 pie, 4 area, 5 scatter, 6 ring, 7 radar, 8 bubble.
+/// `stack`: 1 stacked, 2 stacked to 100%.
+pub struct Chart {
+    kind: u8 = 0
+    stack: u8 = 0
+    title: str = ""
+    title_ex: Ex = .Skip
+    xname: str = ""
+    yname: str = ""
+    legend: u8 = 1
+    labels: bool = false
+    smooth: bool = false
+    dots: bool = true
+    grid: bool = true
+    series: Vec<Series> = []
+}
+
+/// Something floating over the cells: a picture from `Book.blobs` or a chart.
+pub struct Float {
+    seat: Seat
+    blob: u32 = NONE
+    chart: Option<Chart> = .None
+    text: str = ""
+}
+
+pub struct Table {
+    name: str
+    zone: Zone
+    cols: Vec<str>
+    heads: bool = true
+    totals: bool = false
+    band: bool = true
+    color: u32 = 0x4472C4
+}
+
+pub struct Name {
+    name: str
+    /// The sheet it belongs to, `OWN` for the whole workbook.
+    s: u32 = OWN
+    ex: Ex
+    raw: str = ""
+    hide: bool = false
+}
+
+/// A filter's rule for one column: the values that stay, or a comparison as in `Cond`.
+pub struct Rule {
+    col: u32
+    keep: Vec<str> = []
+    op: u8 = 0
+    a: str = ""
+    op2: u8 = 0
+    b: str = ""
+    both: bool = false
+}
+
+pub struct Filter { zone: Zone, rules: Vec<Rule> = [] }
+
+pub struct Sheet {
+    id: u32
+    name: str
+    rows: Vec<Row> = []
+    cols: Vec<Col> = []
+    def_w: u32 = 64
+    def_h: u32 = 300
+    merges: Vec<Zone> = []
+    froze_r: u32 = 0
+    froze_c: u32 = 0
+    lines: bool = true
+    heads: bool = true
+    zeros: bool = true
+    zoom: u32 = 100
+    tab: u32 = NONE
+    /// 0 shown, 1 hidden, 2 hidden so that only a macro could show it.
+    hide: u8 = 0
+    filter: Option<Filter> = .None
+    conds: Vec<Cond> = []
+    checks: Vec<Check> = []
+    links: Vec<Link> = []
+    notes: Vec<Note> = []
+    floats: Vec<Float> = []
+    lock: bool = false
+    // Printing.
+    wide: bool = false
+    paper: u32 = 9
+    fit_w: u32 = 0
+    fit_h: u32 = 0
+    scale: u32 = 100
+    /// Left, right, top, bottom, in twips.
+    margin: [u32; 4] = [1008, 1008, 1080, 1080]
+    head: str = ""
+    foot: str = ""
+    print_lines: bool = false
+    // Where the person left off.
+    cur_r: u32 = 0
+    cur_c: u32 = 0
+    top: u32 = 0
+    left: u32 = 0
+}
+
+pub struct Book {
+    sheets: Vec<Sheet> = []
+    /// Where each sheet number is in `sheets`.
+    place: Vec<u32> = []
+    forms: Vec<Form> = []
+    /// Results that came with the file, in the order of `forms`.
+    saved: Vec<Val> = []
+    /// How many formulas may fill more than their own cell.
+    arrays: u32 = 0
+    /// Whether any formula changes by itself, as NOW does.
+    moving: bool = false
+    looks: Vec<Look> = []
+    fonts: Vec<str> = []
+    fmts: Vec<str> = []
+    names: Vec<Name> = []
+    tables: Vec<Table> = []
+    /// Pictures: 1 for PNG and 2 for JPEG, as in documents.
+    blobs: Vec<(u32, Vec<u8>)> = []
+    at: u32 = 0
+    /// Days counted from 1904 instead of 1900.
+    mac: bool = false
+    /// What was left out when the file was opened.
+    lost: str = ""
+    /// Counts changes, so that results are worked out again when needed.
+    age: u32 = 1
+}
+
+pub fn Book.new() -> Book {
+    let b = Book { looks: [Look {}], fonts: ["Calibri"], fmts: ["General"] }
+    let _ = b.add_sheet("Sheet1")
+    b
+}
+
+pub fn Book.bare() -> Book { Book { looks: [], fonts: [], fmts: ["General"] } }
+
+/// Adds a sheet at the end and gives its number.
+pub fn Book.add_sheet(mut b: Book, name: str) -> u32 {
+    let id = b.place.len().to_u32()
+    b.place.push(b.sheets.len().to_u32())
+    b.sheets.push(Sheet { id, name: name.clone() })
+    id
+}
+
+/// Sets `place` again after sheets moved.
+pub fn Book.replace_sheets(mut b: Book) {
+    for i in 0..b.place.len() { b.place[i] = NONE }
+    for i in 0..b.sheets.len() { b.place[b.sheets[i].id.to_u64()] = i.to_u32() }
+}
+
+/// Where sheet number `id` is, or `NONE` if it was deleted.
+@inline
+pub fn Book.find(b: Book, id: u32) -> u32 { if id.to_u64() < b.place.len() { b.place[id.to_u64()] } else { NONE } }
+
+pub fn Book.id_of(b: Book, name: str) -> u32 {
+    let low = fold_str(name)
+    for s in b.sheets { if s.name.len() == name.len() && fold_str(s.name) == low { return s.id } }
+    NONE
+}
+
+pub fn Book.look_id(mut b: Book, k: Look) -> u32 {
+    let i = b.looks.len()
+    let least = if i > 4000 { i - 4000 } else { 0 }
+    while i > least {
+        i -= 1
+        if b.looks[i] == k { return i.to_u32() }
+    }
+    b.looks.push(k)
+    (b.looks.len() - 1).to_u32()
+}
+
+pub fn Book.look(b: Book, i: u32) -> Look { if i.to_u64() < b.looks.len() { b.looks[i.to_u64()] } else { Look {} } }
+
+pub fn Book.fmt_id(mut b: Book, code: str) -> u32 {
+    for i in 0..b.fmts.len() { if b.fmts[i] == code { return i.to_u32() } }
+    b.fmts.push(code.clone())
+    (b.fmts.len() - 1).to_u32()
+}
+
+pub fn Book.font_id(mut b: Book, name: str) -> u32 {
+    for i in 0..b.fonts.len() { if b.fonts[i] == name { return i.to_u32() } }
+    b.fonts.push(name.clone())
+    (b.fonts.len() - 1).to_u32()
+}
+
+pub fn Book.font_of(b: Book, k: Look) -> view str { if k.font.to_u64() < b.fonts.len() { b.fonts[k.font.to_u64()] } else { "Calibri" } }
+pub fn Book.fmt_of(b: Book, i: u32) -> view str { if i.to_u64() < b.fmts.len() { b.fmts[i.to_u64()] } else { "General" } }
+
+/// Keeps a formula and gives its number for `Slot.f`.
+pub fn Book.add_form(mut b: Book, move f: Form) -> u32 {
+    f.arr = f.raw == "" && (f.mode == 2 || (f.mode == 1 && may_spill(f.ex)))
+    if f.arr { b.arrays += 1 }
+    if !b.moving && changes_alone(f.ex) { b.moving = true }
+    b.forms.push(move f)
+    b.forms.len().to_u32()
+}
+
+// ---- Cells -----------------------------------------------------------------------------------
+
+/// Where column `c` is in a row, or where it would go.
+@inline
+pub fn Row.seek(w: Row, c: u32) -> (u64, bool) {
+    let n = w.cells.len()
+    let i = c.to_u64()
+    if i < n && w.cells[i].col == c { return (i, true) }
+    if n == 0 || w.cells[n - 1].col < c { return (n, false) }
+    let (lo, hi) = (0u64, std.num.min(n, i))
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if w.cells[m].col < c { lo = m + 1 } else { hi = m }
+    }
+    (lo, lo < n && w.cells[lo].col == c)
+}
+
+pub fn Sheet.slot(s: Sheet, r: u32, c: u32) -> Option<view Slot> {
+    if r.to_u64() >= s.rows.len() { return .None }
+    let (i, there) = s.rows[r.to_u64()].seek(c)
+    if !there { return .None }
+    s.rows[r.to_u64()].cells.get_view(i)
+}
+
+/// The cell at a place, made if there is none; its index in the row.
+pub fn Sheet.make(mut s: Sheet, r: u32, c: u32) -> u64 {
+    while s.rows.len() <= r.to_u64() { s.rows.push(Row {}) }
+    let (i, there) = s.rows[r.to_u64()].seek(c)
+    if there { return i }
+    let look = s.under(r, c)
+    let k = Slot { col: c, look }
+    if i == s.rows[r.to_u64()].cells.len() { s.rows[r.to_u64()].cells.push(move k) } else {
+        try { s.rows[r.to_u64()].cells.insert(i, move k)? } catch { std.NotFound {} => {} }
+    }
+    i
+}
+
+/// The look a cell without its own has: its row's, else its column's.
+pub fn Sheet.under(s: Sheet, r: u32, c: u32) -> u32 {
+    let look: u32 = if r.to_u64() < s.rows.len() { s.rows[r.to_u64()].look } else { 0 }
+    if look == 0 && c.to_u64() < s.cols.len() { look = s.cols[c.to_u64()].look }
+    look
+}
+
+pub fn Sheet.look_at(s: Sheet, r: u32, c: u32) -> u32 { if s.slot(r, c) is .Some(k) { k.look } else { s.under(r, c) } }
+
+pub fn Sheet.col_mut(mut s: Sheet, c: u32) -> u64 {
+    while s.cols.len() <= c.to_u64() { s.cols.push(Col {}) }
+    c.to_u64()
+}
+
+pub fn Sheet.row_mut(mut s: Sheet, r: u32) -> u64 {
+    while s.rows.len() <= r.to_u64() { s.rows.push(Row {}) }
+    r.to_u64()
+}
+
+/// A column's width in pixels at 96 dots an inch, 0 when hidden.
+@inline
+pub fn Sheet.col_w(s: Sheet, c: u32) -> u32 {
+    if c.to_u64() >= s.cols.len() { return s.def_w }
+    let k = s.cols[c.to_u64()]
+    if k.hide { 0 } else if k.w == 0 { s.def_w } else { k.w }
+}
+
+/// The last row and column with a value, formula or look of its own, as counts.
+pub fn Sheet.used(s: Sheet) -> (u32, u32) {
+    let (rows, cols) = (0u32, 0u32)
+    for r in 0..s.rows.len() {
+        let n = s.rows[r].cells.len()
+        while n > 0 {
+            let k = s.rows[r].cells[n - 1]
+            if !(k.v is .Empty) || k.f != 0 {
+                rows = r.to_u32() + 1
+                cols = std.num.max(cols, k.col + 1)
+                break
+            }
+            n -= 1
+        }
+    }
+    (rows, cols)
+}
+
+/// Drops empty cells and rows from the end so that they take no room.
+pub fn Sheet.trim(mut s: Sheet) {
+    while s.rows.len() > 0 {
+        let w = s.rows[s.rows.len() - 1]
+        if w.cells.len() > 0 || w.h != 0 || w.look != 0 || w.hide || w.level != 0 { break }
+        let n = s.rows.len() - 1
+        s.rows.truncate(n)
+    }
+}
+
+/// The merged block a cell is in, or the cell alone.
+pub fn Sheet.block(s: Sheet, r: u32, c: u32) -> Zone {
+    for m in s.merges { if m.has(r, c) { return m } }
+    zone_of(s.id, r, c)
+}
+
+/// Grows a block until no merged block is cut by its edge.
+pub fn Sheet.whole_blocks(s: Sheet, q: Zone) -> Zone {
+    let z = q
+    let again = s.merges.len() > 0
+    while again {
+        again = false
+        for m in s.merges {
+            if m.r0 <= z.r1 && z.r0 <= m.r1 && m.c0 <= z.c1 && z.c0 <= m.c1 {
+                let w = Zone { s: z.s, r0: std.num.min(z.r0, m.r0), c0: std.num.min(z.c0, m.c0), r1: std.num.max(z.r1, m.r1), c1: std.num.max(z.c1, m.c1) }
+                if w != z {
+                    z = w
+                    again = true
+                }
+            }
+        }
+    }
+    z
+}
+
+// ---- Text ------------------------------------------------------------------------------------
+
+/// Small letters, for comparing without regard to case.
+pub fn fold_str(s: str) -> str {
+    let plain = true
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 128 || (c >= 'A' && c <= 'Z') {
+            plain = false
+            break
+        }
+    }
+    if plain { return s.clone() }
+    let out: Vec<u8> = Vec.with_capacity_u8(s.len())
+    for c in s.chars() { let _ = out.push_scalar(low_char(c)) }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn upper_str(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity_u8(s.len())
+    for c in s.chars() { let _ = out.push_scalar(up_char(c)) }
+    std.text.from_utf8_lossy(out)
+}
+
+@inline
+pub fn low_char(c: u32) -> u32 {
+    if c < 128 { return if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+    if c > 0xFFFF { return c }
+    writer.fold(c.to_u16()).to_u32()
+}
+
+pub fn up_char(c: u32) -> u32 {
+    if c < 128 { return if c >= 'a' && c <= 'z' { c - 32 } else { c } }
+    if c > 0xFFFF { return c }
+    writer.raise(c.to_u16()).to_u32()
+}
+
+pub fn col_name(c: u32) -> str {
+    let s: Vec<u8> = []
+    let n = c + 1
+    while n > 0 {
+        s.push((65 + (n - 1) % 26).to_u8())
+        n = (n - 1) / 26
+    }
+    s.reverse()
+    std.text.from_utf8_lossy(s)
+}
+
+pub fn cell_name(r: u32, c: u32) -> str {
+    let s = col_name(c)
+    s.push_u64((r + 1).to_u64())
+    s
+}
+
+pub fn zone_name(z: Zone) -> str {
+    if z.one() { return cell_name(z.r0, z.c0) }
+    if z.r0 == 0 && z.r1 == ROWS - 1 { return "${col_name(z.c0)}:${col_name(z.c1)}" }
+    if z.c0 == 0 && z.c1 == COLS - 1 {
+        let (a, b) = (z.r0 + 1, z.r1 + 1)
+        return "$a:$b"
+    }
+    "${cell_name(z.r0, z.c0)}:${cell_name(z.r1, z.c1)}"
+}

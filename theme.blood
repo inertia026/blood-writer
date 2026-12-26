@@ -16,10 +16,10 @@ pub struct Theme {
     desk: u32
 }
 
-pub const THEME_NAMES: [str; 8] = ["Daylight", "Ocean", "Forest", "Sunset", "Lavender", "Coffee", "Midnight", "Graphite"]
+pub const THEME_NAMES: [str; 8] = ["Blue", "Ocean", "Forest", "Sunset", "Lavender", "Coffee", "Midnight", "Graphite"]
 
 pub const THEMES: [Theme; 8] = [
-    Theme { rail0: 0x4B63F5, rail1: 0x9A4BEB, panel: 0xF7F8FD, card: 0xFFFFFF, ink: 0x2B3245, dim: 0x747D96, edge: 0xDFE3EF, accent: 0x4F6BFF, accent2: 0xA14DF0, desk: 0xE5E8F4 },
+    Theme { rail0: 0x1B4B9B, rail1: 0x2F74D0, panel: 0xF6F9FE, card: 0xFFFFFF, ink: 0x243349, dim: 0x6C7B92, edge: 0xD9E3F1, accent: 0x2B66C4, accent2: 0x3F8AE6, desk: 0xE3EAF4 },
     Theme { rail0: 0x0B6FA8, rail1: 0x13B8A6, panel: 0xF2FAFC, card: 0xFFFFFF, ink: 0x1E3A47, dim: 0x688591, edge: 0xD3E6EC, accent: 0x0E86B4, accent2: 0x13B8A6, desk: 0xD6E9EF },
     Theme { rail0: 0x1F6B45, rail1: 0x86AE3A, panel: 0xF5FAF3, card: 0xFFFFFF, ink: 0x26392C, dim: 0x6E8274, edge: 0xD9E6D6, accent: 0x2A8C55, accent2: 0x86AE3A, desk: 0xDCE9D9 },
     Theme { rail0: 0xF26B3A, rail1: 0xDD3A85, panel: 0xFFF8F5, card: 0xFFFFFF, ink: 0x47302B, dim: 0x937670, edge: 0xF2DDD5, accent: 0xE8543E, accent2: 0xDD3A85, desk: 0xF6E2DA },
@@ -28,6 +28,12 @@ pub const THEMES: [Theme; 8] = [
     Theme { rail0: 0x232B57, rail1: 0x54327F, panel: 0x1C2134, card: 0x282E45, ink: 0xE7EAF6, dim: 0x9AA3BF, edge: 0x3A4260, accent: 0x7F8FFF, accent2: 0xB77CFF, desk: 0x11141F },
     Theme { rail0: 0x2C2F36, rail1: 0x4A4038, panel: 0x25272C, card: 0x33363D, ink: 0xEEEFF1, dim: 0xA3A7AF, edge: 0x474B54, accent: 0xFF9F2E, accent2: 0xFF6A3D, desk: 0x17181B },
 ]
+
+/// The first theme as the sheets wear it.
+pub const GREEN: Theme = Theme { rail0: 0x107C41, rail1: 0x0E6B38, panel: 0xF4F5F4, card: 0xFFFFFF, ink: 0x24302A, dim: 0x67736C, edge: 0xD2D8D4, accent: 0x107C41, accent2: 0x17904E, desk: 0xE4E8E5 }
+
+/// A theme by its number, on the side of the sheets or of the documents.
+pub fn theme_no(i: u64, sheets: bool) -> Theme { if sheets && i == 0 { GREEN } else { THEMES[i] } }
 
 /// The ten colours icons are drawn with.
 pub fn Theme.inks(t: Theme) -> [u32; 10] {

@@ -214,6 +214,10 @@ pub struct Doc {
     lossy: bool = false
     /// The mark between the values of a CSV file.
     sep: u16 = ','
+    /// Charts still to be drawn: the picture that stands for each, the chart, and its size.
+    charts: Vec<(u32, calc.Chart, u32, u32)>
+    /// Whether searching takes whole words only.
+    whole: bool = false
 }
 
 pub fn Pos.before(a: Pos, b: Pos) -> bool { a.p < b.p || (a.p == b.p && a.i < b.i) }
@@ -245,6 +249,7 @@ pub fn Doc.blank() -> Doc {
         undo: []
         redo: []
         changes: []
+        charts: []
     }
 }
 
@@ -1722,7 +1727,7 @@ pub fn fold(c: u16) -> u16 {
     c
 }
 
-priv fn Para.matches(p: Para, i: u64, what: [u16], exact: bool) -> bool {
+pub fn Para.matches(p: Para, i: u64, what: [u16], exact: bool) -> bool {
     if i + what.len() > p.text.len() { return false }
     for k in 0..what.len() {
         let x = p.text[i + k]
@@ -1747,11 +1752,11 @@ pub fn Doc.find(d: Doc, what: [u16], from: Pos, back: bool, exact: bool) -> Opti
             if step == 0 { i = std.num.min(i, from.i) }
             while i > 0 {
                 i -= 1
-                if d.paras[p].matches(i, what, exact) { return .Some(Sel { a: Pos { p, i }, b: Pos { p, i: i + m } }) }
+                if d.fits(p, i, what, exact) { return .Some(Sel { a: Pos { p, i }, b: Pos { p, i: i + m } }) }
             }
         } else {
             for i in (if step == 0 { from.i } else { 0 })..len - m + 1 {
-                if d.paras[p].matches(i, what, exact) { return .Some(Sel { a: Pos { p, i }, b: Pos { p, i: i + m } }) }
+                if d.fits(p, i, what, exact) { return .Some(Sel { a: Pos { p, i }, b: Pos { p, i: i + m } }) }
             }
         }
     }
@@ -1766,7 +1771,7 @@ pub fn Doc.replace_all(mut d: Doc, what: [u16], with: [u16], exact: bool) -> u64
     let last: u64 = 0
     for p in 0..d.body() {
         for i in 0..d.paras[p].text.len() {
-            if d.paras[p].matches(i, what, exact) {
+            if d.fits(p, i, what, exact) {
                 if first is .None { first = .Some(p) }
                 last = p
                 break
@@ -1783,7 +1788,7 @@ pub fn Doc.replace_all(mut d: Doc, what: [u16], with: [u16], exact: bool) -> u64
         let n = d.paras[p].text.len()
         while i < n {
             let id = d.paras[p].st[i]
-            if d.paras[p].matches(i, what, exact) {
+            if d.fits(p, i, what, exact) {
                 for c in with {
                     text.push(c)
                     st.push(id)

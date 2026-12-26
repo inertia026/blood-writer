@@ -1336,7 +1336,13 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
                     if n > 3 || x.attr(t, "equalWidth") == "0" { r.b.d.lossy = true }
                 }
             }
-            "commentReference" | "ins" | "moveTo" | "chart" | "anchor" => { if open { r.b.d.lossy = true } }
+            "chart" => {
+                if open {
+                    let style = r.flow(parts)
+                    if !read_word_chart(mut r.b, parts, z, x.attr(t, "id"), ext_w, ext_h, style) { r.b.d.lossy = true }
+                }
+            }
+            "commentReference" | "ins" | "moveTo" | "anchor" => { if open { r.b.d.lossy = true } }
             _ => {}
         }
     }
@@ -1462,11 +1468,24 @@ pub fn fix_table(mut d: Doc, from: u64) {
     }
 }
 
+/// Takes in a chart of a document. It is kept as a picture, drawn once the document is shown.
+priv fn read_word_chart(mut b: Build, parts: Parts, z: Zip, id: str, w: u32, h: u32, s: Style) -> bool {
+    let target = parts.target(id)
+    let path = if target.starts_with("/") { target[1..] } else { "word/$target" }
+    if target == "" || !z.has(path) || w < 300 || h < 300 || b.d.charts.len() >= 200 { return false }
+    let c = try { calc.chart_alone(z.read(path)?)? } catch { BadPack {} => return false }
+    if c.series.len() == 0 { return false }
+    let blob = b.d.add_blob(1, write_png(Picture { w: 1, h: 1, px: [0xFFFFFFFF] }))
+    b.put_pic(Pic { blob, w: std.num.min(w, 30000), h: std.num.min(h, 30000) }, s)
+    b.d.charts.push((blob, move c, std.num.min(w, 30000), std.num.min(h, 30000)))
+    true
+}
+
 priv fn read_pic(mut b: Build, parts: Parts, z: Zip, id: str, w: u32, h: u32, s: Style) -> bool fails { BadPack } {
     let target = parts.target(id)
     let path = if target.starts_with("/") { target[1..] } else { "word/$target" }
     if target == "" || !z.has(path) { return false }
-    let data = z.read(path)?
+    let data = plain_picture(z.read(path)?)
     let kind = image_kind(data)
     if kind == 0 { return false }
     let px = image_size(data) ?? (100, 100)

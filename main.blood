@@ -96,6 +96,18 @@ priv fn App.mouse_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
     }
     a.typing_in = .None
     let _ = Win.focus(a.hwnd)
+    if a.on_side_edge(x, y) {
+        if a.clicks == 2 { a.set_side(100) } else {
+            a.drag = .Side
+            let _ = Win.capture(a.hwnd)
+        }
+        a.repaint()
+        return
+    }
+    if a.cells {
+        a.sheet_down(x, y, shift)
+        return
+    }
     if x >= a.w - a.px(14) && y < a.bottom() {
         let th = a.thumb()
         if th.1 == 0 { return }
@@ -174,7 +186,21 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
     if x == a.mouse.x && y == a.mouse.y { return }
     a.mouse = Point { x, y }
     match a.drag {
+        .Side => {
+            a.set_side(std.num.max(x, 1) * 9600 / (((if a.cells { 0 } else { RAIL }) + (if a.tab != 0 { PANEL } else { 0 })) * a.dpi))
+            return
+        }
+        .Sheet => {
+            a.sheet_drag(x, y)
+            return
+        }
         .Scroll => {
+            if a.cells {
+                let q = a.cells_box()
+                let room = std.num.max(q.h() - a.sheet_thumbs().0.1, 1).to_f64()
+                a.scroll_sheet(a.k.x, (y - q.t - a.grab).to_f64() / room * a.reach().1)
+                return
+            }
             let th = a.thumb()
             let room = std.num.max(a.view_h() - th.1, 1)
             a.scroll_to(((y - a.rule() - a.grab).to_i64() * (a.full_h() - a.view_h()).to_i64() / room.to_i64()).to_i32())
@@ -196,6 +222,7 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
         .Field => {
             if a.typing_in is .Some(f) {
                 let list = if a.dialog.ask != Ask.None { a.dialog_controls() } else { a.panel_controls() }
+                if a.dialog.ask == Ask.None { list.append_move(a.frame_controls()) }
                 for c in list { if c.id == C_FIELD0 + f { a.fields[f.to_u64()].at = a.field_hit(c.q, f.to_u64(), x) } }
             }
             a.repaint()
@@ -223,13 +250,28 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
         .None => {}
     }
     // The title bar slides in when the mouse reaches the top edge.
-    let bar = a.dialog.ask == Ask.None && (y < a.px(if a.rule() > 0 { 3 } else { 6 }) || (a.bar && y < a.px(TITLE)))
+    let bar = a.top() == 0 && a.dialog.ask == Ask.None && (y < a.px(if a.rule() > 0 || a.cells { 3 } else { 6 }) || (a.bar && y < a.px(TITLE)))
     if bar != a.bar {
         a.bar = bar
         if bar { let _ = Win.set_timer(a.hwnd, 4, 200, 0) }
         a.repaint()
     }
-    let hot = a.edge_at(x, y)
+    let hot = if a.cells { Grip {} } else { a.edge_at(x, y) }
+    let near_edge = a.on_side_edge(x, y)
+    if near_edge != a.by_edge {
+        a.by_edge = near_edge
+        a.repaint()
+    }
+    if a.cells {
+        let q = a.cells_box()
+        let at = if q.has(x, y) { a.cell_at(x, y) } else { (calc.NONE, 0u32) }
+        if at != a.k.over {
+            a.k.over = at
+            if a.tip_on { a.repaint() }
+            a.tip_on = false
+            if at.0 != calc.NONE { let _ = Win.set_timer(a.hwnd, 6, 500, 0) }
+        }
+    }
     if hot.edge != a.hot.edge || hot.at != a.hot.at || hot.k != a.hot.k {
         a.hot = hot
         a.tip_on = false
@@ -247,11 +289,16 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
     }
 }
 
-priv fn App.mouse_up(mut a: App) needs { Win, Measure } {
+priv fn App.mouse_up(mut a: App) needs { All } {
     let was = a.drag
     a.drag = .None
     let _ = Win.release()
     let _ = Win.kill_timer(a.hwnd, 3)
+    if was == Drag.Sheet { a.sheet_drop() }
+    if was == Drag.Side {
+        a.save_settings()
+        a.repaint()
+    }
     if was == Drag.Scroll { a.repaint() }
     if was == Drag.Edge { a.drop_edge() }
     if was == Drag.Picture {
@@ -264,7 +311,13 @@ priv fn App.mouse_up(mut a: App) needs { Win, Measure } {
 
 priv fn App.context_menu(mut a: App, x: i32, y: i32) needs { Win, Measure } {
     a.menu_open = false
-    if a.dialog.ask != Ask.None || !a.in_text(x, y) { return }
+    if a.dialog.ask != Ask.None { return }
+    if a.cells {
+        a.sheet_context(x, y)
+        a.repaint()
+        return
+    }
+    if !a.in_text(x, y) { return }
     a.typing_in = .None
     let zone = a.click_zone(x, y, false)
     let at = a.doc_pos(x, y, zone)
@@ -345,7 +398,7 @@ priv fn App.field_key(mut a: App, f: u32, vk: u32) -> bool needs { All } {
             if a.dialog.ask != Ask.None {
                 let ok = a.dialog.buttons[0].0
                 a.run(ok)
-            } else if f == F_PAGE { a.run(C_GOTO) } else if f == F_WITH { a.run(C_REPLACE) } else { a.run(if shift { C_PREV } else { C_NEXT }) }
+            } else if f == F_CELL { a.go_where(F_CELL) } else if f == F_HEAD || f == F_FOOT { a.run(S_HEADFOOT) } else if f == F_DEFINE { a.run(S_DEFINE) } else if f == F_PAGE { a.run(C_GOTO) } else if f == F_WITH { a.run(C_REPLACE) } else { a.run(if shift { C_PREV } else { C_NEXT }) }
         }
         0x1B => {
             if a.dialog.ask != Ask.None { a.run(C_CANCEL) } else {
@@ -354,7 +407,11 @@ priv fn App.field_key(mut a: App, f: u32, vk: u32) -> bool needs { All } {
             }
         }
         0x09 => {
-            let to = match f { F_FIND => F_WITH, F_WITH => F_FIND, F_COPIES => F_RANGE, F_RANGE => F_COPIES, _ => f }
+            let to = match f { F_FIND => F_WITH, F_WITH => F_FIND, F_COPIES => F_RANGE, F_RANGE => F_COPIES, F_HEAD => F_FOOT, F_FOOT => F_HEAD, _ => f }
+            if a.dialog.ask == Ask.Lines {
+                let n = a.dialog.says.len().to_u32()
+                to = F_A + (f - F_A + (if shift { n - 1 } else { 1 })) % n
+            }
             a.type_into(to)
         }
         0x72 => a.find_next(shift)
@@ -411,10 +468,28 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
         a.repaint()
         return true
     }
+    if a.menu_open && a.menu.pin > 0 && !ctrl && vk != 0x1B {
+        // Typing searches the filter's list.
+        match vk {
+            0x08 => a.seek_choice(8)
+            0x0D => a.run(S_KEEP_OK)
+            0x26 => a.wheel_menu(1)
+            0x28 => a.wheel_menu(-1)
+            0x21 => a.wheel_menu(4)
+            0x22 => a.wheel_menu(-4)
+            _ => {}
+        }
+        return true
+    }
     if a.menu_open && vk != 0x10 && vk != 0x11 {
         a.menu_open = false
         a.repaint()
         if vk == 0x1B { return true }
+    }
+    if vk == 0x09 && ctrl && a.dialog.ask == Ask.None {
+        // From documents to sheets and back.
+        a.run(if a.cells { S_WORD } else { S_EXCEL })
+        return true
     }
     if a.typing_in is .Some(f) { return a.field_key(f, vk) }
     if a.dialog.ask != Ask.None {
@@ -425,6 +500,7 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
         }
         return true
     }
+    if a.cells { return a.sheet_key(vk, shift, ctrl, alt) }
     let at = a.d.sel.b
     let lo = a.d.sel.lo()
     let hi = a.d.sel.hi()
@@ -440,8 +516,8 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
             a.goal = .None
             a.moved(to, shift)
         }
-        0x26 => a.vertical_move(-1, shift)
-        0x28 => a.vertical_move(1, shift)
+        0x26 => { if alt && shift { a.run(W_UP) } else { a.vertical_move(-1, shift) } }
+        0x28 => { if alt && shift { a.run(W_DOWN) } else { a.vertical_move(1, shift) } }
         0x21 | 0x22 => {
             let page = a.view_h() * 9 / 10
             let step = std.num.max((page.to_f64() / a.scale() / 320.0).to_i32(), 1)
@@ -522,7 +598,9 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
                 'R' => C_ALIGN + 2
                 'J' => C_ALIGN + 3
                 'M' => if shift { C_OUTDENT } else { C_INDENT }
-                'D' => C_DATE
+                'D' => if shift { W_DUP } else { C_DATE }
+                'T' => W_TICKS
+                'Q' => W_WORK_OUT
                 'W' => C_CLOSE
                 '1' => C_HEAD + 1
                 '2' => C_HEAD + 2
@@ -547,6 +625,10 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
 
 priv fn App.typed(mut a: App, c: u16) needs { Win, Measure } {
     if c < 32 || c == 127 { return }
+    if a.menu_open && a.menu.pin > 0 {
+        a.seek_choice(c)
+        return
+    }
     if a.typing_in is .Some(f) {
         let i = f.to_u64()
         let (lo, hi) = (std.num.min(a.fields[i].at, a.fields[i].from), std.num.max(a.fields[i].at, a.fields[i].from))
@@ -556,6 +638,10 @@ priv fn App.typed(mut a: App, c: u16) needs { Win, Measure } {
         return
     }
     if a.dialog.ask != Ask.None { return }
+    if a.cells {
+        a.sheet_typed(c)
+        return
+    }
     // A pair of units arrives as two messages; the caret never rests between them.
     a.d.type_text([c])
     if a.fix_on { a.d.correct(c) }
@@ -575,8 +661,10 @@ priv fn App.frame_part(mut a: App, l: i64) -> i64 needs { Win } {
         if p.y < a.px(3) { return if left { 13 } else if right { 14 } else { 12 } }
         if p.y >= a.h - g { return if left { 16 } else if right { 17 } else { 15 } }
         if left { return 10 }
-        if right && !(a.thumb().1 > 0 && p.x < a.w - 2) { return 11 }
+        if right && !((a.cells || a.thumb().1 > 0) && p.x < a.w - 2) { return 11 }
     }
+    // The empty part of the band moves the window.
+    if p.y >= 0 && p.y < a.top() && !a.menu_open && a.dialog.ask == Ask.None && a.control_at(p.x, p.y) is .None { return 2 }
     if a.bar && p.y < a.px(TITLE) && p.x >= a.rail_w() && p.x < a.w - 3 * a.px(44) { return 2 }
     1
 }
@@ -597,7 +685,7 @@ priv fn App.timer(mut a: App, id: u64) needs { All } {
             let p = Point {}
             let _ = Win.cursor_pos(mut p)
             let _ = Win.to_client(a.hwnd, mut p)
-            if a.drag == Drag.None || (p.y >= a.rule() && p.y <= a.bottom()) { let _ = Win.kill_timer(a.hwnd, 3) } else {
+            if a.cells { if a.drag != Drag.Sheet || a.cells_box().has(p.x, p.y) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.sheet_drag(p.x, p.y) } } else if a.drag == Drag.None || (p.y >= a.rule() && p.y <= a.bottom()) { let _ = Win.kill_timer(a.hwnd, 3) } else {
                 a.mouse.x = -1
                 a.mouse_move(p.x, p.y)
             }
@@ -615,14 +703,18 @@ priv fn App.timer(mut a: App, id: u64) needs { All } {
             }
         }
         5 => {
-            if a.autosave && a.d.dirty && a.path != "" && !a.d.lossy && a.dialog.ask == Ask.None && a.format != Format.Csv && a.format != Format.Md && ending(a.path) != "doc" && !(a.format == Format.Txt && a.has_formatting()) {
+            if a.autosave && a.cells && a.k.w.dirty && !a.k.on && a.k.path != "" && a.k.kind == 0 && a.k.w.b.lost == "" && a.dialog.ask == Ask.None && ending(a.k.path) == "xlsx" {
+                a.save(false)
+                a.note = "Saved by itself"
+            }
+            if !a.cells && a.autosave && a.d.dirty && a.path != "" && !a.d.lossy && a.dialog.ask == Ask.None && a.format != Format.Csv && a.format != Format.Md && ending(a.path) != "doc" && !(a.format == Format.Txt && a.has_formatting()) {
                 a.save(false)
                 a.note = "Saved by itself"
             }
         }
         6 => {
             let _ = Win.kill_timer(a.hwnd, 6)
-            if a.hover != 0 || a.hot.edge != Edge.None {
+            if a.hover != 0 || a.hot.edge != Edge.None || a.cells {
                 a.tip_on = true
                 a.repaint()
             }
@@ -646,7 +738,7 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
         0x0014 => return .Some(1)
         0x0084 => return .Some(a.frame_part(l))
         0x00A0 => {
-            if w == 12 && !a.bar && a.dialog.ask == Ask.None {
+            if w == 12 && !a.bar && a.top() == 0 && a.dialog.ask == Ask.None {
                 a.bar = true
                 let _ = Win.set_timer(a.hwnd, 4, 200, 0)
                 a.repaint()
@@ -664,7 +756,7 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
         }
         0x0007 | 0x0008 => a.repaint()
         0x0010 => a.leave(C_EXIT)
-        0x0011 => return .Some(if a.d.dirty { 0 } else { 1 })
+        0x0011 => return .Some(if a.d.dirty || a.k.w.dirty { 0 } else { 1 })
         0x0100 | 0x0104 => { if !a.key_down(w.to_u32()) { return .None } }
         0x0102 => { if w < 65536 { a.typed(w.to_u16()) } }
         0x0111 => a.run((w & 0xFFFF).to_u32())
@@ -681,10 +773,20 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
                 let room = a.panel_room()
                 a.panel_y = std.num.clamp(a.panel_y - turn * a.px(60) / 120, 0, room)
                 a.repaint()
-            } else if w & 8 != 0 { a.run(if turn > 0 { C_ZOOM_IN } else { C_ZOOM_OUT }) } else if w & 4 != 0 {
+            } else if w & 8 != 0 { a.run(if turn > 0 { C_ZOOM_IN } else { C_ZOOM_OUT }) } else if a.cells {
+                let d = (turn * a.px(80) / 120).to_f64()
+                if w & 4 != 0 { a.scroll_sheet(a.k.x - d, a.k.y) } else { a.scroll_sheet(a.k.x, a.k.y - d) }
+            } else if w & 4 != 0 {
                 a.sx -= turn * a.px(60) / 120
                 a.settle()
             } else { a.scroll_to(a.sy - turn * a.px(110) / 120) }
+        }
+        0x020E => {
+            let turn = ((w >> 16) & 0xFFFF).to_u16().to_i16().to_i32()
+            if a.dialog.ask != Ask.None {} else if a.cells { a.scroll_sheet(a.k.x + (turn * a.px(80) / 120).to_f64(), a.k.y) } else {
+                a.sx += turn * a.px(60) / 120
+                a.settle()
+            }
         }
         0x0201 | 0x0203 => a.mouse_down(x, y, w & 4 != 0)
         0x0200 => {
@@ -702,8 +804,8 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
             let free = a.dialog.ask == Ask.None && !a.menu_open
             let c = a.control_at(p.x, p.y)
             let field = c is .Some(q) && q.kind == Kind.Field
-            let edge = a.edge_at(p.x, p.y).edge
-            let shape: u64 = if free && c is .None && edge != Edge.None { if edge.across() { 32644 } else { 32645 } } else if free && a.on_handle(p.x, p.y) { 32642 } else if field || (free && c is .None && a.in_text(p.x, p.y)) { 32513 } else if c is .Some(_) { 32649 } else { 32512 }
+            let edge = if a.cells { Edge.None } else { a.edge_at(p.x, p.y).edge }
+            let shape: u64 = if a.drag == Drag.Side || (free && c is .None && a.on_side_edge(p.x, p.y)) { 32644 } else if a.cells { if free && c is .None { a.sheet_cursor(p.x, p.y) } else if field { 32513 } else if c is .Some(_) { 32649 } else { 32512 } } else if free && c is .None && edge != Edge.None { if edge.across() { 32644 } else { 32645 } } else if free && a.on_handle(p.x, p.y) { 32642 } else if field || (free && c is .None && a.in_text(p.x, p.y)) { 32513 } else if c is .Some(_) { 32649 } else { 32512 }
             let _ = Win.set_cursor(Win.load_cursor(0, shape))
             return .Some(1)
         }
@@ -718,8 +820,7 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
             let path = from16(name)
             let e = ending(path)
             if e == "png" || e == "jpg" || e == "jpeg" || e == "bmp" || e == "gif" { a.picture_from(path) } else {
-                a.pending = path
-                a.leave(C_PENDING)
+                a.open_path(path)
             }
         }
         0x02E0 => {
@@ -788,14 +889,14 @@ pub fn main() -> u8 {
 
 priv fn start() -> u8 needs { All } {
     let inst = Win.module(0)
-    let cls = wide("BloodWriter")
+    let cls = wide("RedInkOffice")
     let name = keep16(cls)
     let _ = Win.register(WndClass { size: 80, style: 0, proc: Win.wndproc_addr().raw(), inst, icon: app_icon(inst, Win.metric(11)), icon_sm: app_icon(inst, Win.metric(49)), cursor: 0, brush: 0, name })
     let hwnd = Win.create(0, cls, wide(APP), 0x02CF0000, -2147483648, 0, 1180, 820, 0, 0, inst, 0)
     if hwnd == 0 { return 1 }
     let fields: Vec<Input> = []
-    for _ in 0..7u32 { fields.push(Input { t: [] }) }
-    let a = App { hwnd, d: Doc.blank(), l: Layout.new(), cv: Canvas { px: [] }, pdf: Pdf.new(1.0, 1.0), menu: Menu { items: [] }, dialog: Dialog.none(), fields: move fields, icons: [], pics: [], decoded: [], sized: [], speller: Speller.new(DICT), fixes: [], places: [], files: [], recent: [], learned: [], printers: [] }
+    for _ in 0..14u32 { fields.push(Input { t: [] }) }
+    let a = App { hwnd, d: Doc.blank(), l: Layout.new(), cv: Canvas { px: [] }, pdf: Pdf.new(1.0, 1.0), menu: Menu { items: [] }, dialog: Dialog.none(), fields: move fields, icons: [], pics: [], decoded: [], sized: [], speller: Speller.new(DICT), fixes: [], places: [], files: [], recent: [], learned: [], printers: [], k: Board.of(calc.Work.of(calc.Book.new())) }
     a.dpi = Win.dpi(hwnd).to_i32()
     a.ui = a.l.fonts.face("Segoe UI", 0)
     a.ui_bold = a.l.fonts.face("Segoe UI", BOLD)
@@ -812,9 +913,11 @@ priv fn start() -> u8 needs { All } {
     a.w = r.r
     a.h = r.b
     a.edited()
+    a.k.w.year = calc.date_of(clock().to_i64()).0
+    if a.cells { a.after() }
     let raw = std.hot.box_new<App>(move a)
     let _ = Win.set_long(hwnd, -21, raw)
-    let _ = Win.show(hwnd, 1)
+    let _ = Win.show(hwnd, 3)
     let _ = Win.focus(hwnd)
     let _ = Win.update(hwnd)
     let _ = Win.set_timer(hwnd, 5, 60000, 0)
@@ -825,4 +928,24 @@ priv fn start() -> u8 needs { All } {
         let _ = Win.dispatch(m)
     }
     0
+}
+
+/// Whether a point is on the edge that makes the left side wider or narrower.
+pub fn App.on_side_edge(a: App, x: i32, y: i32) -> bool {
+    let l = a.left()
+    !a.focus_mode && a.dialog.ask == Ask.None && !a.menu_open && l > 0 && x >= l - a.px(4) && x < l + a.px(3) && y >= a.top() && y < a.bottom()
+}
+
+/// Makes the left side larger or smaller; the page or sheet takes the rest.
+pub fn App.set_side(mut a: App, n: i32) needs { Win, Measure } {
+    let to = std.num.clamp(n, 45, 190)
+    if to > 95 && to < 105 { to = 100 }
+    if to == a.side { return }
+    a.side = to
+    if a.icons.len() > 400 { a.icons = [] }
+    a.panel_y = std.num.min(a.panel_y, a.panel_room())
+    if a.cells {
+        a.lay_sheet()
+        a.scroll_sheet(a.k.x, a.k.y)
+    } else { a.settle() }
 }

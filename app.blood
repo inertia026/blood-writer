@@ -1,7 +1,7 @@
 /// The app's state, commands and files.
 namespace writer
 
-pub const APP: str = "Blood Writer"
+pub const APP: str = "RedInk Office"
 
 // Command numbers, shared by the panels, menus, dialogs and the keyboard.
 pub const C_NEW: u32 = 100
@@ -172,7 +172,7 @@ pub fn kind_of(x: str) -> u32 {
 }
 
 @derive(Copy, Eq)
-pub enum Drag { None, Text, Word, Picture, Scroll, Slider, Field, Edge }
+pub enum Drag { None, Text, Word, Picture, Scroll, Slider, Field, Edge, Side, Sheet }
 
 /// A one-line text box: its text, the caret, and where a selection started.
 pub struct Input {
@@ -231,6 +231,7 @@ pub struct App {
 
     /// The open side panel, 0 for none, and how far it is scrolled.
     tab: u32 = 2
+    tab2: u32 = 2
     panel_y: i32 = 0
     hover: u32 = 0
     tip_on: bool = false
@@ -247,6 +248,7 @@ pub struct App {
     typing_in: Option<u32> = .None
     note: str = ""
     look: u64 = 0
+    look2: u64 = 0
     desk: u32 = NO_COLOR
     icons: Vec<(u64, Picture)>
     ui: u64 = 0
@@ -268,6 +270,18 @@ pub struct App {
     painter: Option<(Style, PFmt)> = .None
     ink: u32 = 0xC00000
     marker: u32 = 0xFFF176
+
+    /// Whether the sheets are on show in place of the document, and all about them.
+    cells: bool = false
+    k: Board
+    /// Where the last right click was, for menus that lead to other menus.
+    menu_at: Point = Point {}
+    /// Whether the mouse is on the edge of the left side.
+    by_edge: bool = false
+    /// Unsaved changes that may be lost: 1 the document, 2 the workbook.
+    lose: u32 = 0
+    /// How large the side tabs and panels are, 100 as usual.
+    side: i32 = 100
 
     // The file window.
     places: Vec<(str, str)>
@@ -441,8 +455,9 @@ pub fn App.moved(mut a: App, to: Pos, extend: bool) needs { Win, Measure } {
 
 @inline(never)
 pub fn App.shown_name(a: App) -> str {
-    let name = if a.path == "" { "Untitled" } else { base_name(a.path) }
-    let star = if a.d.dirty { "  •" } else { "" }
+    let path = a.spot()
+    let name = if path == "" { if a.cells { "Untitled sheet" } else { "Untitled" } } else { base_name(path) }
+    let star = if a.unsaved(a.cells) { "  •" } else { "" }
     "$name$star"
 }
 
@@ -458,15 +473,15 @@ pub fn App.retitle(mut a: App) needs { Win } {
 // ---- Settings --------------------------------------------------------------------------------
 
 /// Settings live in a small text file beside the program, so they travel with it.
-priv fn settings_path() -> str needs { Win } {
+priv fn settings_path(name: str) -> str needs { Win } {
     let s: Vec<u16> = Vec.filled(1024, 0)
     let _ = Win.module_path(0, mut s.view_of_mut(), 1000)
     let dir = folder_of(from16(s))
-    "$dir\\Blood Writer settings.txt"
+    "$dir\\$name settings.txt"
 }
 
 pub fn App.load_settings(mut a: App) needs { Win, std.sys.Fs } {
-    let text = std.sys.Fs.read_text(settings_path()) ?? ""
+    let text = std.sys.Fs.read_text(settings_path(APP)) ?? (std.sys.Fs.read_text(settings_path("Blood Writer")) ?? "")
     for line in pieces(text, '\n') {
         let cut: u64 = 0
         while cut < line.len() && line.byte(cut) != '=' { cut += 1 }
@@ -476,13 +491,16 @@ pub fn App.load_settings(mut a: App) needs { Win, std.sys.Fs } {
         let n = whole(value)
         match key {
             "theme" => a.look = std.num.min(n.to_u64(), THEMES.len() - 1)
+            "sheet theme" => a.look2 = std.num.min(n.to_u64(), THEMES.len() - 1)
             "background" => a.desk = if value == "none" { NO_COLOR } else { n & 0xFFFFFF }
             "spelling" => a.spell_on = n != 0
             "corrections" => a.fix_on = n != 0
             "autosave" => a.autosave = n != 0
             "rulers" => a.ruler_on = n != 0
             "inches" => a.inches = n != 0
-            "recent" => if a.recent.len() < 6 { a.recent.push(value) }
+            "side" => a.side = std.num.clamp(n.to_i32(), 45, 190)
+            "sheets" => a.cells = n != 0
+            "recent" => if a.recent.len() < 12 { a.recent.push(value) }
             "word" => {
                 a.speller.learn(to16(value))
                 a.learned.push(value)
@@ -500,20 +518,29 @@ pub fn App.save_settings(a: App) needs { Win, std.sys.Fs } {
         "$c"
     }
     let (s, c, t, r, i) = (flag(a.spell_on), flag(a.fix_on), flag(a.autosave), flag(a.ruler_on), flag(a.inches))
-    let out = "theme=$look\nbackground=$desk\nspelling=$s\ncorrections=$c\nautosave=$t\nrulers=$r\ninches=$i\n"
+    let out = "theme=$look\nsheet theme=${a.look2}\nbackground=$desk\nspelling=$s\ncorrections=$c\nautosave=$t\nrulers=$r\ninches=$i\nside=${a.side}\nsheets=${flag(a.cells)}\n"
     for r in a.recent { out.push("recent=$r\n") }
     for w in a.learned { out.push("word=$w\n") }
     let raw: Vec<u8> = []
     raw.push_str(out)
     // A read-only folder only means settings are not remembered.
-    let _ = try { std.sys.Fs.write_atomic(settings_path(), raw)? } catch { _ => {} }
+    let _ = try { std.sys.Fs.write_atomic(settings_path(APP), raw)? } catch { _ => {} }
 }
 
 priv fn flag(b: bool) -> str { if b { "1" } else { "0" } }
 
 pub fn App.remember(mut a: App, path: str) needs { Win, std.sys.Fs } {
+    // Six of each kind, as each side shows its own.
     let list: Vec<str> = [path.clone()]
-    for r in a.recent { if r != path && list.len() < 6 { list.push(r.clone()) } }
+    let left: [i32; 2] = [6, 6]
+    left[if sheet_kind(ending(path)) { 1 } else { 0 }] -= 1
+    for r in a.recent {
+        let k: u64 = if sheet_kind(ending(r)) { 1 } else { 0 }
+        if r != path && left[k] > 0 {
+            left[k] -= 1
+            list.push(r.clone())
+        }
+    }
     a.recent = move list
     a.save_settings()
 }
@@ -536,11 +563,28 @@ pub fn App.show_doc(mut a: App, move d: Doc) needs { Win, Measure } {
 /// Runs `next` now, or after asking what to do about unsaved changes.
 pub fn App.leave(mut a: App, next: u32) needs { All } {
     a.next = 0
-    if !a.d.dirty {
-        a.go(next)
+    if next == C_EXIT {
+        // Both sides may hold something unsaved.
+        for s in [a.cells, !a.cells] {
+            if a.unsaved(s) && a.lose & side_bit(s) == 0 {
+                a.ask_keep(s, next)
+                return
+            }
+        }
+    } else if (next == C_NEW || (next >= W_MADE0 && next < W_MADE0 + 9)) && a.unsaved(a.cells) && a.lose & side_bit(a.cells) == 0 {
+        a.ask_keep(a.cells, next)
         return
     }
-    let name = if a.path == "" { "this document" } else { base_name(a.path) }
+    a.go(next)
+}
+
+pub fn side_bit(sheets: bool) -> u32 { if sheets { 2 } else { 1 } }
+
+/// Asks what to do with the unsaved changes on one side, then goes on with `next`.
+pub fn App.ask_keep(mut a: App, sheets: bool, next: u32) needs { All } {
+    a.switch(sheets)
+    let path = a.spot()
+    let name = if path != "" { base_name(path) } else if sheets { "this workbook" } else { "this document" }
     a.tell("Save your changes?", "You have changed $name. Changes you do not save are lost.", [(C_KEEP, "Save"), (C_LEAVE, "Don't save"), (C_CANCEL, "Cancel")])
     a.next = next
 }
@@ -549,36 +593,54 @@ pub fn App.go(mut a: App, next: u32) needs { All } {
     a.next = 0
     match next {
         C_NEW => {
+            a.lose = 0
+            if a.cells {
+                a.new_book()
+                return
+            }
             a.path = ""
             a.format = .Docx
             a.show_doc(Doc.blank())
         }
         C_OPEN => {
             a.insert_file = false
-            a.browse("Open a document", false, false)
+            a.browse("Open a Word or Excel file", false, false)
         }
         C_PENDING => {
             let p = a.pending.clone()
             a.open_path(p)
         }
         C_EXIT => { let _ = Win.destroy(a.hwnd) }
-        _ => {}
+        _ => {
+            a.lose = 0
+            if next >= W_MADE0 && next < W_MADE0 + 9 { a.show_made((next - W_MADE0).to_u64()) }
+        }
     }
 }
 
-pub fn App.read_doc(mut a: App, path: str) -> Option<(Doc, Format)> needs { Win, Measure, std.sys.Fs } {
+/// A file's bytes, unless it cannot be read or is not safe to open.
+pub fn App.fetch_file(mut a: App, path: str) -> Option<Vec<u8>> needs { Win, Measure, std.sys.Fs } {
     let bytes = try { std.sys.Fs.read(path)? } catch {
         std.sys.IoError { .. } => {
             a.warn("Could not open the file", path)
             return .None
         }
     }
+    let why = unsafe_file(bytes)
+    if why != "" {
+        a.warn("This file was not opened", "${base_name(path)}\n$why")
+        return .None
+    }
+    .Some(move bytes)
+}
+
+pub fn App.read_doc(mut a: App, path: str, bytes: [u8]) -> Option<(Doc, Format)> needs { Win, Measure } {
     let x = ending(path)
-    let f: Format = match x { "rtf" => .Rtf, "docx" => .Docx, "csv" | "tsv" => .Csv, "md" | "markdown" => .Md, _ => .Txt }
+    let f: Format = match x { "rtf" => .Rtf, "docx" | "docm" | "dotx" | "dotm" => .Docx, "csv" | "tsv" => .Csv, "md" | "markdown" => .Md, _ => .Txt }
     // Trust the contents over the name when they disagree.
     if bytes.len() > 5 && bytes[0] == '{' && bytes[1] == '\\' && bytes[2] == 'r' && bytes[3] == 't' { f = .Rtf }
     let old = is_old(bytes)
-    if old || (x == "doc" && bytes.len() > 4 && bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 3) { f = .Docx }
+    if old || (bytes.len() > 4 && bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 3) { f = .Docx }
     let d = try {
         match f {
             .Rtf => read_rtf(bytes)?
@@ -599,24 +661,45 @@ pub fn App.read_doc(mut a: App, path: str) -> Option<(Doc, Format)> needs { Win,
             return .None
         }
     }
+    // Charts become pictures at twice the size of the screen.
+    for c in std.mem.replace(mut d.charts, []) {
+        let (w, h) = ((c.2 * 2 / 15).to_i32(), (c.3 * 2 / 15).to_i32())
+        d.blobs[c.0.to_u64()].data = write_png(a.chart_picture(c.1, w, h, 2.0))
+    }
     .Some((move d, f))
 }
 
 pub fn App.open_path(mut a: App, path: str) needs { All } {
-    let .Some(got) = a.read_doc(path) else { return }
+    let .Some(bytes) = a.fetch_file(path) else { return }
+    let book = is_book(bytes, ending(path))
+    if a.unsaved(book) && a.lose & side_bit(book) == 0 {
+        a.pending = path.clone()
+        a.ask_keep(book, C_PENDING)
+        return
+    }
+    a.lose = 0
+    if book {
+        a.open_book(path, bytes)
+        return
+    }
+    let .Some(got) = a.read_doc(path, bytes) else { return }
     let (d, f) = move got
+    a.switch(false)
+    if a.cells { return }
     a.path = path.clone()
     a.format = f
     a.folder = folder_of(path)
     let lossy = d.lossy
     a.show_doc(move d)
     a.remember(path)
-    if lossy { a.note = "Some parts of this file are not supported and are not shown" }
+    let traps = traps_in(bytes)
+    if traps != "" { a.note = "For your safety the $traps in this file were left out" } else if lossy { a.note = "Some parts of this file are not supported and are not shown" }
 }
 
 /// Puts another file's text in at the caret.
 pub fn App.insert_from(mut a: App, path: str) needs { All } {
-    let .Some(got) = a.read_doc(path) else { return }
+    let .Some(bytes) = a.fetch_file(path) else { return }
+    let .Some(got) = a.read_doc(path, bytes) else { return }
     a.d.seal()
     a.paste_doc(got.0)
     a.edited()
@@ -625,9 +708,13 @@ pub fn App.insert_from(mut a: App, path: str) needs { All } {
 /// Saves, asking for a name when there is none or `ask` is set.
 pub fn App.save(mut a: App, ask: bool) needs { All } {
     a.pdf_out = false
+    if a.cells {
+        a.save_book(ask)
+        return
+    }
     a.save_kind = a.format.kind()
     // The older Word format can be read but not written.
-    if ask || a.path == "" || ending(a.path) == "doc" {
+    if ask || a.path == "" || ending(a.path) == "doc" || ending(a.path) == "docm" || ending(a.path) == "dotx" || ending(a.path) == "dotm" {
         a.ask_name("Save as")
         return
     }
@@ -649,7 +736,8 @@ priv fn App.has_objects(a: App) -> bool {
 }
 
 pub fn App.ask_name(mut a: App, title: str) needs { All } {
-    let name = if a.path == "" { "Document" } else { base_name(a.path) }
+    let path = a.spot()
+    let name = if path == "" { if a.cells { "Workbook" } else { "Document" } } else { base_name(path) }
     let cut = name.len()
     for i in 1..name.len() { if name.byte(i) == '.' { cut = i } }
     a.fields[F_NAME.to_u64()] = Input.of(name[..cut].clone())
@@ -663,7 +751,7 @@ pub fn App.write_file(mut a: App) needs { All } {
     let pdf = a.pdf_out
     a.close_dialog()
     let bytes: Vec<u8> = []
-    if pdf {
+    if a.cells { bytes = if pdf { a.sheet_pdf() } else { a.book_bytes(a.save_kind) } } else if pdf {
         a.l.update(mut a.d)
         let pages = a.l.pages
         bytes = a.make_pdf(1, pages)
@@ -688,15 +776,22 @@ pub fn App.write_file(mut a: App) needs { All } {
         a.repaint()
         return
     }
-    a.path = path.clone()
-    a.format = f
-    a.d.dirty = false
-    a.d.lossy = false
-    a.settle()
-    a.note = if f == Format.Csv { "Saved. CSV files keep only the words" } else { "Saved" }
+    if a.cells {
+        a.book_saved(path, a.save_kind)
+        a.retitle()
+        a.repaint()
+        a.note = "Saved"
+    } else {
+        a.path = path.clone()
+        a.format = f
+        a.d.dirty = false
+        a.d.lossy = false
+        a.settle()
+        a.note = if f == Format.Csv { "Saved. CSV files keep only the words" } else { "Saved" }
+    }
     a.remember(path)
     let next = a.next
-    if next != 0 { a.go(next) }
+    if next == C_EXIT { a.leave(next) } else if next != 0 { a.go(next) }
 }
 
 pub fn App.has_formatting(a: App) -> bool {
@@ -762,7 +857,12 @@ pub fn App.paste(mut a: App, plain: bool) needs { Win, Measure } {
     }
     // A copied picture arrives as a bitmap without its file header.
     let dib = a.clip_data(8)
-    if dib.len() > 40 {
+    if dib.len() > 40 { a.place_dib(dib) }
+}
+
+/// Puts in a bitmap that came without its file header.
+pub fn App.place_dib(mut a: App, dib: [u8]) needs { Win, Measure } {
+    {
         let bits = dib[14].to_u32()
         let table = if bits <= 8 { (if word_at4(dib, 32) != 0 { word_at4(dib, 32) } else { 1u32 << bits }) * 4 } else if word_at4(dib, 16) == 3 && word_at4(dib, 0) == 40 { 12 } else { 0 }
         let bmp: Vec<u8> = ['B', 'M']
@@ -831,6 +931,10 @@ pub fn App.place_image(mut a: App, move data: Vec<u8>) needs { Win, Measure } {
     }
     let .Some(px) = image_size(data) else {
         a.warn("Could not read that picture", "The app opens PNG, JPEG, BMP and GIF pictures.")
+        return
+    }
+    if a.cells {
+        a.picture_on_sheet(image_kind(data), move data, px.0.to_i32(), px.1.to_i32())
         return
     }
     let room = a.here().room().to_u32()
@@ -982,6 +1086,10 @@ pub fn App.type_words(mut a: App, s: str) needs { Win, Measure } {
 /// Below the control that was clicked, or under the caret for a key press.
 pub fn App.menu_spot(mut a: App, id: u32) -> (i32, i32) needs { Measure } {
     for c in a.panel_controls() { if c.id == id { return (c.q.l, c.q.b + a.px(4)) } }
+    if a.cells {
+        let q = a.zone_box(calc.zone_of(0, a.k.w.at.r, a.k.w.at.c))
+        return (q.l, q.b + a.px(4))
+    }
     let c = a.l.caret(a.d, a.d.sel.b)
     let o = a.origin()
     (o.0 + near(c.0.to_f64() * a.scale()), o.1 + near((c.1 + c.2).to_f64() * a.scale()))
@@ -1110,21 +1218,23 @@ pub fn App.open_print(mut a: App) needs { Win } {
 
 pub fn App.print_now(mut a: App) needs { Win, Measure } {
     a.l.update(mut a.d)
+    let paper = if a.cells { a.paper() } else { Paper {} }
+    let pages = if a.cells { paper.leaves.len().to_i32() } else { a.l.pages }
     let copies = std.num.clamp(whole(from16(a.fields[F_COPIES.to_u64()].t)).to_i32(), 1, 99)
     let range = from16(a.fields[F_RANGE.to_u64()].t)
     let first = whole(range).to_i32()
     let last = first
     for i in 0..range.len() { if range.byte(i) == '-' { last = whole(range[i + 1..].clone()).to_i32() } }
     if first == 0 { first = 1 }
-    if last == 0 { last = a.l.pages }
-    last = std.num.min(last, a.l.pages)
+    if last == 0 { last = pages }
+    last = std.num.min(last, pages)
     let who = a.printers[a.printer].clone()
     a.close_dialog()
     if first > last {
-        a.warn("Nothing to print", "Those pages are not in this document.")
+        a.warn("Nothing to print", "Those pages are not in this file.")
         return
     }
-    let ok = a.print_pages(who, first, last, copies)
+    let ok = a.print_pages(who, first, last, copies, paper)
     a.note = if ok { "Sent to $who" } else { "Printing stopped" }
     a.settle()
 }
@@ -1224,7 +1334,7 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
             a.repaint()
         }
         C_THEME0 => {
-            a.look = i
+            if a.cells { a.look2 = i } else { a.look = i }
             a.icons = []
             a.save_settings()
             a.repaint()
@@ -1244,6 +1354,10 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
             a.panel_y = 0
             a.typing_in = .None
             if a.tab == 8 { a.type_into(F_FIND) }
+            if a.cells {
+                a.after()
+                return
+            }
             a.settle()
         }
         C_FIELD0 => a.type_into(k)
@@ -1257,7 +1371,7 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
             let n = F_NAME.to_u64()
             let name = from16(a.fields[n].t)
             let x = ending(name)
-            if kind_of(x) < 9 { a.fields[n] = Input.of(name[..name.len() - x.len() - 1].clone()) }
+            if kind_of(x) < 9 || sheet_kind(x) { a.fields[n] = Input.of(name[..name.len() - x.len() - 1].clone()) }
             a.repaint()
         }
         C_PRINTER0 => {
@@ -1292,6 +1406,16 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
     let g = a.here()
     let (pw, ph) = (g.w, g.h)
     a.note = ""
+    if id == S_WORD || id == S_EXCEL {
+        a.menu_open = false
+        a.switch(id == S_EXCEL)
+        return
+    }
+    if a.cells {
+        a.menu_open = false
+        if a.sheet_run(id) { return }
+    }
+    if !a.cells && a.more_run_first(id) { return }
     if id >= C_FONT0 {
         a.menu_open = false
         a.run_choice(id)
@@ -1334,19 +1458,20 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
         }
         C_CANCEL => {
             a.next = 0
+            a.lose = 0
             a.close_dialog()
         }
         C_KEEP => {
             let next = a.next
             a.close_dialog()
             a.save(false)
-            if a.d.dirty { a.next = next }
+            if a.unsaved(a.cells) { a.next = next }
         }
         C_LEAVE => {
             let next = a.next
             a.close_dialog()
-            a.d.dirty = false
-            a.go(next)
+            a.lose |= side_bit(a.cells)
+            if next == C_EXIT { a.leave(next) } else { a.go(next) }
         }
         C_FILE_OK => a.file_ok()
         C_UP => {
@@ -1527,7 +1652,7 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
         }
         C_FOCUS => {
             a.focus_mode = !a.focus_mode
-            a.follow()
+            if a.cells { a.after() } else { a.follow() }
         }
         C_SPELL => {
             a.spell_on = !a.spell_on
@@ -1545,7 +1670,10 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
             let c = a.d.counts()
             let (all, ink, paras, words, pages) = (c.0, c.1, c.2, a.d.word_count(), a.l.pages)
             let mins = words / 230 + 1
-            a.warn("Word count", "Pages: $pages\nWords: $words\nLetters with spaces: $all\nLetters without spaces: $ink\nParagraphs: $paras\nTime to read: about $mins min")
+            let lines = a.d.sentences()
+            let long = if lines == 0 { 0 } else { words / lines }
+            let part = if a.d.sel.is_empty() { "" } else { "\nWords selected: ${words_in(from16(plain_text(a.d.copy_sel())))}" }
+            a.warn("Word count", "Pages: $pages\nWords: $words\nLetters with spaces: $all\nLetters without spaces: $ink\nParagraphs: $paras\nSentences: $lines, about $long words each\nTime to read: about $mins min$part")
         }
         C_LEARN => {
             let w = a.d.paras[a.fix_at.a.p].part(a.fix_at.a.i, a.fix_at.b.i).text.clone()

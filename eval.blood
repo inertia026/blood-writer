@@ -1,0 +1,1232 @@
+/// Working formulas out. Results are kept until a cell changes; then each is worked out again only
+/// when something asks for it, so a change costs no more than what is on the screen.
+namespace calc
+
+/// How deep steps may nest before a cell is put off and worked out first by itself.
+priv const PUT_OFF: u32 = 60
+/// How deep a LAMBDA may call itself, in steps.
+priv const DEEPEST: u32 = 900
+priv const BUSY: u32 = 0xFFFFFFFF
+
+/// The cell a formula is in, and whether blocks are worked through value by value.
+@derive(Copy)
+pub struct Host { s: u32 = 0, r: u32 = 0, c: u32 = 0, arr: bool = true }
+
+/// The cells filled by the formula in the block's first cell.
+@derive(Copy, Eq)
+pub struct Spill { zone: Zone, f: u32 }
+
+pub struct Calc {
+    vals: Vec<Val> = []
+    /// The age of the book each result belongs to.
+    stamp: Vec<u32> = []
+    age: u32 = 0
+    env: Vec<(str, Val)> = []
+    need: Option<(u32, u32, u32, u32)> = .None
+    depth: u32 = 0
+    /// Today and the time as a date number counted from 1900.
+    now: f64 = 45000.0
+    seed: u64 = 88172645463325252
+    none: Val = .Empty
+    /// What a table gives past its edge.
+    gap: Val = .Err(7)
+    spills: Vec<Spill> = []
+    /// How many rows and columns any sheet uses.
+    rows: u32 = 1
+    cols: u32 = 1
+    settled: Vec<Zone> = []
+}
+
+/// Takes over the results saved in a file.
+pub fn Calc.adopt(mut c: Calc, mut b: Book) {
+    c.vals = std.mem.replace(mut b.saved, [])
+    while c.vals.len() < b.forms.len() { c.vals.push(.Empty) }
+    c.stamp = Vec.filled(b.forms.len(), b.age)
+    // A file from a program that does not calculate has no results; they are worked out here.
+    for i in 0..b.forms.len() { if b.forms[i].raw == "" && c.vals[i] is .Empty { c.stamp[i] = 0 } }
+    c.age = 0
+    c.spills = []
+    c.begin(b)
+    if b.moving { b.age += 1 }
+}
+
+/// Gets ready after changes. Must run before values are asked for.
+pub fn Calc.begin(mut c: Calc, b: Book) {
+    while c.vals.len() < b.forms.len() {
+        c.vals.push(.Empty)
+        c.stamp.push(0)
+    }
+    if c.age == b.age { return }
+    c.age = b.age
+    c.settled.clear()
+    c.rows = 1
+    c.cols = 1
+    for s in b.sheets {
+        let u = s.used()
+        c.rows = std.num.max(c.rows, u.0)
+        c.cols = std.num.max(c.cols, u.1)
+    }
+    if b.arrays == 0 { return }
+    // Formulas that fill several cells come first, until the cells they fill settle.
+    for _ in 0..5u32 {
+        let now: Vec<Spill> = []
+        let at: Vec<(u32, u32, u32, u32)> = []
+        for s in b.sheets { for r in 0..s.rows.len() { for k in s.rows[r].cells { if k.f != 0 && b.forms[k.f.to_u64() - 1].arr { at.push((s.id, r.to_u32(), k.col, k.f)) } } } }
+        for p in at {
+            c.demand(b, p.0, p.1, p.2, p.3)
+            let i = p.3.to_u64() - 1
+            let (w, h) = if c.vals[i] is .Grid(g) { (g[0].w, g[0].h) } else { (1u32, 1u32) }
+            if w == 1 && h == 1 { continue }
+            let z = Zone { s: p.0, r0: p.1, c0: p.2, r1: p.1 + h - 1, c1: p.2 + w - 1 }
+            let bad = z.r1 >= ROWS || z.c1 >= COLS
+            if !bad && b.forms[i].mode != 2 {
+                let sh = b.sheets[b.find(p.0).to_u64()]
+                for r in z.r0..std.num.min(z.r1 + 1, sh.rows.len().to_u32()) {
+                    for k in sh.rows[r.to_u64()].cells { if k.col >= z.c0 && k.col <= z.c1 && !(r == z.r0 && k.col == z.c0) && (k.f != 0 || !(k.v is .Empty)) { bad = true } }
+                }
+                for m in sh.merges { if m.meets(z) { bad = true } }
+            }
+            for o in now { if o.zone.meets(z) { bad = true } }
+            if bad {
+                c.vals[i] = Val.Err(E_SPILL)
+                continue
+            }
+            now.push(Spill { zone: z, f: p.3 })
+            c.rows = std.num.max(c.rows, z.r1 + 1)
+            c.cols = std.num.max(c.cols, z.c1 + 1)
+        }
+        if now == c.spills { break }
+        c.spills = move now
+        // What read those cells before must look again.
+        c.settled.clear()
+        for i in 0..c.stamp.len() { c.stamp[i] = 0 }
+    }
+}
+
+/// Works out one cell now, however long the chain of cells it needs.
+priv fn Calc.demand(mut c: Calc, b: Book, s: u32, r: u32, col: u32, f: u32) {
+    if c.stamp[f.to_u64() - 1] == c.age { return }
+    let todo: Vec<(u32, u32, u32, u32)> = [(s, r, col, f)]
+    while todo.len() > 0 {
+        let p = todo[todo.len() - 1]
+        c.depth = 0
+        c.need = .None
+        c.run(b, p.0, p.1, p.2, p.3)
+        if c.need is .Some(q) {
+            c.stamp[p.3.to_u64() - 1] = BUSY
+            todo.push(q)
+        } else { todo.truncate(todo.len() - 1) }
+    }
+    c.need = .None
+}
+
+/// The value of a cell, worked out if need be.
+pub fn Calc.value(mut c: Calc, b: Book, s: u32, r: u32, col: u32) -> view Val from { c, b } {
+    let i = b.find(s)
+    if i != NONE {
+        if b.sheets[i.to_u64()].slot(r, col) is .Some(k) { if k.f != 0 { c.demand(b, s, r, col, k.f) } }
+        for z in c.spills.clone() { if z.zone.s == s && z.zone.has(r, col) { c.demand(b, s, z.zone.r0, z.zone.c0, z.f) } }
+    }
+    c.peek(b, s, r, col)
+}
+
+/// Works out every formula, for saving.
+pub fn Calc.all(mut c: Calc, b: Book) {
+    c.begin(b)
+    for s in b.sheets { for r in 0..s.rows.len() { for k in s.rows[r].cells { if k.f != 0 { c.demand(b, s.id, r.to_u32(), k.col, k.f) } } } }
+}
+
+priv fn Calc.run(mut c: Calc, b: Book, s: u32, r: u32, col: u32, f: u32) {
+    let i = f.to_u64() - 1
+    let k = b.forms[i]
+    if k.raw != "" {
+        c.stamp[i] = c.age
+        return
+    }
+    c.stamp[i] = BUSY
+    let env = std.mem.replace(mut c.env, [])
+    let h = Host { s, r, c: col, arr: k.mode != 0 }
+    let v = c.eval(b, h, k.ex)
+    let out = c.finish(b, h, k, move v)
+    c.env = move env
+    if c.need is .Some(_) {
+        c.stamp[i] = 0
+        return
+    }
+    c.vals[i] = move out
+    c.stamp[i] = c.age
+}
+
+/// The result as the cell keeps it: one value, or a table of them.
+priv fn Calc.finish(mut c: Calc, b: Book, h: Host, k: Form, move v: Val) -> Val {
+    let x = if k.mode == 0 { c.single(b, h, move v) } else { c.flat(b, move v) }
+    if k.mode == 2 {
+        let out: Vec<Val> = Vec.with_capacity(k.w.to_u64() * k.h.to_u64())
+        for i in 0..k.h { for j in 0..k.w { out.push(solid(c.item(b, x, i, j))) } }
+        if k.w == 1 && k.h == 1 { return out[0].clone() }
+        return grid(k.w, k.h, move out)
+    }
+    if x is .Grid(g) {
+        if g[0].w == 1 && g[0].h == 1 { return solid(g[0].v[0]) }
+        let q = g[0].clone()
+        for i in 0..q.v.len() { q.v[i] = solid(q.v[i]) }
+        return Val.Grid([move q])
+    }
+    solid(x)
+}
+
+/// An empty result shows as 0.
+priv fn solid(v: Val) -> Val { match v { .Empty | .Skip => Val.Num(0.0), .Fun(_) => Val.Err(E_CALC), .Zone(_) | .Zones(_) => Val.Err(E_VALUE), _ => v.clone() } }
+
+/// Blocks become tables of their values.
+pub fn Calc.flat(mut c: Calc, b: Book, move v: Val) -> Val {
+    let z = match v { .Zone(z) => z, .Zones(_) => { return Val.Err(E_VALUE) }, _ => { return v } }
+    let q = c.clamp(z)
+    c.settle(b, q)
+    if q.one() { return c.peek(b, q.s, q.r0, q.c0).to_owned() }
+    if q.w().to_u64() * q.h().to_u64() > 4000000 { return Val.Err(E_NUM) }
+    let out: Vec<Val> = Vec.with_capacity(q.w().to_u64() * q.h().to_u64())
+    for r in q.r0..q.r1 + 1 { for k in q.c0..q.c1 + 1 { out.push(c.peek(b, q.s, r, k).to_owned()) } }
+    grid(q.w(), q.h(), move out)
+}
+
+/// One value: from a block, the one in the formula's own row or column.
+pub fn Calc.single(mut c: Calc, b: Book, h: Host, move v: Val) -> Val {
+    match v {
+        .Zone(z) => {
+            let (r, k) = if z.one() { (z.r0, z.c0) } else if z.has(h.r, h.c) { (h.r, h.c) } else if z.c0 == z.c1 && h.r >= z.r0 && h.r <= z.r1 { (h.r, z.c0) } else if z.r0 == z.r1 && h.c >= z.c0 && h.c <= z.c1 { (z.r0, h.c) } else { return Val.Err(E_VALUE) }
+            c.fetch(b, z.s, r, k)
+        }
+        .Zones(_) => Val.Err(E_VALUE)
+        .Grid(g) => g[0].v[0].clone()
+        _ => v
+    }
+}
+
+/// Whole columns and rows end where the sheets' contents do.
+pub fn Calc.clamp(c: Calc, z: Zone) -> Zone {
+    let q = z
+    if z.r1 == ROWS - 1 && z.r0 < c.rows { q.r1 = std.num.max(c.rows - 1, z.r0) }
+    if z.c1 == COLS - 1 && z.c0 < c.cols { q.c1 = std.num.max(c.cols - 1, z.c0) }
+    q
+}
+
+/// A copy of one cell's value, worked out first.
+pub fn Calc.fetch(mut c: Calc, b: Book, s: u32, r: u32, col: u32) -> Val {
+    c.ready(b, s, r, col)
+    c.peek(b, s, r, col).to_owned()
+}
+
+priv fn Calc.ready(mut c: Calc, b: Book, s: u32, r: u32, col: u32) {
+    let i = b.find(s)
+    if i == NONE { return }
+    if b.sheets[i.to_u64()].slot(r, col) is .Some(k) { if k.f != 0 { c.ensure(b, s, r, col, k.f) } } else {
+        for q in 0..c.spills.len() {
+            let z = c.spills[q]
+            if z.zone.s == s && z.zone.has(r, col) { c.ensure(b, s, z.zone.r0, z.zone.c0, z.f) }
+        }
+    }
+}
+
+priv fn Calc.ensure(mut c: Calc, b: Book, s: u32, r: u32, col: u32, f: u32) {
+    let i = f.to_u64() - 1
+    if c.stamp[i] == c.age || c.need is .Some(_) { return }
+    if c.stamp[i] == BUSY {
+        c.vals[i] = Val.Err(E_CIRC)
+        return
+    }
+    if c.depth > PUT_OFF {
+        c.need = .Some((s, r, col, f))
+        return
+    }
+    c.run(b, s, r, col, f)
+}
+
+/// Works out every formula in a block, so that `peek` can read it.
+pub fn Calc.settle(mut c: Calc, b: Book, z: Zone) {
+    let i = b.find(z.s)
+    if i == NONE { return }
+    if z.one() {
+        c.ready(b, z.s, z.r0, z.c0)
+        return
+    }
+    for q in c.settled { if q.s == z.s && q.r0 <= z.r0 && q.r1 >= z.r1 && q.c0 <= z.c0 && q.c1 >= z.c1 { return } }
+    let sh = b.sheets[i.to_u64()]
+    for r in z.r0..std.num.min(z.r1 + 1, sh.rows.len().to_u32()) {
+        let row = sh.rows[r.to_u64()]
+        let k = row.seek(z.c0).0
+        while k < row.cells.len() && row.cells[k].col <= z.c1 {
+            if row.cells[k].f != 0 { c.ensure(b, z.s, r, row.cells[k].col, row.cells[k].f) }
+            k += 1
+        }
+        if c.need is .Some(_) { return }
+    }
+    for q in 0..c.spills.len() {
+        let p = c.spills[q]
+        if p.zone.meets(z) { c.ensure(b, z.s, p.zone.r0, p.zone.c0, p.f) }
+    }
+    if c.need is .None {
+        // A cell still being worked out may be inside: only finished blocks are remembered.
+        if c.depth < 3 {
+            if c.settled.len() > 40 { c.settled.clear() }
+            c.settled.push(z)
+        }
+    }
+}
+
+/// A cell's value as it stands.
+@inline
+pub fn Calc.peek(c: Calc, b: Book, s: u32, r: u32, col: u32) -> view Val from { c, b } {
+    let i = b.find(s)
+    if i == NONE { return c.none }
+    let rows = b.sheets[i.to_u64()].rows
+    if r.to_u64() < rows.len() {
+        let w = rows[r.to_u64()]
+        let (k, there) = w.seek(col)
+        if there {
+            let q = w.cells[k]
+            if q.f != 0 { return c.item(b, c.vals[q.f.to_u64() - 1], 0, 0) }
+            if !(q.v is .Empty) { return w.cells[k].v }
+        }
+    }
+    for z in c.spills {
+        if z.zone.s == s && z.zone.has(r, col) {
+            if c.vals[z.f.to_u64() - 1] is .Grid(g) {
+                let t = g[0]
+                let at = ((r - z.zone.r0) * t.w + col - z.zone.c0).to_u64()
+                if col - z.zone.c0 < t.w && at < t.v.len() { return t.v[at] }
+            }
+        }
+    }
+    c.none
+}
+
+/// Rows and columns of any value.
+pub fn Calc.size(c: Calc, v: Val) -> (u32, u32) {
+    match v {
+        .Zone(z) => {
+            let q = c.clamp(z)
+            (q.h(), q.w())
+        }
+        .Grid(g) => (g[0].h, g[0].w)
+        _ => (1, 1)
+    }
+}
+
+/// The value at a place in a value that may be a block or table. One row, column or value repeats.
+@inline
+pub fn Calc.item(c: Calc, b: Book, v: Val, i: u32, j: u32) -> view Val from { c, b, v } {
+    match v {
+        .Zone(z) => {
+            let r = if z.r0 == z.r1 { z.r0 } else { z.r0 + i }
+            let k = if z.c0 == z.c1 { z.c0 } else { z.c0 + j }
+            if r > z.r1 || k > z.c1 { return c.gap }
+            c.peek(b, z.s, r, k)
+        }
+        .Grid(g) => {
+            let t = g[0]
+            let r = if t.h == 1 { 0 } else { i }
+            let k = if t.w == 1 { 0 } else { j }
+            if r >= t.h || k >= t.w { return c.gap }
+            t.v[(r * t.w + k).to_u64()]
+        }
+        _ => v
+    }
+}
+
+
+/// Makes sure a value that is a block can be read.
+pub fn Calc.hold(mut c: Calc, b: Book, v: Val) {
+    match v {
+        .Zone(z) => {
+            let q = c.clamp(z)
+            c.settle(b, q)
+        }
+        .Zones(l) => { for z in l {
+            let q = c.clamp(z)
+            c.settle(b, q)
+        } }
+        _ => {}
+    }
+}
+
+pub fn Calc.eval(mut c: Calc, b: Book, h: Host, e: Ex) -> Val {
+    if c.need is .Some(_) { return Val.Empty }
+    c.depth += 1
+    if c.depth > DEEPEST {
+        c.depth -= 1
+        return Val.Err(E_NUM)
+    }
+    let v = c.step(b, h, e) catch { Fault { code } => Val.Err(code) }
+    c.depth -= 1
+    v
+}
+
+/// A formula worked out by itself, as rules for formatting and lists are, seen from a cell.
+pub fn Calc.judge(mut c: Calc, b: Book, e: Ex, s: u32, r: u32, col: u32) -> Val {
+    let h = Host { s, r, c: col, arr: true }
+    for _ in 0..100000u32 {
+        c.depth = 0
+        c.need = .None
+        let v = c.eval(b, h, e)
+        c.hold(b, v)
+        if c.need is .Some(p) { c.demand(b, p.0, p.1, p.2, p.3) } else { return v }
+    }
+    Val.Err(E_NUM)
+}
+
+priv fn Calc.step(mut c: Calc, b: Book, h: Host, e: Ex) -> Val fails { Fault } {
+    match e {
+        .Skip => Val.Skip
+        .Num(n) => Val.Num(n)
+        .Str(s) => Val.Text(s.clone())
+        .Bool(x) => Val.Bool(x)
+        .Err(k) => Val.Err(k)
+        .Grid(g) => Val.Grid(g.clone())
+        .Ref(f) => {
+            let s = if f.s == OWN { h.s } else { f.s }
+            let i = b.find(s)
+            if i == NONE { return Val.Err(E_REF) }
+            let z = Zone { s, r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 }
+            if f.s2 == OWN { return Val.Zone(z) }
+            let j = b.find(f.s2)
+            if j == NONE { return Val.Err(E_REF) }
+            let out: Vec<Zone> = []
+            for k in std.num.min(i, j)..std.num.max(i, j) + 1 { out.push(Zone { s: b.sheets[k.to_u64()].id, ..z }) }
+            Val.Zones(move out)
+        }
+        .Name(n) => c.by_name(b, h, n, OWN)
+        .Local { s, name } => c.by_name(b, h, name, s)
+        .Table { name, part, c0, c1 } => c.table_zone(b, h, name, part, c0, c1)?
+        .Un { op, x } => {
+            let v = c.eval(b, h, x)
+            if op == '(' { return v }
+            if op == '@' { return c.single(b, h, move v) }
+            if op == '#' {
+                let .Zone(z) = v else { fail Fault { code: E_REF } }
+                for p in c.spills { if p.zone.s == z.s && p.zone.r0 == z.r0 && p.zone.c0 == z.c0 { return Val.Zone(p.zone) } }
+                let q = zone_of(z.s, z.r0, z.c0)
+                return if c.fetch(b, z.s, z.r0, z.c0) is .Err(k) { Val.Err(k) } else { Val.Zone(q) }
+            }
+            if op == '+' { return v }
+            let one = c.scalar(b, h, move v)
+            if !(one is .Zone(_) | .Grid(_)) { return if op == '-' { Val.Num(0.0 - num(one)?) } else { Val.Num(num(one)? / 100.0) } }
+            c.pairs(b, if op == '-' { '-' } else { '/' }, if op == '-' { Val.Num(0.0) } else { one.clone() }, if op == '-' { move one } else { Val.Num(100.0) })
+        }
+        .Bin { op, l, r } => {
+            let x = c.eval(b, h, l)
+            let y = c.eval(b, h, r)
+            if op == ':' || op == ' ' || op == ',' { return join_zones(op, x, y)? }
+            let p = c.scalar(b, h, move x)
+            let q = c.scalar(b, h, move y)
+            if p is .Zone(_) | .Grid(_) || q is .Zone(_) | .Grid(_) { return c.pairs(b, op, move p, move q) }
+            binary(op, p, q)
+        }
+        .Call { f, a } => c.call(b, h, f, a)?
+        .Named { name, a } => {
+            let f = c.by_name(b, h, name, OWN)
+            c.apply(b, h, f, a)?
+        }
+        .Apply { f, a } => {
+            let g = c.eval(b, h, f)
+            c.apply(b, h, g, a)?
+        }
+    }
+}
+
+/// A block of one cell becomes its value; larger ones stay when blocks are worked through.
+priv fn Calc.scalar(mut c: Calc, b: Book, h: Host, move v: Val) -> Val {
+    match v {
+        .Zone(z) => {
+            if z.one() { return c.fetch(b, z.s, z.r0, z.c0) }
+            if !h.arr { return c.single(b, h, move v) }
+            let q = c.clamp(z)
+            c.settle(b, q)
+            if q.one() { return c.peek(b, q.s, q.r0, q.c0).to_owned() }
+            Val.Zone(q)
+        }
+        .Zones(_) => Val.Err(E_VALUE)
+        .Grid(g) => if g[0].w == 1 && g[0].h == 1 { g[0].v[0].clone() } else { v }
+        _ => v
+    }
+}
+
+/// An operator between two blocks, value by value.
+priv fn Calc.pairs(mut c: Calc, b: Book, op: u8, move x: Val, move y: Val) -> Val {
+    let (h0, w0) = c.size(x)
+    let (h1, w1) = c.size(y)
+    let (rows, cols) = (std.num.max(h0, h1), std.num.max(w0, w1))
+    if rows.to_u64() * cols.to_u64() > 4000000 { return Val.Err(E_NUM) }
+    let out: Vec<Val> = Vec.with_capacity(rows.to_u64() * cols.to_u64())
+    for i in 0..rows { for j in 0..cols { out.push(binary(op, c.item(b, x, i, j), c.item(b, y, i, j))) } }
+    grid(cols, rows, move out)
+}
+
+priv fn join_zones(op: u8, x: Val, y: Val) -> Val fails { Fault } {
+    if x is .Err(k) { fail Fault { code: k } }
+    if y is .Err(k) { fail Fault { code: k } }
+    if op == ',' {
+        let out: Vec<Zone> = []
+        for v in [x.clone(), y.clone()] { match v { .Zone(z) => out.push(z), .Zones(l) => { for z in l { out.push(z) } }, _ => fail Fault { code: E_VALUE } } }
+        return Val.Zones(move out)
+    }
+    let .Zone(p) = x else { fail Fault { code: E_VALUE } }
+    let .Zone(q) = y else { fail Fault { code: E_VALUE } }
+    if p.s != q.s { fail Fault { code: E_VALUE } }
+    if op == ':' { return Val.Zone(Zone { s: p.s, r0: std.num.min(p.r0, q.r0), c0: std.num.min(p.c0, q.c0), r1: std.num.max(p.r1, q.r1), c1: std.num.max(p.c1, q.c1) }) }
+    if !p.meets(q) { fail Fault { code: E_NULL } }
+    Val.Zone(Zone { s: p.s, r0: std.num.max(p.r0, q.r0), c0: std.num.max(p.c0, q.c0), r1: std.num.min(p.r1, q.r1), c1: std.num.min(p.c1, q.c1) })
+}
+
+/// What a name stands for: a LET or LAMBDA name first, then the sheet's, then the workbook's.
+priv fn Calc.by_name(mut c: Calc, b: Book, h: Host, n: str, on: u32) -> Val {
+    let low = fold_str(n)
+    if on == OWN {
+        let i = c.env.len()
+        while i > 0 {
+            i -= 1
+            if c.env[i].0 == low { return c.env[i].1.clone() }
+        }
+    }
+    let home = if on == OWN { h.s } else { on }
+    let best: u64 = b.names.len()
+    for i in 0..b.names.len() {
+        let k = b.names[i]
+        if k.name.len() != n.len() || fold_str(k.name) != low { continue }
+        if k.s == home {
+            best = i
+            break
+        }
+        if k.s == OWN { best = i }
+    }
+    if best < b.names.len() {
+        let k = b.names[best]
+        if k.raw != "" { return Val.Err(E_REF) }
+        // What a name refers to is kept as seen from A1. LET names cannot be seen from it.
+        let env = std.mem.replace(mut c.env, [])
+        let v = if h.r == 0 && h.c == 0 { c.eval(b, Host { arr: true, ..h }, k.ex) } else { c.eval(b, Host { arr: true, ..h }, shifted(k.ex, h.r.to_i64(), h.c.to_i64())) }
+        c.env = move env
+        return v
+    }
+    for t in b.tables { if t.name.len() == n.len() && fold_str(t.name) == low { return Val.Zone(table_data(t)) } }
+    Val.Err(E_NAME)
+}
+
+/// A table without its headings and totals.
+pub fn table_data(t: Table) -> Zone {
+    let z = t.zone
+    if t.heads && z.r0 < z.r1 { z.r0 += 1 }
+    if t.totals && z.r1 > z.r0 { z.r1 -= 1 }
+    z
+}
+
+priv fn Calc.table_zone(c: Calc, b: Book, h: Host, name: str, part: u8, c0: str, c1: str) -> Val fails { Fault } {
+    let low = fold_str(name)
+    for t in b.tables {
+        if fold_str(t.name) != low { continue }
+        let z = table_data(t)
+        if part & 8 != 0 {
+            if h.r < t.zone.r0 || h.r > t.zone.r1 { fail Fault { code: E_VALUE } }
+            z.r0 = h.r
+            z.r1 = h.r
+        } else if part != 0 && part != 2 {
+            if part & 1 != 0 { z.r0 = t.zone.r0 } else if part & 2 == 0 { z.r0 = t.zone.r1 }
+            if part & 4 != 0 { z.r1 = t.zone.r1 } else if part & 2 == 0 { z.r1 = t.zone.r0 }
+        }
+        if c0 != "" {
+            let p = column_in(t, c0)?
+            z.c0 = t.zone.c0 + p
+            z.c1 = z.c0
+        }
+        if c1 != "" { z.c1 = t.zone.c0 + column_in(t, c1)? }
+        return Val.Zone(z)
+    }
+    fail Fault { code: E_REF }
+}
+
+priv fn column_in(t: Table, name: str) -> u32 fails { Fault } {
+    let low = fold_str(name).trim().clone()
+    for i in 0..t.cols.len() { if fold_str(t.cols[i]).trim() == low { return i.to_u32() } }
+    fail Fault { code: E_REF }
+}
+
+// ---- Functions -------------------------------------------------------------------------------
+
+priv fn Calc.call(mut c: Calc, b: Book, h: Host, f: u32, a: Vec<Ex>) -> Val fails { Fault } {
+    let k = FUNCS[f.to_u64()]
+    if k.5 == 0 { return c.lazy(b, h, k.0, a)? }
+    let args: Vec<Val> = Vec.with_capacity(a.len())
+    let many = false
+    // These look at where their first argument is, not at what it holds.
+    let place = match k.0 { "OFFSET" | "ROW" | "COLUMN" | "ROWS" | "COLUMNS" | "AREAS" | "ISREF" | "SHEET" | "SHEETS" | "ISFORMULA" | "FORMULATEXT" => true, _ => false }
+    for i in 0..a.len() {
+        let how = sign_at(k.3, i)
+        let v = c.eval(b, if how == 'A' { Host { arr: true, ..h } } else { h }, a[i])
+        if how == 's' {
+            let w = c.scalar(b, h, move v)
+            if w is .Zone(_) | .Grid(_) { many = true }
+            args.push(move w)
+        } else {
+            if !place || i > 0 { c.hold(b, v) }
+            args.push(move v)
+        }
+    }
+    if c.need is .Some(_) { return Val.Empty }
+    if !many { return c.group(b, h, k.5, k.0, args)? }
+    c.spread(b, h, k, args)
+}
+
+/// Calls a function once for each value of the blocks given where it takes one value.
+priv fn Calc.spread(mut c: Calc, b: Book, h: Host, k: (str, u8, u8, str, u8, u8), args: Vec<Val>) -> Val {
+    let (rows, cols) = (1u32, 1u32)
+    for i in 0..args.len() {
+        if sign_at(k.3, i) != 's' { continue }
+        let q = c.size(args[i])
+        rows = std.num.max(rows, q.0)
+        cols = std.num.max(cols, q.1)
+    }
+    if rows.to_u64() * cols.to_u64() > 4000000 { return Val.Err(E_NUM) }
+    let out: Vec<Val> = Vec.with_capacity(rows.to_u64() * cols.to_u64())
+    let one: Vec<Val> = args.clone()
+    for i in 0..rows {
+        for j in 0..cols {
+            for p in 0..args.len() { if sign_at(k.3, p) == 's' && (args[p] is .Zone(_) | .Grid(_)) { one[p] = c.item(b, args[p], i, j).to_owned() } }
+            let v = c.group(b, h, k.5, k.0, one) catch { Fault { code } => Val.Err(code) }
+            let w = match v { .Zone(z) => c.fetch(b, z.s, z.r0, z.c0), .Grid(g) => g[0].v[0].clone(), _ => v }
+            out.push(move w)
+        }
+    }
+    grid(cols, rows, move out)
+}
+
+priv fn Calc.group(mut c: Calc, b: Book, h: Host, g: u8, n: str, a: Vec<Val>) -> Val fails { Fault } {
+    match g {
+        1 => c.fx_math(b, h, n, a)?
+        2 => c.fx_stat(b, h, n, a)?
+        3 => c.fx_text(b, h, n, a)?
+        4 => c.fx_date(b, h, n, a)?
+        5 => c.fx_money(b, h, n, a)?
+        6 => c.fx_tech(b, h, n, a)?
+        7 => c.fx_find(b, h, n, a)?
+        8 => c.fx_info(b, h, n, a)?
+        9 => c.fx_base(b, h, n, a)?
+        _ => fail Fault { code: E_NAME }
+    }
+}
+
+/// Functions that work out only the arguments they need, or that make and use LAMBDAs.
+priv fn Calc.lazy(mut c: Calc, b: Book, h: Host, n: str, a: Vec<Ex>) -> Val fails { Fault } {
+    match n {
+        "IF" => {
+            let e = c.eval(b, h, a[0])
+            let q = c.scalar(b, h, move e)
+            if q is .Zone(_) | .Grid(_) {
+                let x = c.eval(b, h, a[1])
+                let y = if a.len() > 2 { c.eval(b, h, a[2]) } else { Val.Bool(false) }
+                c.hold(b, x)
+                c.hold(b, y)
+                let (rows, cols) = c.size(q)
+                for v in [x.clone(), y.clone()] {
+                    let z = c.size(v)
+                    rows = std.num.max(rows, z.0)
+                    cols = std.num.max(cols, z.1)
+                }
+                let out: Vec<Val> = []
+                for i in 0..rows {
+                    for j in 0..cols {
+                        let t = truth(c.item(b, q, i, j)) catch { Fault { code } => {
+                            out.push(Val.Err(code))
+                            continue
+                        } }
+                        let v = if t { c.item(b, x, i, j) } else { c.item(b, y, i, j) }
+                        out.push(if v is .Skip { Val.Num(0.0) } else { v.to_owned() })
+                    }
+                }
+                return grid(cols, rows, move out)
+            }
+            if truth(q)? {
+                let v = c.eval(b, h, a[1])
+                return if v is .Skip { Val.Num(0.0) } else { v }
+            }
+            if a.len() < 3 { return Val.Bool(false) }
+            let v = c.eval(b, h, a[2])
+            if v is .Skip { Val.Num(0.0) } else { v }
+        }
+        "IFS" => {
+            let i: u64 = 0
+            while i + 1 < a.len() {
+                let e = c.eval(b, h, a[i])
+                let q = c.scalar(b, h, move e)
+                if q is .Zone(_) | .Grid(_) { q = c.item(b, q, 0, 0).to_owned() }
+                if truth(q)? { return c.eval(b, h, a[i + 1]) }
+                i += 2
+            }
+            fail Fault { code: E_NA }
+        }
+        "IFERROR" | "IFNA" => {
+            let e = c.eval(b, h, a[0])
+            let q = c.scalar(b, h, move e)
+            if q is .Zone(_) | .Grid(_) {
+                let y = c.eval(b, h, a[1])
+                c.hold(b, y)
+                let (rows, cols) = c.size(q)
+                let out: Vec<Val> = []
+                for i in 0..rows { for j in 0..cols {
+                    let v = c.item(b, q, i, j)
+                    out.push(if v is .Err(k) { if n == "IFERROR" || k == E_NA { c.item(b, y, i, j).to_owned() } else { v.to_owned() } } else { v.to_owned() })
+                } }
+                return grid(cols, rows, move out)
+            }
+            if q is .Err(k) { if (n == "IFERROR" || k == E_NA) && c.need is .None {
+                let v = c.eval(b, h, a[1])
+                return if v is .Skip { Val.Num(0.0) } else { v }
+            } }
+            q
+        }
+        "CHOOSE" => {
+            let e = c.eval(b, h, a[0])
+            let q = c.scalar(b, h, move e)
+            if q is .Zone(_) | .Grid(_) {
+                // Columns picked one by one, as in CHOOSE({1,2},A:A,C:C).
+                let (rows, cols) = c.size(q)
+                let parts: Vec<Val> = []
+                let (hh, ww) = (rows, cols)
+                for i in 1..a.len() {
+                    let v = c.eval(b, h, a[i])
+                    c.hold(b, v)
+                    let z = c.size(v)
+                    hh = std.num.max(hh, z.0)
+                    ww = std.num.max(ww, z.1)
+                    parts.push(move v)
+                }
+                let out: Vec<Val> = []
+                for i in 0..hh { for j in 0..ww {
+                    let k = num(c.item(b, q, i, j)) catch { _ => 0.0 }
+                    out.push(if k >= 1.0 && k < (parts.len() + 1).to_f64() { c.item(b, parts[k.to_u64() - 1], i, j).to_owned() } else { Val.Err(E_VALUE) })
+                } }
+                return grid(ww, hh, move out)
+            }
+            let k = num(q)?
+            if k < 1.0 || k >= a.len().to_f64() { fail Fault { code: E_VALUE } }
+            c.eval(b, h, a[k.to_u64()])
+        }
+        "SWITCH" => {
+            let e = c.eval(b, h, a[0])
+            let q = c.single(b, h, move e)
+            if q is .Err(k) { fail Fault { code: k } }
+            let i: u64 = 1
+            while i + 1 < a.len() {
+                let w = c.eval(b, h, a[i])
+                let v = c.single(b, h, move w)
+                if order(q, v) is .Equal { return c.eval(b, h, a[i + 1]) }
+                i += 2
+            }
+            if i < a.len() { return c.eval(b, h, a[i]) }
+            fail Fault { code: E_NA }
+        }
+        "LET" => {
+            let keep = c.env.len()
+            let i: u64 = 0
+            while i + 2 < a.len() {
+                let .Name(w) = a[i] else {
+                    c.env.truncate(keep)
+                    fail Fault { code: E_NAME }
+                }
+                let v = c.eval(b, h, a[i + 1])
+                c.env.push((fold_str(w), move v))
+                i += 2
+            }
+            let v = c.eval(b, h, a[a.len() - 1])
+            c.env.truncate(keep)
+            v
+        }
+        "LAMBDA" => {
+            let names: Vec<str> = []
+            for i in 0..a.len() - 1 {
+                let .Name(w) = a[i] else { fail Fault { code: E_VALUE } }
+                names.push(fold_str(w))
+            }
+            Val.Fun([Fun { names: move names, body: a[a.len() - 1].clone(), env: c.env.clone() }])
+        }
+        "ISOMITTED" => Val.Bool(c.eval(b, h, a[0]) is .Skip)
+        "MAP" | "REDUCE" | "SCAN" | "BYROW" | "BYCOL" | "MAKEARRAY" => {
+            let v: Vec<Val> = []
+            for x in a {
+                let w = c.eval(b, h, x)
+                c.hold(b, w)
+                if w is .Err(k) { fail Fault { code: k } }
+                v.push(move w)
+            }
+            if c.need is .Some(_) { return Val.Empty }
+            c.with_fun(b, h, n, v)?
+        }
+        _ => fail Fault { code: E_NAME }
+    }
+}
+
+priv fn Calc.with_fun(mut c: Calc, b: Book, h: Host, n: str, v: Vec<Val>) -> Val fails { Fault } {
+    let f = v[v.len() - 1].clone()
+    if !(f is .Fun(_)) { fail Fault { code: E_VALUE } }
+    let out: Vec<Val> = []
+    if n == "MAKEARRAY" {
+        let (rows, cols) = (whole(v[0])?, whole(v[1])?)
+        if rows < 1 || cols < 1 || rows > 100000 || cols > 16384 || rows * cols > 1000000 { fail Fault { code: E_VALUE } }
+        for i in 0..rows { for j in 0..cols {
+            let x = c.invoke(b, h, f, [Val.Num((i + 1).to_f64()), Val.Num((j + 1).to_f64())])
+            out.push(c.single(b, h, move x))
+        } }
+        return grid(cols.to_u32(), rows.to_u32(), move out)
+    }
+    let src = if n == "REDUCE" || n == "SCAN" { v[1].clone() } else { v[0].clone() }
+    let (rows, cols) = c.size(src)
+    match n {
+        "MAP" => {
+            for i in 0..v.len() - 1 {
+                let z = c.size(v[i])
+                rows = std.num.max(rows, z.0)
+                cols = std.num.max(cols, z.1)
+            }
+            for i in 0..rows { for j in 0..cols {
+                let args: Vec<Val> = []
+                for k in 0..v.len() - 1 { args.push(c.item(b, v[k], i, j).to_owned()) }
+                let x = c.invoke(b, h, f, move args)
+                out.push(c.single(b, h, move x))
+            } }
+            grid(cols, rows, move out)
+        }
+        "REDUCE" | "SCAN" => {
+            let acc = v[0].clone()
+            if n == "SCAN" { acc = c.single(b, h, move acc) }
+            for i in 0..rows { for j in 0..cols {
+                let one = c.item(b, src, i, j).to_owned()
+                let next = if acc is .Skip { one.clone() } else { c.invoke(b, h, f, [acc.clone(), move one]) }
+                acc = if next is .Zone(_) { c.flat(b, move next) } else { move next }
+                if n == "SCAN" { out.push(c.single(b, h, acc.clone())) }
+            } }
+            if n == "SCAN" { grid(cols, rows, move out) } else { acc }
+        }
+        _ => {
+            let by_row = n == "BYROW"
+            let k = if by_row { rows } else { cols }
+            for i in 0..k {
+                let line: Vec<Val> = []
+                for j in 0..(if by_row { cols } else { rows }) { line.push(if by_row { c.item(b, src, i, j).to_owned() } else { c.item(b, src, j, i).to_owned() }) }
+                let arg = if by_row { grid(cols, 1, move line) } else { grid(1, rows, move line) }
+                let x = c.invoke(b, h, f, [move arg])
+                out.push(c.single(b, h, move x))
+            }
+            if by_row { grid(1, rows, move out) } else { grid(cols, 1, move out) }
+        }
+    }
+}
+
+priv fn Calc.apply(mut c: Calc, b: Book, h: Host, f: Val, a: Vec<Ex>) -> Val fails { Fault } {
+    if f is .Err(k) { fail Fault { code: k } }
+    let args: Vec<Val> = []
+    for x in a { args.push(c.eval(b, h, x)) }
+    c.invoke(b, h, f, move args)
+}
+
+/// Calls a LAMBDA.
+priv fn Calc.invoke(mut c: Calc, b: Book, h: Host, f: Val, move args: Vec<Val>) -> Val {
+    let .Fun(g) = f else { return if f is .Err(k) { Val.Err(k) } else { Val.Err(E_VALUE) } }
+    if args.len() > g[0].names.len() { return Val.Err(E_VALUE) }
+    let env = std.mem.replace(mut c.env, g[0].env.clone())
+    let i: u64 = 0
+    for v in move args {
+        c.env.push((g[0].names[i].clone(), move v))
+        i += 1
+    }
+    while i < g[0].names.len() {
+        c.env.push((g[0].names[i].clone(), .Skip))
+        i += 1
+    }
+    let v = c.eval(b, h, g[0].body)
+    c.env = move env
+    v
+}
+
+// ---- Values ----------------------------------------------------------------------------------
+
+/// A value as a number, as arithmetic takes it.
+pub fn num(v: Val) -> f64 fails { Fault } {
+    match v {
+        .Num(n) => n
+        .Empty | .Skip => 0.0
+        .Bool(x) => if x { 1.0 } else { 0.0 }
+        .Err(k) => fail Fault { code: k }
+        .Text(s) => {
+            if parse_num(s) is .Some(n) { return n }
+            fail Fault { code: E_VALUE }
+        }
+        _ => fail Fault { code: E_VALUE }
+    }
+}
+
+/// A number cut to a whole one, kept within what fits.
+pub fn whole(v: Val) -> i64 fails { Fault } {
+    let n = num(v)?
+    if n > 9e15 || n < -9e15 { fail Fault { code: E_NUM } }
+    n.floor().to_i64()
+}
+
+/// A number with its fraction dropped, towards zero.
+pub fn cut(v: Val) -> i64 fails { Fault } {
+    let n = num(v)?
+    if n > 9e15 || n < -9e15 { fail Fault { code: E_NUM } }
+    n.to_i64()
+}
+
+pub fn truth(v: Val) -> bool fails { Fault } {
+    match v {
+        .Num(n) => n != 0.0
+        .Empty | .Skip => false
+        .Bool(x) => x
+        .Err(k) => fail Fault { code: k }
+        .Text(s) => {
+            let w = fold_str(s)
+            if w == "true" { return true }
+            if w == "false" { return false }
+            fail Fault { code: E_VALUE }
+        }
+        _ => fail Fault { code: E_VALUE }
+    }
+}
+
+pub fn text(v: Val) -> str fails { Fault } {
+    match v {
+        .Text(s) => s.clone()
+        .Num(n) => general(n)
+        .Empty | .Skip => ""
+        .Bool(x) => if x { "TRUE" } else { "FALSE" }
+        .Err(k) => fail Fault { code: k }
+        _ => fail Fault { code: E_VALUE }
+    }
+}
+
+/// Which of two values comes first: numbers, then text, then FALSE and TRUE.
+pub fn order(x: Val, y: Val) -> std.Ordering {
+    match x {
+        .Num(a) => match y {
+            .Num(b) => order_num(a, b)
+            .Empty | .Skip => order_num(a, 0.0)
+            _ => .Less
+        }
+        .Text(a) => match y {
+            .Text(b) => order_text(a, b)
+            .Empty | .Skip => if a == "" { .Equal } else { .Greater }
+            .Num(_) => .Greater
+            _ => .Less
+        }
+        .Bool(a) => match y {
+            .Bool(b) => if a == b { .Equal } else if a { .Greater } else { .Less }
+            .Empty | .Skip => if a { .Greater } else { .Equal }
+            _ => .Greater
+        }
+        .Empty | .Skip => match y {
+            .Num(b) => order_num(0.0, b)
+            .Text(b) => if b == "" { .Equal } else { .Less }
+            .Bool(b) => if b { .Less } else { .Equal }
+            _ => .Equal
+        }
+        _ => .Greater
+    }
+}
+
+/// Numbers that differ only past their fifteenth digit count as equal, as in Excel.
+pub fn order_num(a: f64, b: f64) -> std.Ordering {
+    if a == b { return .Equal }
+    let d = if a > b { a - b } else { b - a }
+    let m = std.f64.max(a.abs(), b.abs())
+    if d < m * 5e-16 { return .Equal }
+    if a < b { .Less } else { .Greater }
+}
+
+pub fn order_text(a: str, b: str) -> std.Ordering {
+    let plain = true
+    for i in 0..a.len() { if a.byte(i) >= 128 { plain = false } }
+    for i in 0..b.len() { if b.byte(i) >= 128 { plain = false } }
+    if !plain { return fold_str(a).cmp(fold_str(b)) }
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let (x, y) = (sort_place(a.byte(i)), sort_place(b.byte(i)))
+        if x != y { return if x < y { .Less } else { .Greater } }
+    }
+    if a.len() == b.len() { .Equal } else if a.len() < b.len() { .Less } else { .Greater }
+}
+
+/// Signs come before digits and digits before letters, whatever their case.
+@inline
+priv fn sort_place(c: u8) -> u32 {
+    if c >= 'A' && c <= 'Z' { return c.to_u32() + 332 }
+    if c >= 'a' && c <= 'z' { return c.to_u32() + 300 }
+    if c >= '0' && c <= '9' { return c.to_u32() + 200 }
+    // The underscore comes first among signs.
+    if c == '_' { 1 } else { c.to_u32() }
+}
+
+pub fn binary(op: u8, x: Val, y: Val) -> Val {
+    if x is .Err(k) { return Val.Err(k) }
+    if y is .Err(k) { return Val.Err(k) }
+    match op {
+        '&' => {
+            let s = text(x) catch { Fault { code } => { return Val.Err(code) } }
+            s.push(text(y) catch { Fault { code } => { return Val.Err(code) } })
+            if s.len() > 131000 { return Val.Err(E_VALUE) }
+            Val.Text(move s)
+        }
+        '=' => Val.Bool(order(x, y) is .Equal)
+        'n' => Val.Bool(!(order(x, y) is .Equal))
+        '<' => Val.Bool(order(x, y) is .Less)
+        '>' => Val.Bool(order(x, y) is .Greater)
+        'l' => Val.Bool(!(order(x, y) is .Greater))
+        'g' => Val.Bool(!(order(x, y) is .Less))
+        _ => {
+            let a = num(x) catch { Fault { code } => { return Val.Err(code) } }
+            let b = num(y) catch { Fault { code } => { return Val.Err(code) } }
+            let v = match op {
+                '+' => near_zero(a, b, a + b)
+                '-' => near_zero(a, -b, a - b)
+                '*' => a * b
+                '/' => {
+                    if b == 0.0 { return Val.Err(E_DIV) }
+                    a / b
+                }
+                _ => return power(a, b)
+            }
+            if v.is_finite() { Val.Num(v) } else { Val.Err(E_NUM) }
+        }
+    }
+}
+
+/// A sum that all but cancels out is 0, as in Excel.
+@inline
+priv fn near_zero(a: f64, b: f64, v: f64) -> f64 {
+    if v != 0.0 && v.abs() < std.f64.max(a.abs(), b.abs()) * 4e-16 { 0.0 } else { v }
+}
+
+pub fn power(a: f64, b: f64) -> Val {
+    if a == 0.0 && b == 0.0 { return Val.Err(E_NUM) }
+    if a == 0.0 && b < 0.0 { return Val.Err(E_DIV) }
+    let v = a.pow(b)
+    // Odd roots of negative numbers, as in (-8)^(1/3).
+    if v.is_nan() && a < 0.0 {
+        let n = 1.0 / b
+        let k = n.round()
+        if (n - k).abs() < 1e-9 && k.abs() < 1e9 && k.to_i64() % 2 != 0 { return Val.Num(0.0 - (0.0 - a).pow(b)) }
+    }
+    if v.is_finite() { Val.Num(v) } else { Val.Err(E_NUM) }
+}
+
+/// Numbers and blocks of them, as SUM and its like take them: text and TRUE inside blocks are
+/// passed over, but count when written as arguments. The first error is the result.
+pub fn Calc.numbers(mut c: Calc, b: Book, a: [Val]) -> Vec<f64> fails { Fault } {
+    let out: Vec<f64> = []
+    for v in a {
+        match v {
+            .Zone(z) => c.numbers_in(b, z, mut out)?
+            .Zones(l) => { for z in l { c.numbers_in(b, z, mut out)? } }
+            .Grid(g) => { for x in g[0].v { match x { .Num(n) => out.push(n), .Err(k) => fail Fault { code: k }, _ => {} } } }
+            .Skip => out.push(0.0)
+            .Empty => {}
+            _ => out.push(num(v)?)
+        }
+    }
+    out
+}
+
+priv fn Calc.numbers_in(mut c: Calc, b: Book, z0: Zone, mut out: Vec<f64>) fails { Fault } {
+    let z = c.clamp(z0)
+    c.settle(b, z)
+    let i = b.find(z.s)
+    if i == NONE { fail Fault { code: E_REF } }
+    let rows = b.sheets[i.to_u64()].rows
+    let some = false
+    for q in c.spills { if q.zone.meets(z) { some = true } }
+    if some {
+        for r in z.r0..z.r1 + 1 { for k in z.c0..z.c1 + 1 { match c.peek(b, z.s, r, k) { .Num(n) => out.push(n), .Err(e) => fail Fault { code: e }, _ => {} } } }
+        return
+    }
+    for r in z.r0..std.num.min(z.r1 + 1, rows.len().to_u32()) {
+        let row = rows[r.to_u64()]
+        let k = row.seek(z.c0).0
+        while k < row.cells.len() && row.cells[k].col <= z.c1 {
+            let q = row.cells[k]
+            if q.f != 0 { add_num(mut out, c.item(b, c.vals[q.f.to_u64() - 1], 0, 0))? } else { add_num(mut out, q.v)? }
+            k += 1
+        }
+    }
+}
+
+/// Every value in blocks and arguments, one after another.
+pub fn Calc.every(mut c: Calc, b: Book, a: [Val]) -> Vec<Val> fails { Fault } {
+    let out: Vec<Val> = []
+    for v in a {
+        match v {
+            .Zone(z) => c.every_in(b, z, mut out)
+            .Zones(l) => { for z in l { c.every_in(b, z, mut out) } }
+            .Grid(g) => { for x in g[0].v { out.push(x.clone()) } }
+            _ => out.push(v.clone())
+        }
+    }
+    out
+}
+
+priv fn Calc.every_in(mut c: Calc, b: Book, z0: Zone, mut out: Vec<Val>) {
+    let z = c.clamp(z0)
+    c.settle(b, z)
+    if z.w().to_u64() * z.h().to_u64() > 20000000 { return }
+    for r in z.r0..z.r1 + 1 { for k in z.c0..z.c1 + 1 { out.push(c.peek(b, z.s, r, k).to_owned()) } }
+}
+
+/// A test as COUNTIF and its like take it: a value, or a sign and a value, with * and ? in text.
+pub struct Test {
+    op: u8 = '='
+    n: Option<f64> = .None
+    s: str = ""
+    wild: bool = false
+    flag: Option<bool> = .None
+    err: u8 = 0
+}
+
+pub fn test_of(v: Val) -> Test {
+    let s = match v {
+        .Num(n) => { return Test { n: .Some(n) } }
+        .Bool(x) => { return Test { flag: .Some(x) } }
+        .Err(k) => { return Test { err: k } }
+        .Text(s) => s.clone()
+        _ => { return Test { n: .Some(0.0) } }
+    }
+    let op: u8 = '='
+    let from: u64 = 0
+    let bare = true
+    for p in SIGNS {
+        if s.starts_with(p.0) {
+            op = p.1
+            from = p.0.len()
+            bare = false
+            break
+        }
+    }
+    let rest = s[from..].clone()
+    if rest != "" { if parse_num(rest) is .Some(n) { return Test { op, n: .Some(n) } } }
+    let low = fold_str(rest)
+    if low == "true" || low == "false" { return Test { op, flag: .Some(low == "true") } }
+    let e = error_no(upper_str(rest))
+    if e != 0 { return Test { op, err: e } }
+    // "=" alone finds empty cells; an empty text finds empty text too.
+    let wild = (op == '=' || op == 'n') && (low.contains("*") || low.contains("?") || low.contains("~"))
+    Test { op, s: move low, wild, err: if rest == "" && !bare { 200 } else { 0 } }
+}
+
+pub fn Test.fits(t: Test, v: Val) -> bool {
+    if t.err == 200 {
+        if t.op != 'n' && t.op != '=' { return false }
+        let none = v is .Empty | .Skip
+        return if t.op == 'n' { !none } else { none }
+    }
+    if t.err != 0 {
+        let same = if v is .Err(k) { k == t.err } else { false }
+        return same != (t.op == 'n')
+    }
+    if t.flag is .Some(x) {
+        let .Bool(y) = v else { return t.op == 'n' }
+        return match t.op { 'n' => x != y, '=' => x == y, '<' => x && !y, '>' => y && !x, 'l' => x || !y, _ => y || !x }
+    }
+    if t.n is .Some(n) {
+        let m = match v {
+            .Num(m) => m
+            .Text(s) => {
+                // Text that reads as the number counts as equal to it.
+                if t.op != '=' && t.op != 'n' { return false }
+                if s.len() == 0 || s.len() > 40 || !(digit(s.byte(0)) || !letter(s.byte(0))) { return t.op == 'n' }
+                let .Some(m) = parse_num(s) else { return t.op == 'n' }
+                m
+            }
+            _ => { return t.op == 'n' }
+        }
+        let o = order_num(m, n)
+        return match t.op { '=' => o is .Equal, 'n' => !(o is .Equal), '<' => o is .Less, '>' => o is .Greater, 'l' => !(o is .Greater), _ => !(o is .Less) }
+    }
+    if v is .Empty | .Skip { return if t.op == '=' { t.s == "" } else { t.op == 'n' && t.s != "" } }
+    let .Text(s) = v else { return t.op == 'n' }
+    if t.op == '=' || t.op == 'n' {
+        let same = if t.wild { like(t.s, fold_str(s)) } else { s.len() == t.s.len() && fold_str(s) == t.s }
+        return same != (t.op == 'n')
+    }
+    let o = order_text(s, t.s)
+    match t.op { '<' => o is .Less, '>' => o is .Greater, 'l' => !(o is .Greater), _ => !(o is .Less) }
+}
+
+/// Whether text fits a pattern in which ? is any letter, * any stretch and ~ keeps the next as is.
+pub fn like(p: str, s: str) -> bool {
+    let q = writer.scalars(p)
+    let t = writer.scalars(s)
+    let (i, j) = (0u64, 0u64)
+    let (star, mark) = (NONE.to_u64(), 0u64)
+    while j < t.len() {
+        if i < q.len() && q[i] == '*' {
+            star = i
+            mark = j
+            i += 1
+            continue
+        }
+        let keep = i + 1 < q.len() && q[i] == '~'
+        let k = if keep { i + 1 } else { i }
+        if k < q.len() && (q[k] == t[j] || (!keep && q[k] == '?')) {
+            i = k + 1
+            j += 1
+            continue
+        }
+        if star == NONE.to_u64() { return false }
+        i = star + 1
+        mark += 1
+        j = mark
+    }
+    while i < q.len() && q[i] == '*' { i += 1 }
+    i == q.len()
+}
+
+/// Where a pattern first fits inside `t` from `from`, in letters; for SEARCH.
+pub fn like_in(p: [u32], t: [u32], from: u64) -> Option<u64> {
+    for at in from..t.len() + 1 {
+        let i: u64 = 0
+        let j = at
+        let (star, mark) = (NONE.to_u64(), 0u64)
+        loop {
+            while i < p.len() && p[i] == '*' {
+                star = i
+                mark = j
+                i += 1
+            }
+            if i == p.len() { return .Some(at) }
+            if j >= t.len() { break }
+            let keep = i + 1 < p.len() && p[i] == '~'
+            let k = if keep { i + 1 } else { i }
+            if p[k] == t[j] || (!keep && p[k] == '?') {
+                i = k + 1
+                j += 1
+                continue
+            }
+            if star == NONE.to_u64() { break }
+            i = star + 1
+            mark += 1
+            j = mark
+        }
+    }
+    .None
+}
+
+/// A random number from 0 up to 1.
+pub fn Calc.random(mut c: Calc) -> f64 {
+    let x = c.seed
+    x = x ^ (x >> 12)
+    x = x ^ ((x & 0x7F_FFFFFFFF) << 25)
+    x = x ^ (x >> 27)
+    c.seed = x
+    (x >> 11).to_f64() / 9007199254740992.0
+}
+
+priv const SIGNS: [(str, u8); 6] = [("<=", 'l'), (">=", 'g'), ("<>", 'n'), ("=", '='), ("<", '<'), (">", '>')]
+
+priv fn add_num(mut out: Vec<f64>, v: Val) fails { Fault } { match v { .Num(n) => out.push(n), .Err(e) => fail Fault { code: e }, _ => {} } }
