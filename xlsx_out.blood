@@ -372,7 +372,7 @@ priv fn Desk.sheet(mut k: Desk, b: Book, c: Calc, at: u64) {
         o.push("</row>")
     }
     o.push("</sheetData>")
-    if s.lock { o.push("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"/>") }
+    if s.lock { o.push("<sheetProtection${s.lock_as} sheet=\"1\" objects=\"1\" scenarios=\"1\"/>") }
     if s.filter is .Some(f) {
         // A table keeps its own filter.
         let apart = true

@@ -156,7 +156,12 @@ pub fn read_sheet(mut b: Book, mut p: Shop, z: writer.Zip, at: u64, path: str) f
                 b.sheets[at].cur_r = q.r0
                 b.sheets[at].cur_c = q.c0
             }
-            "sheetProtection" => { b.sheets[at].lock = yes(x.attr(t, "sheet")) }
+            "sheetProtection" => {
+                b.sheets[at].lock = yes(x.attr(t, "sheet"))
+                let l = ""
+                for k in ["password", "algorithmName", "hashValue", "saltValue", "spinCount"] { if x.attr(t, k) != "" { put_attr(mut l, k, x.attr(t, k)) } }
+                b.sheets[at].lock_as = move l
+            }
             "mergeCell" => if area(x.attr(t, "ref"), id) is .Some(q) { if !q.one() && b.sheets[at].merges.len() < 100000 { b.sheets[at].merges.push(q) } }
             "conditionalFormatting" => { zones = areas(x.attr(t, "sqref"), id) }
             "cfRule" => {

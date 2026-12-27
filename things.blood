@@ -18,7 +18,7 @@ pub fn Work.add_cond(mut w: Work, move c: Cond) {
     let l: Vec<Cond> = [move c]
     l.append_move(std.mem.replace(mut f.conds, []))
     f.conds = move l
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 /// The parts of `z` that `o` leaves uncovered.
@@ -51,7 +51,7 @@ pub fn Work.clear_conds(mut w: Work, all: bool) {
         for i in 0..f.conds.len() { f.conds[i].zones = without(f.conds[i].zones, cut) }
         f.conds.retain(|c| c.zones.len() > 0)
     }
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 /// Sets what may be typed in the selected cells; `None` allows anything.
@@ -65,7 +65,7 @@ pub fn Work.set_check(mut w: Work, move c: Option<Check>) {
         one.zones = move cut
         f.checks.push(move one)
     }
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 pub fn Work.note_at(w: Work, r: u32, c: u32) -> Option<u64> {
@@ -78,7 +78,7 @@ pub fn Work.set_note(mut w: Work, text: str) {
     let f = w.frame()
     f.notes.retain(|n| n.r != r || n.c != c)
     if text != "" { f.notes.push(Note { r, c, who: "", text: text.clone() }) }
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 pub fn Work.link_at(w: Work, r: u32, c: u32) -> Option<str> {
@@ -124,7 +124,7 @@ pub fn Work.join(mut w: Work) {
 pub fn Work.set_floats(mut w: Work, move l: Vec<Float>) {
     let f = w.frame()
     f.floats = move l
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 pub fn Work.add_picture(mut w: Work, kind: u32, move data: Vec<u8>, pw: i32, ph: i32) {

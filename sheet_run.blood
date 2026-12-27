@@ -35,11 +35,20 @@ pub fn App.switch(mut a: App, sheets: bool) needs { All } {
 /// After anything on the sheet changed or moved.
 @inline(never)
 pub fn App.after(mut a: App) needs { Win, Measure } {
+    let _ = a.say_locked(false)
     if a.k.float is .Some(i) && i >= a.k.w.sheet().floats.len() { a.k.float = .None }
     if a.k.float is .None { a.show_cell(a.k.w.at.r, a.k.w.at.c) }
     a.wake_caret()
     a.retitle()
     a.repaint()
+}
+
+/// Says so if the sheet's lock stopped the last change, or stops typing in the selected cell.
+pub fn App.say_locked(mut a: App, typing: bool) -> bool needs { Win } {
+    if !a.k.w.refused && !(typing && a.k.w.closed(a.k.w.at.r, a.k.w.at.c)) { return false }
+    a.k.w.refused = false
+    a.warn("This sheet is locked", "Only cells marked “Leave open” can be changed. To change the rest, turn off Lock sheet in the View tab first.")
+    true
 }
 
 /// Selects one cell and shows it.
@@ -103,6 +112,7 @@ priv fn App.total(mut a: App, name: str) needs { All } fails { calc.Refused, cal
     let got = a.k.w.sum_range(r, c)
     if got is .Some(q) { t = "=$name(${calc.zone_name(q)})" }
     a.start_typing(t, true, false)
+    if !a.k.on { return }
     a.k.text.at = t.len() - 1
     a.k.text.from = if got is .Some(_) { name.len() + 2 } else { t.len() - 1 }
 }
@@ -256,6 +266,7 @@ priv fn App.put_function(mut a: App, n: u32) needs { All } {
     let name = calc.FUNCS[n.to_u64()].0.clone()
     let none = calc.FUNCS[n.to_u64()].2 == 0
     if !a.k.on { a.start_typing("=", true, false) }
+    if !a.k.on { return }
     if a.k.text.t.len() == 0 { a.k_put(0, 0, to16("=")) }
     let (lo, hi) = a.k.span()
     a.k_put(lo, hi, to16(if none { "$name()" } else { "$name(" }))
@@ -680,6 +691,7 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
         S_UNFREEZE => a.freeze(0, 0)
         S_LINES | S_HEADS | S_ZEROS | S_PRINT_LINES | S_LOCK => {
             let on = !a.sheet_lit(id)
+            if id == S_LOCK && !on && a.k.w.sheet().lock_as != "" { fail calc.Refused { why: "This sheet was locked with a password in another program. Take the lock off there" } }
             a.k.w.set_frame(match id { S_LINES => 0, S_HEADS => 1, S_ZEROS => 2, S_PRINT_LINES => 4, _ => 5 }, on)
             a.after()
             if id == S_LOCK { a.note = if on { "The sheet is locked; only open cells can be changed" } else { "The sheet can be changed again" } }

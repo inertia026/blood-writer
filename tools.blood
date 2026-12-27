@@ -679,10 +679,18 @@ pub fn Work.hide_cols(mut w: Work, on: bool) {
     w.done()
 }
 
-/// Changes a sheet's settings through `f`, which came from `frame`.
-pub fn Work.reframe(mut w: Work, move f: Sheet) {
+/// Changes a sheet through `f`, which came from `frame`.
+pub fn Work.remake(mut w: Work, move f: Sheet) {
     w.begin()
     w.act(.Frame([move f]))
+    w.done()
+}
+
+/// The same for how a sheet is shown and printed, which a lock does not stop.
+pub fn Work.reframe(mut w: Work, move f: Sheet) {
+    w.begin()
+    let back = w.b.apply(.Frame([move f]))
+    w.parts.push(move back)
     w.done()
 }
 

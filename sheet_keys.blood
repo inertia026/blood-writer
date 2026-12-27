@@ -8,6 +8,7 @@ pub fn Board.span(k: Board) -> (u64, u64) { (std.num.min(k.text.at, k.text.from)
 /// Starts typing in the selected cell. `inside` lets the arrows move in the text.
 pub fn App.start_typing(mut a: App, s: str, inside: bool, in_bar: bool) needs { Win, Measure } {
     a.k.float = .None
+    if a.say_locked(true) { return }
     a.k.on = true
     a.k.inside = inside
     a.k.in_bar = in_bar
@@ -109,6 +110,7 @@ pub fn App.end_typing(mut a: App, all: bool, block: bool) -> bool needs { Win, M
     a.k.on = false
     a.k.hints = []
     a.k.ref_on = false
+    let _ = a.say_locked(false)
     a.lay_sheet()
     a.retitle()
     a.repaint()
@@ -128,6 +130,7 @@ pub fn App.k_put(mut a: App, s: u64, e: u64, with: [u16]) needs { Win, Measure }
 /// Puts text in the cell being typed in, or in a new one.
 pub fn App.type_into_cell(mut a: App, s: str) needs { Win, Measure } {
     if !a.k.on { a.start_typing("", false, false) }
+    if !a.k.on { return }
     let (lo, hi) = a.k.span()
     a.k_put(lo, hi, to16(s))
     a.repaint()
@@ -260,6 +263,7 @@ pub fn App.sheet_typed(mut a: App, c: u16) needs { Win, Measure } {
     if a.k.float is .Some(_) { a.k.float = .None }
     if !a.k.on && c == ' ' && a.tick(a.k.w.at.r, a.k.w.at.c) { return }
     if !a.k.on { a.start_typing("", false, false) }
+    if !a.k.on { return }
     if a.k.text.t.len() >= 32000 { return }
     let (lo, hi) = a.k.span()
     a.k_put(lo, hi, [c])
@@ -837,6 +841,7 @@ pub fn App.sheet_drop(mut a: App) needs { All } {
         }
         _ => {}
     }
+    let _ = a.say_locked(false)
     a.lay_sheet()
     a.retitle()
     a.repaint()

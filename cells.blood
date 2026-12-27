@@ -360,6 +360,8 @@ pub struct Sheet {
     notes: Vec<Note> = []
     floats: Vec<Float> = []
     lock: bool = false
+    /// How a file's lock was written when it has a password, to be saved as it was.
+    lock_as: str = ""
     // Printing.
     wide: bool = false
     paper: u32 = 9

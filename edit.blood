@@ -79,6 +79,9 @@ pub struct Work {
     dirty: bool = false
     /// Whether several changes are being made into one step.
     held: bool = false
+    /// Whether the change being made touches a locked sheet, and whether the last one did.
+    barred: bool = false
+    refused: bool = false
     /// Counts every change of anything that shows.
     turn: u64 = 1
     year: i64 = 2025
@@ -154,6 +157,7 @@ pub fn Work.let_go(mut w: Work) {
 /// Takes back what was done of a change that could not be finished.
 pub fn Work.abandon(mut w: Work) {
     w.held = false
+    w.barred = false
     if w.parts.len() == 0 { return }
     let l = std.mem.replace(mut w.parts, [])
     l.reverse()
@@ -171,15 +175,40 @@ pub fn Work.begin(mut w: Work) {
 
 /// Does a part and remembers how to take it back.
 pub fn Work.act(mut w: Work, move p: Part) {
+    if w.shut(p) { w.barred = true }
     let back = w.b.apply(move p)
     w.parts.push(move back)
 }
+
+/// Whether a locked sheet does not allow a part. Cells marked open may change, and so may how
+/// the sheet is shown and printed.
+priv fn Work.shut(w: Work, p: Part) -> bool {
+    match p {
+        .Cells { s, l } => {
+            let k = w.b.sheets[w.b.find(s).to_u64()]
+            if !k.lock { return false }
+            for x in l { if w.b.look(k.look_at(x.0, x.1)).flags & OPEN == 0 { return true } }
+            false
+        }
+        .Heads { s, .. } | .RowsIn { s, .. } | .RowsOut { s, .. } | .ColsIn { s, .. } | .ColsOut { s, .. } => w.b.sheets[w.b.find(s).to_u64()].lock
+        .Frame(l) => l[0].id == w.id() && w.sheet().lock
+        _ => false
+    }
+}
+
+/// Whether a cell cannot be typed in because its sheet is locked.
+pub fn Work.closed(w: Work, r: u32, c: u32) -> bool { w.sheet().lock && w.b.look(w.sheet().look_at(r, c)).flags & OPEN == 0 }
 
 /// Ends a change started with `begin`.
 pub fn Work.done(mut w: Work) {
     if w.parts.len() == 0 { return }
     if w.held {
         w.touched()
+        return
+    }
+    if w.barred {
+        w.abandon()
+        w.refused = true
         return
     }
     let l = std.mem.replace(mut w.parts, [])
