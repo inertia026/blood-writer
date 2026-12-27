@@ -709,7 +709,7 @@ priv fn App.timer(mut a: App, id: u64) needs { All } {
                 a.save(false)
                 a.note = "Saved by itself"
             }
-            if !a.cells && a.autosave && a.d.dirty && a.path != "" && !a.d.lossy && a.dialog.ask == Ask.None && a.format != Format.Csv && a.format != Format.Md && ending(a.path) != "doc" && !(a.format == Format.Txt && a.has_formatting()) {
+            if !a.cells && a.autosave && a.d.dirty && a.path != "" && !a.d.lossy && a.dialog.ask == Ask.None && a.format != Format.Csv && a.format != Format.Md && !older_word(a.path) && !(a.format == Format.Txt && a.has_formatting()) {
                 a.save(false)
                 a.note = "Saved by itself"
             }

@@ -296,3 +296,16 @@ test "paragraphs pasted before a heading keep their look, and the heading its ow
     assert d.paras[0].f.align == RIGHT && d.paras[0].f.head == 0 && d.paras[1].f.align == CENTER
     assert d.paras[2].f.head == 1 && from16(d.paras[2].text) == "Heading"
 }
+
+test "tables start only in the running text, and older kinds of file are known" {
+    let d = with_lines("one\ntwo")
+    assert d.in_text()
+    d.insert_table(2, 2)
+    assert !d.in_text()
+    let n = d.paras.len()
+    d.insert_table(2, 2)
+    assert d.paras.len() == n
+    d.sel = caret_at(Pos { p: d.open_zone(HEADER, 0), i: 0 })
+    assert !d.in_text()
+    assert older_word("C:\\a\\b.DOTX") && older_word("x.doc") && !older_word("x.docx") && !older_word("doc")
+}

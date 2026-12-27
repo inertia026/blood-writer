@@ -1361,9 +1361,11 @@ pub fn Doc.size_pic(mut d: Doc, at: Pos, w: u32) {
 
 // ---- Tables ----------------------------------------------------------------------------------
 
+/// Whether the caret is in the running text, outside tables.
+pub fn Doc.in_text(d: Doc) -> bool { d.paras[d.sel.lo().p].f.table == 0 && d.paras[d.sel.lo().p].f.zone == BODY }
+
 pub fn Doc.insert_table(mut d: Doc, rows: u32, cols: u32) {
-    let here = d.paras[d.sel.lo().p].f
-    if here.table != 0 || here.zone != BODY { return }
+    if !d.in_text() { return }
     let id = d.style_id(Style { hi: NO_COLOR, ..d.current() })
     let t = d.next_table
     d.next_table += 1
