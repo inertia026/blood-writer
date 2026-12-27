@@ -472,11 +472,24 @@ pub fn App.retitle(mut a: App) needs { Win } {
 
 // ---- Settings --------------------------------------------------------------------------------
 
-/// Settings live in a small text file beside the program, so they travel with it.
-priv fn settings_path(name: str) -> str needs { Win } {
+/// Where the running program's file is.
+priv fn own_path() -> str needs { Win } {
     let s: Vec<u16> = Vec.filled(1024, 0)
     let _ = Win.module_path(0, mut s.view_of_mut(), 1000)
-    let dir = folder_of(from16(s))
+    from16(s)
+}
+
+/// Warns when the program's own file is not as it was released.
+pub fn App.check_self(mut a: App) needs { Win, std.sys.Fs } {
+    let file = std.sys.Fs.read(own_path()) ?? []
+    if file.len() > 0 && seal_broken(file) {
+        a.warn("This copy of $APP has been changed", "It is not the program that was released. It may be damaged, or a virus or a person may have altered it.\nClose it, delete it, and download it again from github.com/inertia026/blood-writer")
+    }
+}
+
+/// Settings live in a small text file beside the program, so they travel with it.
+priv fn settings_path(name: str) -> str needs { Win } {
+    let dir = folder_of(own_path())
     "$dir\\$name settings.txt"
 }
 

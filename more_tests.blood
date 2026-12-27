@@ -110,6 +110,27 @@ test "ready-made pages read well" {
     }
 }
 
+test "a changed program file is noticed" {
+    let f = Vec.zeroed_u8(4096)
+    f[0] = 'M'
+    f[1] = 'Z'
+    f[60] = 120
+    assert !seal_broken(f)
+    for i in 0..5u64 { f[400 + i] = ".logo".byte(i) }
+    assert put_seal(mut f) && !seal_broken(f)
+    for at in [2u64, 79, 80, 88, 119, 120, 1500, 4095] {
+        f[at] ^= 1
+        assert seal_broken(f)
+        f[at] ^= 1
+    }
+    f.push(0)
+    assert seal_broken(f)
+    // With the seal wiped off, the logo still tells that there was one.
+    let _ = f.pop() ?? 0
+    for i in 80u64..120 { f[i] = 0 }
+    assert seal_broken(f)
+}
+
 test "files that are programs are turned away" {
     let e = Vec.zeroed_u8(200)
     e[0] = 'M'

@@ -25,6 +25,39 @@ pub fn unsafe_file(b: [u8]) -> str {
     ""
 }
 
+// ---- The program's own seal ------------------------------------------------------------------
+
+/// The seal takes the place of the old "cannot be run in DOS mode" text in the program file: a mark,
+/// then the SHA-256 of everything else in the file.
+priv const SEAL_AT: u64 = 80
+priv const SEAL_END: u64 = 120
+priv const SEAL_MARK: str = "RISEAL1:"
+
+priv fn seal_of(file: [u8]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    h.update(file[..SEAL_AT])
+    h.update(file[SEAL_END..])
+    h.finish()
+}
+
+/// Seals a finished program file. Returns whether there was room for it.
+pub fn put_seal(mut file: Vec<u8>) -> bool {
+    if file.len() < 1024 || file[0] != 'M' || file[1] != 'Z' || file[60].to_u64() + file[61].to_u64() * 256 < SEAL_END { return false }
+    let h = seal_of(file)
+    for i in 0..8u64 { file[SEAL_AT + i] = SEAL_MARK.byte(i) }
+    for i in 0..32u64 { file[SEAL_AT + 8 + i] = h[i] }
+    true
+}
+
+/// Whether a released program file is no longer as it was made. Builds without a logo were never
+/// sealed and pass.
+pub fn seal_broken(file: [u8]) -> bool {
+    if file.len() < 1024 { return true }
+    if !holds(file[..1024], std.bytes.of_str(".logo"), 1024) && !begins(file[SEAL_AT..], std.bytes.of_str(SEAL_MARK)) { return false }
+    let h = seal_of(file)
+    !begins(file[SEAL_AT..], std.bytes.of_str(SEAL_MARK)) || !begins(file[SEAL_AT + 8..], h)
+}
+
 /// Whether some bytes hold a run of others, looking no further than `most`.
 pub fn holds(b: [u8], what: [u8], most: u64) -> bool {
     if what.len() == 0 || b.len() < what.len() { return false }

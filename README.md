@@ -21,7 +21,7 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start worki
 
 | | |
 |---|---|
-| Size of the whole program | **2.76 MB** (2,763,264 bytes), logo and spelling dictionary included |
+| Size of the whole program | **2.77 MB** (2,771,456 bytes), logo and spelling dictionary included |
 | Opens in | **about 0.13 seconds** |
 | Opens a 393-page Word document in | **under 0.5 seconds** |
 | Memory in use after starting | **about 34 MB** |
@@ -34,7 +34,7 @@ ready for typing.
 
 - **Tiny programs.** A word processor and a spreadsheet with their own DOCX, DOC, XLSX, XLS, RTF, CSV,
   Markdown and PDF code, 495 worksheet functions, charts, picture reading, font drawing, spelling
-  dictionary and interface fit in 2.76 MB.
+  dictionary and interface fit in 2.77 MB.
 - **Real speed.** Blood compiles to native code and has no garbage collector to make it pause.
 - **It can do everything itself.** ZIP packing, PNG and JPEG reading, TrueType font drawing, page
   layout, the spell checker, even the logo: all of it here is Blood code.
@@ -105,8 +105,26 @@ Click the open tab again to fold the panel away.
   addresses, and only when you click them. The app itself never goes online.
 - Oversized, endlessly nested and damaged files are stopped by limits. Tens of thousands of deliberately
   damaged files were tried while testing.
+- The program checks its own file at every start and warns if the file was damaged or changed.
 
 This is no replacement for an antivirus program: it keeps files from doing harm *in this app*.
+
+### Is your copy the real one?
+Someone who changes the program on purpose could take the check at the start out as well. To be sure of a
+copy, compare its fingerprint. Open PowerShell in the folder with the program and run:
+
+```powershell
+Get-FileHash "RedInk Office.exe"
+```
+
+The long number must be exactly this one:
+
+```
+5C8018DFC899B1325DEBAEA46FF66E4AF13D7E21A21821B4276E92D6EB159585
+```
+
+It belongs to the program on this page now, and changes with every new version. If yours differs, download
+the program again from this page.
 
 ## Dragging
 - **Table borders:** point at a border until it lights up, then drag. Dragging the left edge moves it.
@@ -178,7 +196,8 @@ not `/opt/blood/winlibs-gui`. Then, in this folder:
     bash release.sh
 
 `release.sh` puts the finished `RedInk Office.exe`, with its logo inside, in `release/`. The logo is added
-by `brand`, a second small program in this folder. The release is built with short file, namespace and
+by `brand`, a second small program in this folder. It also seals the file for the check at the start, and
+shows the fingerprint, which goes under Safety above. The release is built with short file, namespace and
 function names, because every function's name is stored in the program.
 
 ## Credits

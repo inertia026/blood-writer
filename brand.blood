@@ -1,10 +1,18 @@
-/// Run after a build: adds the logo to the `RedInk Office.exe` in the current folder.
+/// Run after a build: adds the logo and the seal, and shows the fingerprint of,  the `RedInk Office.exe` in the current folder.
 namespace brand
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let name = "RedInk Office.exe"
         let .Some(out) = writer.with_logo(std.sys.Fs.read(name) ?? []) else { return 1 }
+        if !writer.put_seal(mut out) { return 3 }
+        let mark = ""
+        for b in std.crypto.sha256(out) {
+            let hex = "0123456789ABCDEF"
+            mark.push_byte(hex.byte((b >> 4).to_u64()))
+            mark.push_byte(hex.byte((b & 15).to_u64()))
+        }
+        std.sys.Stdio.eprintln("SHA-256 $mark")
         try { std.sys.Fs.write_atomic(name, out)? } catch { _ => { return 2 } }
         0
     }
