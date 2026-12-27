@@ -309,3 +309,11 @@ test "tables start only in the running text, and older kinds of file are known" 
     assert !d.in_text()
     assert older_word("C:\\a\\b.DOTX") && older_word("x.doc") && !older_word("x.docx") && !older_word("doc")
 }
+
+test "arrow keys go round a menu and skip its lines" {
+    let items: Vec<(u32, u64, str)> = [(5, 0, "a"), (0, 0, ""), (6, 0, "b")]
+    assert next_line(items, .None, true) == .Some(0) && next_line(items, .None, false) == .Some(2)
+    assert next_line(items, .Some(0), true) == .Some(2) && next_line(items, .Some(2), true) == .Some(0)
+    assert next_line(items, .Some(2), false) == .Some(0)
+    assert next_line([(0, 0, "said")], .None, true) == .None
+}

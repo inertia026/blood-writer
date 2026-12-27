@@ -369,6 +369,35 @@ pub fn App.open_menu(mut a: App, x: i32, y: i32, w: i32, colours: u32, move item
     a.repaint()
 }
 
+/// The menu line that an arrow key goes to from line `at`, past the lines that only part others.
+pub fn next_line(items: [(u32, u64, str)], at: Option<u64>, down: bool) -> Option<u64> {
+    let n = items.len()
+    let i = if at is .Some(k) { k } else if down { n - 1 } else { 0 }
+    for _ in 0..n {
+        i = if down { (i + 1) % n } else { (i + n - 1) % n }
+        if items[i].0 != 0 { return .Some(i) }
+    }
+    .None
+}
+
+/// Arrows and Enter in an open menu. Returns whether the key was used.
+pub fn App.menu_key(mut a: App, vk: u32) -> bool needs { All } {
+    if a.menu.items.len() == 0 || (vk != 0x26 && vk != 0x28 && vk != 0x0D) { return false }
+    let at: Option<u64> = .None
+    for i in 0..a.menu.items.len() { if a.hover != 0 && a.menu.items[i].0 == a.hover { at = .Some(i) } }
+    if vk == 0x0D {
+        if at is .Some(_) { a.run(a.hover) }
+        return true
+    }
+    if next_line(a.menu.items, at, vk == 0x28) is .Some(i) {
+        a.hover = a.menu.items[i].0
+        let (n, show) = a.menu_roll()
+        a.menu.top = std.num.clamp(a.menu.top, std.num.max(i.to_i32() - show + 1, 0), std.num.max(std.num.min(i.to_i32(), n - show), 0))
+        a.repaint()
+    }
+    true
+}
+
 pub fn App.wheel_menu(mut a: App, turn: i32) needs { Win } {
     let (n, show) = a.menu_roll()
     let most = std.num.max(n - show, 0)

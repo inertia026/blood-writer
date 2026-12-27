@@ -483,6 +483,7 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
         }
         return true
     }
+    if a.menu_open && a.menu_key(vk) { return true }
     if a.menu_open && vk != 0x10 && vk != 0x11 {
         a.menu_open = false
         a.repaint()
