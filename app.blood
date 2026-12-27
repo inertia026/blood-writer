@@ -1231,8 +1231,8 @@ pub fn App.open_print(mut a: App) needs { Win } {
 
 pub fn App.print_now(mut a: App) needs { Win, Measure } {
     a.l.update(mut a.d)
-    let paper = if a.cells { a.paper() } else { Paper {} }
-    let pages = if a.cells { paper.leaves.len().to_i32() } else { a.l.pages }
+    let paper = Paper {}
+    let pages = a.l.pages
     let copies = std.num.clamp(whole(from16(a.fields[F_COPIES.to_u64()].t)).to_i32(), 1, 99)
     let range = from16(a.fields[F_RANGE.to_u64()].t)
     let first = whole(range).to_i32()
@@ -1243,6 +1243,15 @@ pub fn App.print_now(mut a: App) needs { Win, Measure } {
     last = std.num.min(last, pages)
     let who = a.printers[a.printer].clone()
     a.close_dialog()
+    if a.cells {
+        paper = a.paper(range) ?? Paper {}
+        first = 1
+        last = paper.leaves.len().to_i32()
+        if last == 0 {
+            a.no_pages()
+            return
+        }
+    }
     if first > last {
         a.warn("Nothing to print", "Those pages are not in this file.")
         return

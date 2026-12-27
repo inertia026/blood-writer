@@ -1,0 +1,56 @@
+/// Tests of the sheet side that need no window.
+namespace writer
+
+/// A board with rows of cells typed in from A1, `|` between cells.
+pub fn board_with(rows: [str]) -> Board {
+    let w = calc.Work.of(calc.Book.new())
+    for r in 0..rows.len() {
+        let c: u32 = 0
+        for t in pieces(rows[r], '|') {
+            w.pick(r.to_u32(), c)
+            try { w.enter(w.zones(), t, false)? } catch { _ => {} }
+            c += 1
+        }
+    }
+    w.pick(0, 0)
+    Board.of(move w)
+}
+
+priv fn leaves(g: Paper) -> str {
+    let out = ""
+    for f in g.leaves {
+        out.push("${f.no}:${calc.zone_name(f.z)}")
+        for q in f.below { out.push("+${calc.zone_name(q.0)}") }
+        out.push(" ")
+    }
+    out
+}
+
+test "selected cells and chosen pages on paper" {
+    let k = board_with(["a|b|c", "1|2|3", "4|5|6"])
+    let id = k.w.id()
+    assert leaves(k.paper()) == "1:A1:C3 "
+    k.part = true
+    k.w.at.sel = [calc.Zone { s: id, r0: 1, c0: 0, r1: 2, c1: 1 }, calc.zone_of(id, 0, 2)]
+    assert leaves(k.paper()) == "1:A2:B3+C1 "
+    k.w.at.sel = [calc.Zone { s: id, r0: 1, c0: 0, r1: 2, c1: 1 }, calc.Zone { s: id, r0: 0, c0: 2, r1: 46, c1: 2 }]
+    let g = k.paper().chosen("") ?? Paper {}
+    assert leaves(g) == "1:A2:B3 2:C1:C47 " && g.total == 2
+    let h = k.paper().chosen("2, 1-2") ?? Paper {}
+    assert leaves(h) == "2:C1:C47 1:A2:B3 2:C1:C47 " && h.total == 2
+    assert k.paper().chosen("3") is .None
+    assert k.paper().chosen("x") is .None
+    assert k.paper().chosen(" , ") is .None
+    // A whole column goes as far as the sheet is filled; hidden cells make no page.
+    k.w.at.sel = [calc.Zone { s: id, r0: 0, c0: 1, r1: calc.ROWS - 1, c1: 1 }]
+    assert leaves(k.paper()) == "1:B1:B3 "
+    k.w.hide_cols(true)
+    assert k.paper().leaves.len() == 0
+    k.part = false
+    k.w.at.sel = []
+    k.w.pick(200, 0)
+    k.w.enter(k.w.zones(), "end", false)?
+    let n = k.paper().leaves.len()
+    assert n > 1
+    assert leaves(k.paper().chosen("$n") ?? Paper {}).ends_with(":A${k.paper().leaves[n - 1].z.r0 + 1}:C201 ")
+}

@@ -927,6 +927,7 @@ pub fn App.sheet_context(mut a: App, x: i32, y: i32) needs { Win, Measure } {
         m.append_move([(S_INSERT, I_ROWDOWN, "Insert…"), (S_DELETE, I_DELROW, "Delete…"), (S_WIPE, I_CLOSE, "Clear"), (0, 0, ""), (S_FORMATS, I_COMMA, "Number format"), (S_RULES, I_RULES, "Colour rules"), (0, 0, ""), (S_NOTE, I_NOTES, if a.k.w.note_at(r, c) is .Some(_) { "Change note…" } else { "Note…" })])
         if a.k.w.note_at(r, c) is .Some(_) { m.push((S_NOTE_OFF, I_CLOSE, "Remove note")) }
         m.push((C_LINK, I_LINK, "Link…"))
+        m.push((S_PART_PDF, I_PDF, "Selection as PDF…"))
         for t in a.k.w.b.tables { if t.zone.s == a.k.w.id() && t.zone.has(r, c) { m.append_move([(S_TABLE_TOTALS, I_SUM, "Table totals"), (S_TABLE_OFF, I_DELTABLE, "Back to plain cells")]) } }
     }
     a.menu_at = Point { x, y }

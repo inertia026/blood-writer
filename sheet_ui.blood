@@ -140,6 +140,11 @@ pub const S_GROUP0: u32 = 7400
 pub const S_FUN0: u32 = 7500
 pub const S_FILL0: u32 = 8100
 pub const S_TABCOL0: u32 = 8200
+/// Export and print: everything, or only the selected cells.
+pub const S_OUT_ALL: u32 = 8400
+pub const S_OUT_PART: u32 = 8401
+pub const S_PRINT_PART: u32 = 8402
+pub const S_PART_PDF: u32 = 8403
 /// The search box in a filter's list, its closing button, and its values.
 pub const S_SEEK: u32 = 200000
 pub const S_KEEP_OK: u32 = 200001
@@ -328,6 +333,9 @@ pub fn App.sheet_lit(a: App, id: u32) -> bool {
         S_ZEROS => s.zeros
         S_LOCK => s.lock
         S_FORMULAS => a.k.formulas
+        S_OUT_ALL => !a.k.part && a.fields[F_A.to_u64()].t.len() == 0
+        S_OUT_PART => a.k.part && a.fields[F_A.to_u64()].t.len() == 0
+        S_PRINT_PART => a.k.part
         S_FILTER => s.filter is .Some(_)
         S_FREEZE_ROW => s.froze_r == 1 && s.froze_c == 0
         S_FREEZE_COL => s.froze_c == 1 && s.froze_r == 0

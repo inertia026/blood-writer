@@ -222,6 +222,7 @@ test "looks and totals" {
     assert w.go_to("B2") && w.at.r == 1 && w.at.c == 1
     assert w.go_to("Total") && w.at.c == 2
     assert !w.go_to("nowhere")
+    assert w.go_to("A1:B2,D4") && w.zones().len() == 2 && zone_name(w.zone()) == "D4"
 }
 
 test "colour rules and typing rules" {

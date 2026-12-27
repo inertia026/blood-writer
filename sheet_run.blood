@@ -352,10 +352,41 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
         a.dress(.Across(if a.look_here().across == n { 0 } else { n }))?
         return true
     }
+    match id {
+        S_OUT_ALL | S_OUT_PART => {
+            a.k.part = id == S_OUT_PART
+            a.fields[F_A.to_u64()] = Input.of("")
+            a.repaint()
+            return true
+        }
+        S_PRINT_PART => {
+            a.k.part = !a.k.part
+            a.repaint()
+            return true
+        }
+        S_PART_PDF => {
+            a.k.part = true
+            a.k.pages = ""
+            a.export_pdf()
+            return true
+        }
+        _ => {}
+    }
     // The same on both sides.
     if id >= C_FONT0 { return !(id == C_PENDING || (id >= C_THEME0 && id < C_THEME0 + 8) || (id >= C_RECENT0 && id < C_PLACE0 + 300) || id >= C_FILE0) }
     match id {
-        C_NEW | C_OPEN | C_EXIT | C_CLOSE | C_MIN | C_MAX | C_SAVE | C_SAVE_AS | C_COPY_AS | C_PDF | C_PRINT | C_PRINT_OK | C_AUTOSAVE | C_CANCEL | C_KEEP | C_LEAVE | C_FILE_OK | C_UP | C_SAVE_NOW | C_WRITE | C_BACK | C_MATCH_CASE | C_PICTURE | C_FOCUS | C_PENDING => return false
+        C_NEW | C_OPEN | C_EXIT | C_CLOSE | C_MIN | C_MAX | C_SAVE | C_SAVE_AS | C_COPY_AS | C_PRINT_OK | C_AUTOSAVE | C_CANCEL | C_KEEP | C_LEAVE | C_FILE_OK | C_UP | C_SAVE_NOW | C_WRITE | C_BACK | C_MATCH_CASE | C_PICTURE | C_FOCUS | C_PENDING => return false
+        C_PRINT => {
+            a.k.part = false
+            a.open_print()
+        }
+        C_PDF => {
+            a.k.part = false
+            a.fit_rows()
+            let n = a.k.paper().leaves.len()
+            a.ask_for(S_OUT_ALL, "Export as PDF", ["Or only these pages, such as  1-3, 5  (${if n == 1 { "there is 1 page" } else { "there are $n" }})"], [])
+            a.dialog.buttons = [(S_LINES_OK, "Export…"), (C_CANCEL, "Cancel")]
+        }
         C_UNDO | C_REDO => {
             if a.k.on { a.stop_typing() } else if a.k.w.step_back(id == C_REDO) {
                 a.k.float = .None
@@ -862,6 +893,20 @@ pub fn App.follow_cell_link(mut a: App, r: u32, c: u32) needs { Win, Measure } {
     }
 }
 
+/// Asks where the PDF goes, once there is something to put in it.
+priv fn App.export_pdf(mut a: App) needs { All } {
+    if a.paper(a.k.pages) is .Some(g) && g.leaves.len() > 0 {
+        a.pdf_out = true
+        a.ask_name("Export as PDF")
+    } else { a.no_pages() }
+}
+
+/// Says why there is nothing to print or export.
+pub fn App.no_pages(mut a: App) needs { Win } {
+    let n = a.k.paper().leaves.len()
+    if n == 0 { a.warn("Nothing to show", "The selected cells are all hidden.") } else { a.warn("Those pages are not there", "There ${if n == 1 { "is 1 page" } else { "are $n pages" }}. Write the ones you want such as  1-3, 5") }
+}
+
 /// The three text boxes of a dialog.
 priv fn App.told(a: App, i: u64) -> str { from16(a.fields[F_A.to_u64() + i].t).trim().clone() }
 
@@ -871,6 +916,11 @@ priv fn App.lines_done(mut a: App) needs { All } fails { calc.Refused, calc.Faul
     let (x, y, z) = (a.told(0), a.told(1), a.told(2))
     a.close_dialog()
     match what {
+        S_OUT_ALL => {
+            a.k.pages = x
+            if a.k.pages != "" { a.k.part = false }
+            a.export_pdf()
+        }
         S_CUSTOM => a.format_as(if x == "" { "General" } else { x })?
         S_ROW_H => {
             let v = calc.typed_num(x, 2025) ?? (15.0, "")

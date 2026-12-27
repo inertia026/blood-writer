@@ -114,7 +114,9 @@ pub fn App.book_saved(mut a: App, path: str, kind: u32) {
 // ---- Pages -----------------------------------------------------------------------------------
 
 /// One page of a sheet: its cells and the rows and columns repeated on it.
-pub struct Leaf { z: calc.Zone, rows: Option<calc.Zone> = .None, cols: Option<calc.Zone> = .None }
+/// `no` is its number among all of them,
+/// and `below` holds selected blocks that fit under the first and how far down, before scaling.
+pub struct Leaf { z: calc.Zone, rows: Option<calc.Zone> = .None, cols: Option<calc.Zone> = .None, no: u64 = 1, below: Vec<(calc.Zone, f64)> = [] }
 
 /// Everything needed to put a sheet on paper. Measures are points.
 pub struct Paper {
@@ -125,13 +127,15 @@ pub struct Paper {
     sc: f64 = 0.75
     x: f64 = 0.0
     y: f64 = 0.0
+    /// How many pages there are before any are left out.
+    total: u64 = 0
 }
 
 /// The zones a built-in name of the sheet stands for: the print area, or the repeated rows.
-priv fn App.named_zones(a: App, name: str) -> Vec<calc.Zone> {
-    let id = a.k.w.id()
+priv fn Board.named_zones(k: Board, name: str) -> Vec<calc.Zone> {
+    let id = k.w.id()
     let out: Vec<calc.Zone> = []
-    for n in a.k.w.b.names { if n.name == name && n.s == id { calc.refs_in(n.ex, id, mut out) } }
+    for n in k.w.b.names { if n.name == name && n.s == id { calc.refs_in(n.ex, id, mut out) } }
     out
 }
 
@@ -156,25 +160,50 @@ priv fn paper_pt(n: u32) -> (f64, f64) {
     match n { 1 => (612.0, 792.0), 5 => (612.0, 1008.0), 3 => (792.0, 1224.0), 7 => (522.0, 756.0), 8 => (842.0, 1191.0), 11 => (420.0, 595.0), 12 => (729.0, 1032.0), 13 => (516.0, 729.0), _ => (595.3, 841.9) }
 }
 
-/// Shares the sheet out over pages.
-pub fn App.paper(mut a: App) -> Paper needs { Measure } {
+/// The pages asked for, all of them or those in a list such as `1-3, 5`. None when they are not there.
+pub fn App.paper(mut a: App, list: str) -> Option<Paper> needs { Measure } {
     a.fit_rows()
-    let id = a.k.w.id()
-    let used = a.k.w.inside(calc.Zone { s: id, r0: 0, c0: 0, r1: calc.ROWS - 1, c1: calc.COLS - 1 })
-    let s = a.k.w.sheet().clone()
+    a.k.paper().chosen(list)
+}
+
+pub fn Paper.chosen(g0: Paper, list: str) -> Option<Paper> {
+    let g = g0.clone()
+    g.total = g.leaves.len()
+    for i in 0..g.total { g.leaves[i].no = i + 1 }
+    if list.trim() == "" { return .Some(move g) }
+    let l = page_list(list, g.total.to_u32())?
+    if l.len() == 0 { return .None }
+    let some: Vec<Leaf> = [g.leaves[i.to_u64()].clone() for i in l]
+    g.leaves = move some
+    .Some(move g)
+}
+
+/// Shares the sheet, or the selected blocks one after another, out over pages.
+pub fn Board.paper(k: Board) -> Paper {
+    let id = k.w.id()
+    let used = k.w.inside(calc.Zone { s: id, r0: 0, c0: 0, r1: calc.ROWS - 1, c1: calc.COLS - 1 })
+    let s = k.w.sheet().to_owned()
+    let one = lay_of(s, 0.75, false)
     for m in s.merges { if m.r0 <= used.r1 && m.c0 <= used.c1 {
         used.r1 = std.num.max(used.r1, m.r1)
         used.c1 = std.num.max(used.c1, m.c1)
     } }
     for f in s.floats {
         // A picture past the cells is printed as well.
-        used.r1 = std.num.max(used.r1, a.k.lay.row(a.k.lay.y(f.seat.r) + (f.seat.y + f.seat.h).to_f64() * a.sheet_sc()))
-        used.c1 = std.num.max(used.c1, a.k.lay.col(a.k.lay.x(f.seat.c) + (f.seat.x + f.seat.w).to_f64() * a.sheet_sc()))
+        used.r1 = std.num.max(used.r1, one.row(one.y(f.seat.r) + (f.seat.y + f.seat.h).to_f64() * one.sc))
+        used.c1 = std.num.max(used.c1, one.col(one.x(f.seat.c) + (f.seat.x + f.seat.w).to_f64() * one.sc))
     }
-    let areas = a.named_zones("_xlnm.Print_Area")
-    if areas.len() == 0 { areas = [used] } else { for i in 0..areas.len() { if areas[i].all_rows() || areas[i].all_cols() || areas[i].r1 > used.r1 + 1000 { areas[i] = a.k.w.inside(areas[i]) } } }
+    let areas = if k.part { k.w.zones() } else { k.named_zones("_xlnm.Print_Area") }
+    if areas.len() == 0 { areas = [used] }
+    for i in 0..areas.len() {
+        let z = areas[i]
+        if z.all_rows() || z.r1 > used.r1 + 1000 { areas[i].r1 = std.num.max(z.r0, std.num.min(z.r1, used.r1)) }
+        if z.all_cols() { areas[i].c1 = std.num.max(z.c0, std.num.min(z.c1, used.c1)) }
+    }
+    // Selected cells that are all hidden make no page.
+    if k.part { areas.retain(|z| one.x(z.c1 + 1) > one.x(z.c0) && one.y(z.r1 + 1) > one.y(z.r0)) }
     let (top, side): (Option<calc.Zone>, Option<calc.Zone>) = (.None, .None)
-    for z in a.named_zones("_xlnm.Print_Titles") { if z.all_cols() { top = .Some(z) } else if z.all_rows() { side = .Some(z) } }
+    for z in k.named_zones("_xlnm.Print_Titles") { if z.all_cols() { top = .Some(z) } else if z.all_rows() { side = .Some(z) } }
     let q = paper_pt(s.paper)
     let g = Paper {}
     g.w = if s.wide { q.1 } else { q.0 }
@@ -183,7 +212,6 @@ pub fn App.paper(mut a: App) -> Paper needs { Measure } {
     g.y = std.f64.min(s.margin[2].to_f64() / 20.0, g.h * 0.4)
     let room_w = std.f64.max(g.w - g.x - s.margin[1].to_f64() / 20.0, 60.0)
     let room_h = std.f64.max(g.h - g.y - s.margin[3].to_f64() / 20.0, 60.0)
-    let one = lay_of(s, 0.75, false)
     let (tw, th): (f64, f64) = (0.0, 0.0)
     if side is .Some(z) { tw = one.x(z.c1 + 1) - one.x(z.c0) }
     if top is .Some(z) { th = one.y(z.r1 + 1) - one.y(z.r0) }
@@ -196,18 +224,30 @@ pub fn App.paper(mut a: App) -> Paper needs { Measure } {
         }
         // Rows are not cut exactly at the page's end, which costs a little room.
         f = std.f64.max(f * (if s.fit_h > 1 { 0.97 } else { 0.999 }), 0.1)
+    } else if k.part && s.scale == 100 {
+        // Selected cells a little too wide are made smaller rather than cut in two.
+        for z in areas { f = std.f64.min(f, std.f64.max(room_w * 0.999 / std.f64.max(one.x(z.c1 + 1) - one.x(z.c0), 1.0), 0.5)) }
     }
     g.sc = 0.75 * f
+    let end: f64 = -1.0
     for z in areas {
         let down = cuts(one, true, z.r0, z.r1, room_h / f - (if top is .Some(t) && t.r0 < z.r0 { th } else { 0.0 }))
         let over = cuts(one, false, z.c0, z.c1, room_w / f - (if side is .Some(t) && t.c0 < z.c0 { tw } else { 0.0 }))
+        let high = one.y(z.r1 + 1) - one.y(z.r0)
+        if k.part && end > 0.0 && over.len() == 1 && end + 12.0 + high <= room_h / f {
+            let last = g.leaves.len() - 1
+            g.leaves[last].below.push((z, end + 12.0))
+            end += 12.0 + high
+            continue
+        }
+        end = if over.len() == 1 && down.len() == 1 { high } else { -1.0 }
         for c in over {
             for r in down {
                 if g.leaves.len() >= 5000 { return g }
-                let k = calc.Zone { s: id, r0: r.0, r1: r.1, c0: c.0, c1: c.1 }
-                let leaf = Leaf { z: k }
-                if top is .Some(t) && t.r1 < k.r0 { leaf.rows = .Some(calc.Zone { s: id, r0: t.r0, r1: t.r1, c0: k.c0, c1: k.c1 }) }
-                if side is .Some(t) && t.c1 < k.c0 { leaf.cols = .Some(calc.Zone { s: id, r0: k.r0, r1: k.r1, c0: t.c0, c1: t.c1 }) }
+                let q = calc.Zone { s: id, r0: r.0, r1: r.1, c0: c.0, c1: c.1 }
+                let leaf = Leaf { z: q }
+                if top is .Some(t) && t.r1 < q.r0 { leaf.rows = .Some(calc.Zone { s: id, r0: t.r0, r1: t.r1, c0: q.c0, c1: q.c1 }) }
+                if side is .Some(t) && t.c1 < q.c0 { leaf.cols = .Some(calc.Zone { s: id, r0: q.r0, r1: q.r1, c0: t.c0, c1: t.c1 }) }
                 g.leaves.push(leaf)
             }
         }
@@ -281,6 +321,7 @@ priv fn App.draw_leaf(mut a: App, g: Paper, n: u64, dots: f64, pdf: bool, lay: L
     let list: Vec<(calc.Zone, f64, f64)> = [(f.z, x + sw, y + sh)]
     if f.rows is .Some(z) { list.push((z, x + sw, y)) }
     if f.cols is .Some(z) { list.push((z, x, y + sh)) }
+    for q in f.below { list.push((q.0, x, y + sh + q.1 * lay.sc / 0.75)) }
     if f.rows is .Some(t) { if f.cols is .Some(z) { list.push((calc.Zone { r0: t.r0, r1: t.r1, ..z }, x, y)) } }
     for q in list {
         let z = q.0
@@ -305,7 +346,7 @@ priv fn App.draw_leaf(mut a: App, g: Paper, n: u64, dots: f64, pdf: bool, lay: L
     for k in 0..2u32 {
         let t = if k == 0 { head } else { foot }
         if t == "" { continue }
-        let words = a.band_words(t, n + 1, g.leaves.len())
+        let words = a.band_words(t, f.no, g.total)
         let px = 10.0 * dots
         let face = a.l.fonts.face("Calibri", 0)
         let base = if k == 0 { std.f64.max(g.y * 0.5, 16.0) * dots } else { (g.h - 20.0) * dots }
@@ -354,7 +395,7 @@ pub fn App.sheet_pdf(mut a: App) -> Vec<u8> needs { Win, Measure } {
     a.pdf = Pdf.new(1.0, 1.0)
     a.k.w.c.now = clock()
     a.k.w.ready_rules(mut a.k.rules)
-    let g = a.paper()
+    let g = a.paper(a.k.pages) ?? Paper {}
     let lay = lay_of(a.k.w.sheet(), g.sc, false)
     for n in 0..g.leaves.len() {
         a.pdf.w = g.w

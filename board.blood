@@ -30,6 +30,9 @@ pub struct Board {
     picked: str = ""
     /// The cell under the mouse.
     over: (u32, u32)
+    /// What goes on paper: only the selected cells, and which pages, empty for all.
+    part: bool = false
+    pages: str = ""
     /// How to search: whole cells only, and in formulas rather than results.
     entire: bool = false
     in_formulas: bool = false
@@ -290,6 +293,12 @@ pub fn App.best_width(mut a: App, c: u32, r0: u32, r1: u32) -> u32 needs { Measu
 }
 
 /// What the name box says: the selection's own name if it has one, or its place.
+/// The name of the selection, short enough for a menu.
+pub fn Board.place(k: Board) -> str {
+    let l = k.w.zones()
+    if l.len() == 1 { calc.zone_name(l[0]) } else { "in ${l.len()} blocks" }
+}
+
 priv fn App.place_name(a: App) -> str {
     if a.k.float is .Some(i) { return if i < a.k.w.sheet().floats.len() && a.k.w.sheet().floats[i].chart is .Some(_) { "Chart" } else { "Picture" } }
     let z = a.k.w.zone()
