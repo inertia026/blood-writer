@@ -126,7 +126,9 @@ priv fn Easel.form(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, x: u64, res: u6
         p.line(g.m, b[2], b[1])
         p.line(g.m, b[2], b[3])
         p.line(g.m, b[0], b[3])
-        a.clip(mut g, p.lines(), if p.rect() is .Some(q) { .Some((q.0 - 0.5, q.1 - 0.5, q.2 + 0.5, q.3 + 0.5)) } else { .None }, false)
+        let box: Option<(f64, f64, f64, f64)> = if p.rect() is .Some(q) { .Some((q.0 - 0.5, q.1 - 0.5, q.2 + 0.5, q.3 + 0.5)) } else { .None }
+        // A slanted edge needs a mask of the whole page, which only drawing is worth.
+        if box is .Some(_) || !a.blind { a.clip(mut g, p.lines(), box, false) }
     }
     let d = s.data(x)
     if !group || a.blind {
