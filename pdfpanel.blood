@@ -215,7 +215,7 @@ pub const THICKS: [u32; 5] = [1, 2, 4, 8, 14]
 pub fn App.pane_lit(a: App, id: u32) -> bool {
     if id >= P_HAND0 && id < P_HAND0 + 13 { return a.pf.hand == HANDS[(id - P_HAND0).to_u64()].0 }
     if id >= P_INK0 && id < P_INK0 + 24 { return a.pf.ink == INKS[(id - P_INK0).to_u64()] }
-    if id >= P_MARK0 && id < P_MARK0 + 8 { return a.pf.marker == PENS[(id - P_MARK0).to_u64()] }
+    if id >= P_MARK0 && id < P_MARK0 + 8 { return (if a.pf.hand == Hand.Under || a.pf.hand == Hand.Through { a.pf.liner } else { a.pf.marker }) == PENS[(id - P_MARK0).to_u64()] }
     if id >= P_THICK0 && id < P_THICK0 + 5 { return a.pf.thick == THICKS[(id - P_THICK0).to_u64()] }
     if id > C_TAB0 && id < C_TAB0 + 9 { return a.tab == id - C_TAB0 }
     if id >= C_THEME0 && id < C_THEME0 + 8 { return a.look_now() == (id - C_THEME0).to_u64() }

@@ -86,6 +86,8 @@ pub struct PdfPane {
     quill: Option<Quill> = .None
     ink: u32 = 0xC00000
     marker: u32 = 0xFFF176
+    /// The colour of lines under and through words.
+    liner: u32 = 0xE5484D
     thick: u32 = 2
     family: str = "Arial"
     flags: u32 = 0
@@ -384,18 +386,44 @@ pub fn App.page_text(mut a: App, i: u64, flow: bool) -> str needs { Measure } {
     let out = ""
     let far = 0.0f64
     for r in a.pf.leaves[k].rows { far = std.f64.max(far, r.r) }
-    for n in 0..a.pf.leaves[k].rows.len() {
+    let order = a.pf.leaves[k].reading_order()
+    for z in 0..order.len() {
+        let n = order[z]
         let q = a.pf.leaves[k].rows[n]
-        if n > 0 {
-            let p = a.pf.leaves[k].rows[n - 1]
+        if z > 0 {
+            let p = a.pf.leaves[k].rows[order[z - 1]]
             let step = q.oy - p.oy
             let runs = flow && p.dx == 1.0 && q.dx == 1.0 && step > 0.0 && step < 1.8 * p.size && std.f64.abs(p.size - q.size) < 0.6 && p.r > far - 6.0 * p.size && std.f64.abs(q.l - p.l) < 3.0 * p.size
-            if a.pf.leaves[k].beside(n) { out.push("\t") } else if runs { if !out.ends_with(" ") && !out.ends_with("-") { out.push(" ") } } else {
+            if order[z - 1] + 1 == n && a.pf.leaves[k].beside(n) { out.push("\t") } else if runs { if !out.ends_with(" ") && !out.ends_with("-") { out.push(" ") } } else {
                 out.push("\n")
                 if step > 2.2 * std.f64.max(p.size, q.size) { out.push("\n") }
             }
         }
         out.push(q.text.replace("\u{FFFD}", ""))
+    }
+    out
+}
+
+/// The lines as they are read. A line written last but standing over others, such as a changed
+/// heading, goes before them; columns stay as they are.
+pub fn PageText.reading_order(l: PageText) -> Vec<u64> {
+    let out: Vec<u64> = []
+    // The highest line so far tells at once whether a line can stand over any.
+    let low = -1000000.0f64
+    for n in 0..l.rows.len() {
+        let q = l.rows[n]
+        let at = out.len()
+        if q.dx == 1.0 && q.oy < low - 0.5 * q.size {
+            for k in 0..out.len() {
+                let p = l.rows[out[k]]
+                if p.dx == 1.0 && p.l < q.r && p.r > q.l && p.oy > q.oy + 0.5 * q.size {
+                    at = k
+                    break
+                }
+            }
+        }
+        if q.dx == 1.0 { low = std.f64.max(low, q.oy) }
+        let _ = splice<u64>(mut out, at, 0, [n])
     }
     out
 }
@@ -612,7 +640,8 @@ priv fn App.draw_drag(mut a: App, i: u64) {
             }
         }
         .Box => a.cv.frame(b.pad(-std.num.max(near(wide / 2.0), 0)), std.num.max(near(wide), 1), ink)
-        .Shine | .Under | .Through => a.cv.tint(b, a.pf.marker, 110)
+        .Shine => a.cv.tint(b, a.pf.marker, 110)
+        .Under | .Through => a.cv.tint(b, a.pf.liner, 60)
         _ => {
             a.cv.tint(b, t.accent, 40)
             a.cv.frame(b, std.num.max(a.px(1), 1), t.accent)

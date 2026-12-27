@@ -359,7 +359,7 @@ pub fn smooth(p: [(f64, f64)]) -> str {
 /// Highlights, underlines or strikes out the selected words, one step to undo.
 pub fn App.mark_words(mut a: App) needs { All } {
     let .Some(s) = a.pf.span() else { return }
-    let count = a.pf.f.back.len()
+    a.pf.f.begin()
     let hand = a.pf.hand
     a.pf.f.tag = "RM"
     for i in s.0.page..s.1.page + 1 {
@@ -372,7 +372,7 @@ pub fn App.mark_words(mut a: App) needs { All } {
             list.push(match hand { .Under => q.box(from, to, -0.08, 0.15), .Through => q.box(from, to, 0.32, -0.25), _ => q.box(from, to, 0.88, 0.24) })
         }
         if list.len() == 0 { continue }
-        let words = "${ink_words(a.pf.marker)} rg"
+        let words = "${ink_words(if hand == Hand.Under || hand == Hand.Through { a.pf.liner } else { a.pf.marker })} rg"
         let o = (1000000.0f64, 1000000.0f64, -1000000.0f64, -1000000.0f64)
         for z in list {
             words.push(" ${cff_text(z.0)} ${cff_text(z.1)} ${cff_text(z.2 - z.0)} ${cff_text(z.3 - z.1)} re")
@@ -382,7 +382,7 @@ pub fn App.mark_words(mut a: App) needs { All } {
         a.pf.f.shape(i, words, o.0, o.1, o.2, o.3, if hand == Hand.Shine || hand == Hand.Pick { "Multiply" } else { "Normal" }, 1.0)
     }
     a.pf.f.tag = "RI"
-    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
+    a.pf.f.done()
     a.pf.b = a.pf.a
     a.pane_after()
 }
@@ -597,7 +597,6 @@ pub fn App.end_quill(mut a: App, keep: bool) needs { Win, Measure } {
     if a.typing_in == .Some(F_SPOT) { a.typing_in = .None }
     a.note = ""
     let text = from16(a.fields[F_SPOT.to_u64()].t)
-    let count = a.pf.f.back.len()
     if keep && text != z.old && z.page < a.pf.f.leaves.len() {
         if z.row is .Some(r) {
             a.pf.f.read(mut a.l.fonts, z.page)
@@ -608,7 +607,6 @@ pub fn App.end_quill(mut a: App, keep: bool) needs { Win, Measure } {
             a.pf.f.tag = "RI"
             let _ = a.pf.f.write_text(mut a.l.fonts, z.page, z.x, z.y, text, a.pf.family, a.pf.flags, z.size, z.colour, 0.0, 1.0)
         }
-        if a.pf.f.back.len() > count + 1 { a.pf.f.back.truncate(count + 1) }
         a.pane_after()
     }
     a.repaint()
@@ -648,7 +646,7 @@ priv fn App.in_sight(mut a: App, i: u64) -> (f64, f64) {
 /// Writes something on every page as one step: page numbers, a line at the top or foot, a watermark.
 pub fn App.on_all_pages(mut a: App, id: u32, words: str) needs { Win, Measure } {
     let n = a.pf.f.leaves.len()
-    let count = a.pf.f.back.len()
+    let list: Vec<Label> = []
     let family = a.pf.family.clone()
     for i in 0..n {
         let (w, h) = a.pf.f.size(i)
@@ -662,8 +660,7 @@ pub fn App.on_all_pages(mut a: App, id: u32, words: str) needs { Win, Measure } 
             let (c, s) = (std.f64.cos(g), std.f64.sin(g))
             // Turned around its corner so that its middle is the middle of the page.
             let (x, y) = (w / 2.0 - long / 2.0 * c - tall / 2.0 * s, h / 2.0 + long / 2.0 * s - tall / 2.0 * c)
-            a.pf.f.tag = "RM"
-            let _ = a.pf.f.write_text(mut a.l.fonts, i, x, y, words, family, BOLD, size, 0x808080, -g * 57.29577951308232, 0.25)
+            list.push(Label { i, x, y, text: words.clone(), size, spin: -g * 57.29577951308232 })
         } else {
             let k = i + 1
             let s = if id == P_HEAD || id == P_FOOT { words.replace("#", "$k") } else if a.pf.of_all { "$k of $n" } else { "$k" }
@@ -673,12 +670,13 @@ pub fn App.on_all_pages(mut a: App, id: u32, words: str) needs { Win, Measure } 
             let long = a.l.fonts.wide(face, size, s)
             let x = match place % 3 { 0 => 36.0, 1 => (w - long) / 2.0, _ => w - 36.0 - long }
             let y = if place < 3 { 20.0 } else { h - 32.0 }
-            a.pf.f.tag = "RI"
-            let _ = a.pf.f.write_text(mut a.l.fonts, i, x, y, s, family, 0, size, 0x404040, 0.0, 1.0)
+            list.push(Label { i, x, y, text: s, size })
         }
     }
+    let water = id == P_WATER
+    if water { a.pf.f.tag = "RM" }
+    let _ = a.pf.f.write_labels(mut a.l.fonts, list, family, if water { BOLD } else { 0 }, if water { 0x808080 } else { 0x404040 }, if water { 0.25 } else { 1.0 })
     a.pf.f.tag = "RI"
-    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
     a.note = if n == 1 { "Added to the page. Ctrl+Z takes it back" } else { "Added to all $n pages. Ctrl+Z takes it back" }
     a.pane_after()
 }
@@ -767,7 +765,7 @@ priv fn App.pane_replace_all(mut a: App) needs { All } {
     let what = a.fields[F_FIND.to_u64()].t.clone()
     if what.len() == 0 { return }
     let with = from16(a.fields[F_WITH.to_u64()].t)
-    let count = a.pf.f.back.len()
+    a.pf.f.begin()
     let (n, bad) = (0u64, 0u64)
     for i in 0..a.pf.f.leaves.len() {
         // A changed line can move in the order of lines, so lines are found again after each change.
@@ -784,7 +782,7 @@ priv fn App.pane_replace_all(mut a: App) needs { All } {
             }
         }
     }
-    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
+    a.pf.f.done()
     a.pf.b = a.pf.a
     a.pane_after()
     a.note = if bad > 0 { "Replaced $n; $bad could not be changed" } else if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
@@ -794,7 +792,7 @@ priv fn App.pane_replace_all(mut a: App) needs { All } {
 /// Counts what the search box says, and marks every one when `mark` is set.
 priv fn App.pane_hits(mut a: App, mark: bool) needs { All } {
     let what = a.fields[F_FIND.to_u64()].t.clone()
-    let count = a.pf.f.back.len()
+    if mark { a.pf.f.begin() }
     let n: u64 = 0
     for i in 0..a.pf.f.leaves.len() {
         let k = a.leaf_of(i)
@@ -814,7 +812,7 @@ priv fn App.pane_hits(mut a: App, mark: bool) needs { All } {
         a.pf.f.shape(i, words, o.0, o.1, o.2, o.3, "Multiply", 1.0)
         a.pf.f.tag = "RI"
     }
-    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
+    if mark { a.pf.f.done() }
     if mark && n > 0 { a.pane_after() }
     a.note = if n == 0 { "Not found" } else if mark { "Marked $n" } else if n == 1 { "Found once" } else { "Found $n times" }
     a.repaint()
@@ -910,7 +908,9 @@ pub fn App.pane_run(mut a: App, id: u32) -> bool needs { All } {
         return true
     }
     if id >= P_MARK0 && id < P_MARK0 + 8 {
-        a.pf.marker = PENS[(id - P_MARK0).to_u64()]
+        // Lines keep a colour of their own, as pale ones are hard to see.
+        let c = PENS[(id - P_MARK0).to_u64()]
+        if a.pf.hand == Hand.Under || a.pf.hand == Hand.Through { a.pf.liner = c } else { a.pf.marker = c }
         a.repaint()
         return true
     }
@@ -1231,6 +1231,7 @@ pub fn App.show_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs
     // Tools and looks stay as they were.
     p.ink = a.pf.ink
     p.marker = a.pf.marker
+    p.liner = a.pf.liner
     p.thick = a.pf.thick
     p.family = a.pf.family.clone()
     p.flags = a.pf.flags
@@ -1380,6 +1381,8 @@ priv fn App.add_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs
         return
     }
     a.folder = folder_of(path)
+    // The choice was for this file only.
+    if a.tab == 4 { a.fields[F_ONLY.to_u64()] = Input { t: [] } }
     a.pf.grid = true
     a.show_picks(at, came)
     a.note = if came == 1 { "1 page added from ${base_name(path)}" } else { "$came pages added from ${base_name(path)}" }

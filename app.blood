@@ -376,6 +376,8 @@ pub fn App.thumb(a: App) -> (i32, i32) {
 @inline(never)
 pub fn App.settle(mut a: App) needs { Win, Measure } {
     if a.pdfs {
+        // The document behind is kept laid out all the same.
+        a.l.update(mut a.d)
         a.lay_pane()
         a.retitle()
         a.repaint()
@@ -403,6 +405,7 @@ pub fn App.scroll_to(mut a: App, y: i32) needs { Win, Measure } {
 @inline(never)
 pub fn App.follow(mut a: App) needs { Win, Measure } {
     a.settle()
+    if a.pdfs { return }
     let at = a.d.sel.b
     let c = a.l.caret(a.d, at)
     let s = a.scale()

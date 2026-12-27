@@ -22,6 +22,8 @@ pub struct Folio {
     /// How the next added thing is called: RI, or RM for marks that lie over text.
     tag: str = "RI"
     changes: u32 = 0
+    /// In the middle of a step made of many changes.
+    busy: bool = false
 }
 
 /// A letter of a line: which mark, or -1 for a gap that reads as a space; where it starts and ends
@@ -80,11 +82,34 @@ priv fn Folio.find_pages(mut f: Folio) {
 
 /// Call before any change.
 pub fn Folio.keep(mut f: Folio) {
+    if f.busy {
+        f.changes += 1
+        return
+    }
     f.back.push(f.leaves.clone())
     if f.back.len() > 300 { f.back = f.back.view_of()[100..].to_vec() }
     f.ahead = []
     f.changes += 1
 }
+
+/// Starts a step made of many changes, which are undone as one.
+pub fn Folio.begin(mut f: Folio) {
+    f.keep()
+    f.busy = true
+}
+
+/// Ends such a step. One that changed nothing is forgotten.
+pub fn Folio.done(mut f: Folio) {
+    f.busy = false
+    if f.back.len() == 0 { return }
+    let k = f.back.len() - 1
+    let same = f.back[k].len() == f.leaves.len()
+    if same { for i in 0..f.leaves.len() { if f.back[k][i].x != f.leaves[i].x { same = false } } }
+    if same { let _ = f.back.pop() ?? [] }
+}
+
+/// Takes back `keep` when nothing came of it.
+priv fn Folio.unkeep(mut f: Folio) { if !f.busy { let _ = f.back.pop() ?? [] } }
 
 pub fn Folio.undo(mut f: Folio, forward: bool) -> bool {
     if forward {
@@ -380,7 +405,7 @@ pub fn Folio.set_thing(mut f: Folio, mut fonts: Fonts, i: u64, no: u32, by: Opti
     let how: Option<Shift> = if by is .Some(b) { .Some(m.then(b).then(m.back())) } else { .None }
     f.keep()
     if f.rework(mut fonts, i, [], [(no, how)]) { return true }
-    let _ = f.back.pop() ?? []
+    f.unkeep()
     false
 }
 
@@ -580,8 +605,7 @@ pub fn Folio.retype(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str)
     let marks = std.mem.replace(mut f.a.marks, [])
     if cuts.len() > 0 && !f.rework(mut fonts, i, move cuts, []) {
         f.a.marks = move marks
-        let _ = f.undo(false)
-        let _ = f.ahead.pop() ?? []
+        f.unkeep()
         return false
     }
     if words != "" {
@@ -595,12 +619,12 @@ pub fn Folio.retype(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str)
         f.leaves[i].x = x
     }
     if overlay is .Some(o) {
-        let count = f.back.len()
+        let was = std.mem.replace(mut f.busy, true)
         let up = std.f64.hypot(m.ux, m.uy)
         let s = Shift { a: dx, b: dy, c: m.ux / up, d: m.uy / up, x: 0.0, y: 0.0 }
         let foot = s.at(0.0, 1000.0)
         let _ = f.stamp(i, o.0.clone(), Shift { x: x0 - foot.0, y: y0 - foot.1, ..s }, -1.0, 1000.0 - o.1 * 0.4, gone + o.1 * 0.5, 1000.0 + o.1 * 1.2)
-        f.back.truncate(count)
+        f.busy = was
     }
     true
 }
@@ -647,13 +671,13 @@ pub fn Folio.wipe(mut f: Folio, mut fonts: Fonts, i: u64, l: f64, t: f64, r: f64
         let (p, e) = (m.at(q.l, q.b), m.at(q.r, q.t))
         if std.f64.min(p.0, e.0) >= l - 1.0 && std.f64.max(p.0, e.0) <= r + 1.0 && std.f64.min(p.1, e.1) >= t - 1.0 && std.f64.max(p.1, e.1) <= b + 1.0 { moves.push((q.no, .None)) }
     }
-    let count = f.back.len()
     f.keep()
+    let was = std.mem.replace(mut f.busy, true)
     if cuts.len() > 0 || moves.len() > 0 { let _ = f.rework(mut fonts, i, move cuts, move moves) }
     let ink = ink_words(colour)
     let (x, y, w, h) = (cff_text(l), cff_text(t), cff_text(r - l), cff_text(b - t))
     f.shape(i, "$ink rg $x $y $w $h re f", l, t, r, b, "Normal", 1.0)
-    f.back.truncate(count + 1)
+    f.busy = was
 }
 
 pub fn ink_words(c: u32) -> str {
@@ -664,54 +688,87 @@ pub fn ink_words(c: u32) -> str {
 /// Drawn with a frame around it, as stamps are.
 pub const FRAMED: u32 = 0x40000000
 
+/// Words to put on page `i` with their top left corner at `x`, `y`, turned by `spin` degrees around it.
+pub struct Label { i: u64, x: f64, y: f64, text: str, size: f64, spin: f64 = 0.0 }
+
 /// Writes lines of text on a page with a font of this computer; `x`, `y` is the top left corner.
 /// `spin` turns it, in degrees, around that corner.
 pub fn Folio.write_text(mut f: Folio, mut fonts: Fonts, i: u64, x: f64, y: f64, text: str, family: str, flags: u32, size: f64, colour: u32, spin: f64, alpha: f64) -> bool needs { Measure } {
+    f.write_labels(mut fonts, [Label { i, x, y, text: text.clone(), size, spin }], family, flags, colour, alpha)
+}
+
+/// The same for many pages in one step. The font is stored once, and so are words that come again.
+pub fn Folio.write_labels(mut f: Folio, mut fonts: Fonts, list: Vec<Label>, family: str, flags: u32, colour: u32, alpha: f64) -> bool needs { Measure } {
+    if list.len() == 0 { return false }
     let face = fonts.face(family, flags & (BOLD | ITALIC))
     let (up, down) = fonts.vertical(face)
-    let line = (up + down) * size
     let p = Pdf.new(20000.0, 10000.0)
-    let wide = 0.0f64
-    let n = 0.0f64
-    for part in pieces(text, '\n') {
-        let at = 10.0f64
-        for c in scalars(part) {
-            let (file, g) = fonts.pick(face, c)
-            if !fonts.files[file].fixed && c > 32 { p.glyph(fonts.files, file, g, c, size, fonts.faces[face].fake, at, 100.0 + n * line + up * size, colour) }
-            at += fonts.advance(face, if c < 32 { 32 } else { c }) * size
+    // Each different text is a page of its own in a small file; here is its size, and later its form.
+    let kinds: Vec<(str, f64, f64, f64, u64)> = []
+    let which: Vec<u64> = []
+    for q in list {
+        let at: Option<u64> = .None
+        for k in 0..kinds.len() { if kinds[k].0 == q.text && kinds[k].1 == q.size { at = .Some(k) } }
+        if at is .Some(k) {
+            which.push(k)
+            continue
         }
-        wide = std.f64.max(wide, at)
-        n += 1.0
+        let size = q.size
+        let line = (up + down) * size
+        let wide = 0.0f64
+        let n = 0.0f64
+        for part in pieces(q.text, '\n') {
+            let at = 10.0f64
+            for c in scalars(part) {
+                let (file, g) = fonts.pick(face, c)
+                if !fonts.files[file].fixed && c > 32 { p.glyph(fonts.files, file, g, c, size, fonts.faces[face].fake, at, 100.0 + n * line + up * size, colour) }
+                at += fonts.advance(face, if c < 32 { 32 } else { c }) * size
+            }
+            wide = std.f64.max(wide, at)
+            n += 1.0
+        }
+        if flags & FRAMED != 0 {
+            // The frame is four bars around the words.
+            let (g, w) = (size * 0.25, size * 0.09)
+            let (l, t, r, b) = (10.0 - g, 100.0f64, wide + g, 100.0 + n * line)
+            for z in [(l, t, r, t + w), (l, b - w, r, b), (l, t, l + w, b), (r - w, t, r, b)] { p.fill(z.0, z.1, z.2 - z.0, z.3 - z.1, colour) }
+            wide += g
+        }
+        p.end_page()
+        which.push(kinds.len())
+        kinds.push((q.text.clone(), size, wide, n * line, 0))
     }
-    if flags & FRAMED != 0 {
-        // The frame is four bars around the words.
-        let (g, w) = (size * 0.25, size * 0.09)
-        let (l, t, r, b) = (10.0 - g, 100.0f64, wide + g, 100.0 + n * line)
-        for q in [(l, t, r, t + w), (l, b - w, r, b), (l, t, l + w, b), (r - w, t, r, b)] { p.fill(q.0, q.1, q.2 - q.0, q.3 - q.1, colour) }
-        wide += g
+    let .Some(o) = Folio.open(p.finish(fonts.files), "") else { return false }
+    if o.leaves.len() != kinds.len() { return false }
+    let map: Vec<u64> = []
+    for k in 0..kinds.len() {
+        let x = o.leaves[k].x
+        let have = o.s.handed(x, "Resources")
+        let res = f.s.take(mut o.s, have, mut map)
+        let words = o.s.page_words(x)
+        let pad = if flags & FRAMED != 0 { kinds[k].1 * 0.25 } else { 0.0 }
+        let bounds = "/BBox[${cff_text(9.0 - pad)} ${cff_text(9900.0 - kinds[k].3 - 1.0)} ${cff_text(kinds[k].2 + 1.0)} 9901]"
+        let id = f.s.add_stream("/Type/XObject/Subtype/Form$bounds", words)
+        f.s.put(f.s.load(id), "Resources", res)
+        if alpha < 1.0 {
+            // See-through text is one form inside another that sets how much shows.
+            let d: Vec<u8> = []
+            d.push_str("/G gs /T Do")
+            let v = cff_text(alpha)
+            let inner = f.s.t.ref_to(id)
+            id = f.s.add_stream("/Type/XObject/Subtype/Form$bounds/Resources<</ExtGState<</G<</ca $v/CA $v>>>>>>", d)
+            f.s.lend(f.s.load(id), "XObject", "T", inner)
+        }
+        kinds[k].4 = id
     }
-    p.end_page()
-    let made = p.finish(fonts.files)
-    let t = spin / 57.29577951308232
-    let pad = if flags & FRAMED != 0 { size * 0.25 } else { 0.0 }
-    let lead = cff_text(9.0 - pad)
-    // From the maker's page, whose rows run up, to the shown page.
-    let m = Shift { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: -10.0, y: 9900.0 }.then(Shift { a: std.f64.cos(t), b: std.f64.sin(t), c: -std.f64.sin(t), d: std.f64.cos(t), x, y }).then(f.shown(i, 1.0).back())
-    if alpha >= 1.0 { return f.stamp(i, move made, m, 9.0 - pad, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) }
-    // See-through text is one form inside another that sets how much shows.
-    let was = f.leaves[i]
-    if !f.stamp(i, move made, Shift.none(), 9.0 - pad, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) { return false }
-    let k = f.names
-    let res = f.s.get(f.leaves[i].x, "Resources")
-    let inner = f.s.raw(f.s.get(res, "XObject"), "${f.tag}$k")
-    f.leaves[i] = was
-    let (b, r) = (cff_text(9900.0 - n * line - 1.0), cff_text(wide + 1.0))
-    let d: Vec<u8> = []
-    d.push_str("/G gs /T Do")
-    let v = cff_text(alpha)
-    let id = f.s.add_stream("/Type/XObject/Subtype/Form/BBox[$lead $b $r 9901]/Resources<</ExtGState<</G<</ca $v/CA $v>>>>>>", d)
-    f.s.lend(f.s.load(id), "XObject", "T", inner)
-    f.put_form(i, id, m)
+    f.keep()
+    for n in 0..list.len() {
+        let (i, x, y) = (list[n].i, list[n].x, list[n].y)
+        let t = list[n].spin / 57.29577951308232
+        // From the maker's page, whose rows run up, to the shown page.
+        let m = Shift { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: -10.0, y: 9900.0 }.then(Shift { a: std.f64.cos(t), b: std.f64.sin(t), c: -std.f64.sin(t), d: std.f64.cos(t), x, y }).then(f.shown(i, 1.0).back())
+        f.put_form(i, kinds[which[n]].4, m)
+    }
     true
 }
 
