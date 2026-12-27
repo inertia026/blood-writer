@@ -1376,6 +1376,14 @@ pub fn Doc.insert_table(mut d: Doc, rows: u32, cols: u32) {
         }
     }
     let at = d.sel.lo().p
+    if at > 0 && d.sel.is_empty() && d.paras[at].text.len() == 0 && d.paras[at].f.brk == 0 && d.paras[at - 1].f.table == 0 {
+        // An empty line makes room for the table; at the start of the document it stays, to write above.
+        let f = d.paras[at].f
+        for q in mut out { q.f.sect = f.sect }
+        out.push(d.paras[at].clone())
+        d.swap_paras(at, at + 1, move out, caret_at(Pos { p: at, i: 0 }))
+        return
+    }
     d.insert_paras(move out)
     d.sel = caret_at(Pos { p: at + 1, i: 0 })
     let n = d.undo.len()

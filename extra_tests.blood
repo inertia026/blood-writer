@@ -317,3 +317,18 @@ test "arrow keys go round a menu and skip its lines" {
     assert next_line(items, .Some(2), false) == .Some(0)
     assert next_line([(0, 0, "said")], .None, true) == .None
 }
+
+test "a table takes the place of an empty line" {
+    let d = with_lines("one\n\ntwo")
+    d.sel = caret_at(Pos { p: 1, i: 0 })
+    d.insert_table(2, 1)
+    assert d.paras.len() == 5 && d.paras[1].f.table != 0 && d.paras[2].f.table != 0 && d.paras[3].text.len() == 0
+    assert d.sel.b == Pos { p: 1, i: 0 }
+    assert d.undo_step()
+    assert d.paras.len() == 3
+    // Two tables never touch.
+    let _ = d.redo_step()
+    d.sel = caret_at(Pos { p: 3, i: 0 })
+    d.insert_table(1, 1)
+    assert d.paras[3].f.table == 0 && d.paras[4].f.table != 0
+}
