@@ -142,3 +142,17 @@ test "files that are programs are turned away" {
     assert unsafe_file(std.bytes.of_str("MZ is how this ordinary letter begins, and it goes on for more than sixty-four letters here.")) == ""
     assert unsafe_file(std.bytes.of_str("%PDF-1.4")) != ""
 }
+
+test "page numbers are read as people type them" {
+    let say = |t: str| -> str {
+        let .Some(l) = page_list(t, 9) else { return "none" }
+        let o = ""
+        for p in l { o.push("$p ") }
+        o
+    }
+    assert say("1-3, 5") == "0 1 2 4 "
+    assert say("8-") == "7 8 "
+    assert say("-2") == "0 1 "
+    assert say("3-1;9") == "2 1 0 8 "
+    for bad in ["", "0", "10", "2-12", "a", "1--2", "-", "99999999999999999999"] { assert say(bad) == "none" }
+}
