@@ -295,11 +295,23 @@ pub fn Work.guard(w: Work, z: Zone) fails { Refused } {
     }
 }
 
-/// `what` has a bit for each of 1 contents, 2 looks.
+/// `what` has a bit for each of 1 contents, 2 looks, 4 notes, links and rules.
 pub fn Work.clear(mut w: Work, what: u32) fails { Refused } {
     let l = w.zones()
     for z in l { if what & 1 != 0 { w.guard(z)? } }
     w.begin()
+    if what & 4 != 0 {
+        // Everything beside the cells goes too.
+        let cut: Vec<Zone> = []
+        for z in l { cut.append_move(w.on_show(z)) }
+        let f = w.frame()
+        f.unrule(cut, true, true)
+        for z in cut {
+            f.notes.retain(|n| !z.has(n.r, n.c))
+            f.links.retain(|k| !k.zone.meets(z))
+        }
+        w.act(.Frame([move f]))
+    }
     for z0 in l { for z in w.on_show(z0) {
         if what & 2 != 0 && (z.all_rows() || z.all_cols()) { w.dress_zone(z, .Like(Look {}))? }
         w.wipe(z, what)
@@ -421,6 +433,8 @@ pub fn Work.enter(mut w: Work, l: Vec<Zone>, t: str, block: bool) fails { Fault,
                     let m = w.sheet().block(r, c)
                     if m.r0 != r || m.c0 != c { continue }
                 }
+                // Rows a filter hides must not change unseen.
+                if z.r1 > z.r0 && w.sheet().sifted(r) { continue }
                 let look = w.sheet().look_at(r, c)
                 let q = Slot { col: c, look }
                 match first {
@@ -459,6 +473,11 @@ pub fn Work.enter(mut w: Work, l: Vec<Zone>, t: str, block: bool) fails { Fault,
         }
     }
     w.act(.Cells { s, l: move out })
+    if l.len() == 1 && l[0].one() && (w.b.tables.len() > 0 || w.sheet().filter is .Some(_)) {
+        w.b.age += 1
+        w.c.begin(w.b)
+        w.reach_down(r0, c0)
+    }
     w.done()
 }
 
@@ -758,7 +777,7 @@ pub fn moved_charts(mut s: Sheet, m: Move, mut any: bool) {
 }
 
 /// How many columns a filter goes by.
-priv fn Work.sifters(w: Work) -> u64 { if w.sheet().filter is .Some(f) { f.rules.len() } else { 0 } }
+pub fn Work.sifters(w: Work) -> u64 { if w.sheet().filter is .Some(f) { f.rules.len() } else { 0 } }
 
 /// Makes every formula, name, table and chart follow a move.
 pub fn Work.follow(mut w: Work, m: Move, on: u32) {
@@ -1054,6 +1073,9 @@ pub fn Work.paste(mut w: Work, how: How) fails { Refused } {
     let nr = if zz.h() % ph == 0 { zz.h() / ph } else { 1 }
     let nc = if zz.w() % pw == 0 { zz.w() / pw } else { 1 }
     let to = Zone { s, r0: z.r0, c0: z.c0, r1: z.r0 + ph * nr - 1, c1: z.c0 + pw * nc - 1 }
+    // One cell goes into a merged block whole, and only where a filter leaves rows on show.
+    let single = h == 1 && wide == 1 && k.merges.len() == 0
+    if single && !z.one() && w.sheet().block(z.r0, z.c0) == z { to = zone_of(s, z.r0, z.c0) }
     if to.r1 >= ROWS || to.c1 >= COLS { fail Refused { why: "It does not fit on the sheet there" } }
     if to.h().to_u64() * to.w().to_u64() > MOST_CELLS { fail Refused { why: "That is too much to paste at once" } }
     w.guard(to)?
@@ -1075,6 +1097,11 @@ pub fn Work.paste(mut w: Work, how: How) fails { Refused } {
         for c in 0..to.w() {
             let (i, j) = if turned { ((c % pw).to_u64(), (r % ph).to_u64()) } else { ((r % ph).to_u64(), (c % pw).to_u64()) }
             let (tr, tc) = (to.r0 + r, to.c0 + c)
+            if single && to.h() > 1 && w.sheet().sifted(tr) { continue }
+            if how != How.All && w.sheet().merges.len() > 0 {
+                let m = w.sheet().block(tr, tc)
+                if m.r0 != tr || m.c0 != tc { continue }
+            }
             let look = w.sheet().look_at(tr, tc)
             let q = if w.sheet().slot(tr, tc) is .Some(x) { x.to_owned() } else { Slot { col: tc, look } }
             let src: Slot = if k.l[i][j].len() > 0 { k.l[i][j][0].clone() } else { Slot { col: 0 } }
@@ -1102,7 +1129,7 @@ pub fn Work.paste(mut w: Work, how: How) fails { Refused } {
     w.act(.Cells { s, l: move l })
     // Rules go along with looks; notes and links only with everything.
     if (how == How.All || how == How.Looks) && !gone && k.rows.len() == k.zone.h().to_u64() { w.bring(k.zone, to, true, how == How.All) }
-    if how == How.All && (k.merges.len() > 0 || w.sheet().merges.len() > 0) {
+    if how == How.All && !(single && to.one()) && (k.merges.len() > 0 || w.sheet().merges.len() > 0) {
         let f = w.frame()
         f.merges.retain(|m| !m.meets(to))
         for y in 0..nr {
@@ -1186,7 +1213,11 @@ pub fn Work.paste_text(mut w: Work, t: str) fails { Refused } {
     for r in to.r0..to.r1 + 1 {
         for c in to.c0..to.c1 + 1 {
             let (i, j) = if l.len() == 1 && wide == 1 { (0u64, 0u64) } else { ((r - to.r0).to_u64(), (c - to.c0).to_u64()) }
-            if j >= l[i].len() { continue }
+            if j >= l[i].len() || (l.len() == 1 && to.h() > 1 && w.sheet().sifted(r)) { continue }
+            if to == z && w.sheet().merges.len() > 0 {
+                let m = w.sheet().block(r, c)
+                if m.r0 != r || m.c0 != c { continue }
+            }
             out.push((r, c, w.b.slot_for(l[i][j], r, c, w.year, w.sheet().look_at(r, c))))
         }
     }

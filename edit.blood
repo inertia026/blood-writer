@@ -206,6 +206,7 @@ pub fn Work.done(mut w: Work) {
         w.touched()
         return
     }
+    w.name_heads()
     if w.barred {
         w.abandon()
         w.refused = true

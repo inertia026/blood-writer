@@ -139,3 +139,142 @@ test "a filter's columns follow inserted and deleted ones" {
     w.delete_rows(0, 1)?
     assert w.sheet().filter is .None && !w.sheet().sifted(0)
 }
+
+test "sorting keeps rows whole, with their notes and links" {
+    let w = made(["Name|N", "c|3", "a|1", "b|2"])
+    w.pick(1, 0)
+    w.set_note("sea")
+    mark(mut w, "B2:B4")
+    let z = w.sort_zone()
+    assert zone_name(z) == "A2:B4"
+    w.sort(z, [(1, false)])?
+    assert look_at(mut w, "A2:B4") == "a|1/b|2/c|3" && w.note_at(3, 0) is .Some(_) && w.note_at(1, 0) is .None
+    // The totals of a table stay below.
+    let t = made(["Name|N", "c|3", "a|1", "Total|=SUM(B2:B3)"])
+    let l = t.b.tables.clone()
+    l.push(Table { name: "T", zone: Zone { s: t.id(), r0: 0, c0: 0, r1: 3, c1: 1 }, cols: ["Name", "N"], totals: true })
+    t.b.tables = move l
+    t.pick(1, 0)
+    assert zone_name(t.sort_zone()) == "A2:B3"
+}
+
+test "repeated rows and split text" {
+    let w = made(["a|1|=B1*2", "a|1|=B2*2", "b|2|=B3*2", "x,y||", "p,q|r|"])
+    assert w.drop_repeats(Zone { s: w.id(), r0: 0, c0: 0, r1: 2, c1: 2 }, false)? == 1
+    assert w.typed(1, 2) == "=B2*2" && look_at(mut w, "A1:C3") == "a|1|2/b|2|4/||"
+    mark(mut w, "A4")
+    w.split_text(',')?
+    assert look_at(mut w, "A4:B4") == "x|y"
+    mark(mut w, "A5")
+    assert (try w.split_text(',')).is_err() && look_at(mut w, "A5:B5") == "p,q|r"
+}
+
+test "a copied sheet lives its own life" {
+    let w = made(["1|=A1*2", "3|=A2*2"])
+    w.name_block("Local")?
+    let names = w.b.names.clone()
+    names[0].s = w.id()
+    w.b.names = move names
+    w.copy_sheet()
+    assert w.b.names.len() == 2
+    w.insert_rows(0, 1)?
+    assert w.typed(1, 1) == "=A2*2"
+    w.go_sheet(0)
+    assert w.typed(0, 1) == "=A1*2" && look_at(mut w, "A1:B2") == "1|2/3|6"
+    mark(mut w, "A1")
+    w.enter(w.zones(), "5", false)?
+    assert look_at(mut w, "B1") == "10"
+    w.go_sheet(1)
+    assert look_at(mut w, "B2") == "2"
+    w.set_url("#Sheet1!A1")?
+    w.name_sheet(0, "New name")?
+    assert w.sheet().links[0].url == "#'New name'!A1"
+    w.drop_sheet(1)?
+    assert w.b.names.len() == 1
+    // A copy of a table is a table with a name of its own.
+    let t = made(["a|b", "1|2"])
+    t.make_table(0)?
+    t.copy_sheet()
+    assert t.b.tables.len() == 2 && t.b.tables[1].name == "Table2" && t.b.tables[1].zone.s == t.id()
+}
+
+test "what a filter hides does not change" {
+    let w = made(["K|N", "a|1", "b|2", "a|3", "c|4"])
+    w.pick(0, 0)
+    w.toggle_filter()?
+    w.set_rule(0, .Some(Rule { col: 0, op: 3, a: "a" }))
+    // The list shows what the rule keeps, and leaves out what other columns hide.
+    let l = w.choices(0)
+    assert l.len() == 3 && l[0].1 && !l[1].1 && !l[2].1
+    assert w.choices(1).len() == 2
+    mark(mut w, "B2:B5")
+    w.enter(w.zones(), "9", false)?
+    assert w.exchange("9", "8", Hunt {}, true) == 2
+    let _ = w.exchange("2", "7", Hunt {}, true)
+    mark(mut w, "D1")
+    w.enter(w.zones(), "x", false)?
+    let _ = w.take_copy(false)?
+    mark(mut w, "C2:C5")
+    w.paste(.All)?
+    assert look_at(mut w, "A2:C5") == "a|8|x/b|2|/a|8|x/c|4|"
+    w.pick(0, 0)
+    assert !w.hunt("c", Hunt {}, false)
+    w.pick(0, 0)
+    assert w.drop_repeats(Zone { s: w.id(), r0: 0, c0: 0, r1: 4, c1: 2 }, true)? == 1
+    assert look_at(mut w, "A2:B5") == "a|8/b|2/c|4/|"
+}
+
+test "several blocks at once" {
+    let w = made(["1", "2", "3", "4", "5", "6"])
+    let s = w.id()
+    let rows = [Zone { s, r0: 4, c0: 0, r1: 4, c1: COLS - 1 }, Zone { s, r0: 1, c0: 0, r1: 2, c1: COLS - 1 }]
+    w.at.sel = rows.to_vec()
+    w.lines(true, false)?
+    assert look_at(mut w, "A1:A4") == "1/4/6/" && w.step_back(false) && look_at(mut w, "A1:A6") == "1/2/3/4/5/6"
+    w.at.sel = rows.to_vec()
+    w.lines(true, true)?
+    assert look_at(mut w, "A1:A9") == "1///2/3/4//5/6"
+    let _ = w.step_back(false)
+    w.at.sel = rows.to_vec()
+    w.hide_rows(true)
+    assert w.sheet().rows[1].hide && w.sheet().rows[2].hide && !w.sheet().rows[3].hide && w.sheet().rows[4].hide
+    w.at.sel = [Zone { s, r0: 0, c0: 2, r1: 0, c1: 3 }, Zone { s, r0: 5, c0: 2, r1: 5, c1: 3 }]
+    w.merge(0)?
+    assert w.sheet().merges.len() == 2
+    // One value goes into a merged block whole.
+    w.pick(0, 0)
+    let _ = w.take_copy(false)?
+    w.pick(0, 2)
+    w.paste(.Values)?
+    assert look_at(mut w, "C1:D1") == "1|" && w.sheet().merges.len() == 2 && w.sheet().slot(0, 3) is .None || look_at(mut w, "D1") == ""
+    w.pick(5, 2)
+    w.paste(.All)?
+    assert look_at(mut w, "C6:D6") == "1|" && w.sheet().merges.len() == 2
+    w.set_note("n")
+    w.clear(7)?
+    assert w.sheet().notes.len() == 0 && look_at(mut w, "C6") == ""
+}
+
+test "a table's columns go by its headings" {
+    let w = made(["Name|N|", "a|1|", "b|2|"])
+    w.pick(0, 0)
+    w.make_table(0)?
+    mark(mut w, "E1")
+    w.enter(w.zones(), "=SUM(Table1[N])", false)?
+    mark(mut w, "B1")
+    w.enter(w.zones(), "Count", false)?
+    assert w.typed(0, 4) == "=SUM(Table1[Count])" && look_at(mut w, "E1") == "3" && w.b.tables[0].cols[1] == "Count"
+    assert w.step_back(false) && w.typed(0, 4) == "=SUM(Table1[N])" && w.step_back(true)
+    mark(mut w, "A1")
+    w.enter(w.zones(), "Count", false)?
+    assert look_at(mut w, "A1:B1") == "Count2|Count"
+    w.insert_cols(1, 1)?
+    assert w.b.tables[0].cols.len() == 3 && look_at(mut w, "B1") == w.b.tables[0].cols[1]
+    // A row typed under it belongs to it.
+    mark(mut w, "C4")
+    w.enter(w.zones(), "10", false)?
+    assert w.b.tables[0].zone.r1 == 3 && look_at(mut w, "F1") == "13"
+    assert (if w.sheet().filter is .Some(f) { f.zone.r1 } else { 0 }) == 3
+    let v = again(mut w)
+    assert v.b.tables[0].cols[0] == "Count2" && look_at(mut v, "F1") == "13"
+}

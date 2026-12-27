@@ -680,7 +680,7 @@ priv fn Desk.table(mut k: Desk, b: Book, t: Table) {
     o.push("<tableColumns count=\"${t.cols.len()}\">")
     for i in 0..t.cols.len() {
         o.push("<tableColumn id=\"${i + 1}\"")
-        put_attr(mut o, "name", t.cols[i])
+        put_attr(mut o, "name", writer.swap_byte(t.cols[i], 10, "_x000a_"))
         o.push("/>")
     }
     let accents = [0x4472C4u32, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47]
