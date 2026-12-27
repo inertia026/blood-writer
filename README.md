@@ -23,10 +23,10 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start worki
 
 | | |
 |---|---|
-| Size of the whole program | **2.77 MB** (2,771,456 bytes), logo and spelling dictionary included |
+| Size of the whole program | **3.6 MB** (3,604,992 bytes), logo and spelling dictionary included |
 | Opens in | **about 0.13 seconds** |
 | Opens a 393-page Word document in | **under 0.5 seconds** |
-| Memory in use after starting | **about MEMO MB** |
+| Memory in use after starting | **about 30 MB** |
 | Files to install | **none** |
 
 Measured on a 2019 laptop (Intel Core i7-8665U, Windows 11), from starting the program to a window
@@ -36,7 +36,7 @@ ready for typing.
 
 - **Tiny programs.** A word processor, a spreadsheet and a PDF editor with their own DOCX, DOC, XLSX, XLS, RTF, CSV,
   Markdown and PDF code (reading and writing), 495 worksheet functions, charts, picture reading, font drawing, spelling
-  dictionary and interface fit in 2.77 MB.
+  dictionary and interface fit in 3.6 MB.
 - **Real speed.** Blood compiles to native code and has no garbage collector to make it pause.
 - **It can do everything itself.** ZIP packing, PNG and JPEG reading, TrueType font drawing, page
   layout, the spell checker, even the logo: all of it here is Blood code.
@@ -44,11 +44,11 @@ ready for typing.
   notes to write.
 - **Honest functions.** A function says what it uses, such as files or the screen, in its first line.
   Tests can swap those for stand-ins, so page layout is tested without a window or a font.
-- **Tests are built in.** `blood test` runs this project's 124 tests and skips those whose result
+- **Tests are built in.** `blood test` runs this project's 174 tests and skips those whose result
   cannot have changed.
 - **One small tool.** Checking, testing and building all come from the single `blood` command, and it
   builds this Windows program from Linux.
-- **Pleasant to read.** About 40,000 lines of plain code make up the whole app.
+- **Pleasant to read.** About 53,000 lines of plain code make up the whole app.
 
 Blood is still very young (this uses version 0.0.20, a pre-alpha), which makes what it can already do
 all the more impressive.
@@ -145,7 +145,7 @@ Get-FileHash "RedInk Office.exe"
 The long number must be exactly this one:
 
 ```
-5C8018DFC899B1325DEBAEA46FF66E4AF13D7E21A21821B4276E92D6EB159585
+AF386C76B5AE0F75B9BC0EC2E3B9E6F65FA1233EA823344FB672674C3BF92388
 ```
 
 It belongs to the program on this page now, and changes with every new version. If yours differs, download
