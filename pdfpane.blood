@@ -50,7 +50,7 @@ pub struct Quill {
     old: str
 }
 
-pub struct Pane {
+pub struct PdfPane {
     f: Folio
     /// Whether a file is there.
     on: bool = false
@@ -78,8 +78,8 @@ pub struct Pane {
     thing: Option<(u64, u32)> = .None
     /// The drag: its page, where it began and where it is.
     at: u64 = 0
-    from: (f64, f64) = (0.0, 0.0)
-    to: (f64, f64) = (0.0, 0.0)
+    from: (f64, f64)
+    to: (f64, f64)
     trail: Vec<(f64, f64)>
     /// Pages dragged in the overview go before this one.
     drop: Option<u64> = .None
@@ -102,9 +102,9 @@ pub struct Pane {
     wait_path: str = ""
 }
 
-pub fn Pane.new() -> Pane { Pane { f: Folio.empty(), picks: [], spots: [], pics: [], leaves: [], trail: [], wait: [] } }
+pub fn PdfPane.new() -> PdfPane { PdfPane { f: Folio.empty(), picks: [], spots: [], pics: [], leaves: [], trail: [], wait: [], from: (0.0, 0.0), to: (0.0, 0.0) } }
 
-pub fn Pane.dirty(p: Pane) -> bool { p.on && p.f.changes != p.saved }
+pub fn PdfPane.dirty(p: PdfPane) -> bool { p.on && p.f.changes != p.saved }
 
 // ---- Where pages stand -----------------------------------------------------------------------
 
@@ -289,7 +289,7 @@ priv fn TextRow.along(r: TextRow, x: f64, y: f64) -> f64 { x * r.dx + y * r.dy }
 
 /// The box around letters `from` to `to` of a line, from `up` above its foot to `down` below, in sizes.
 pub fn TextRow.box(r: TextRow, from: u64, to: u64, up: f64, down: f64) -> (f64, f64, f64, f64) {
-    let (o, n) = ((1000000000.0, 1000000000.0, -1000000000.0, -1000000000.0), r.letters.len())
+    let (o, n) = ((1000000000.0f64, 1000000000.0f64, -1000000000.0f64, -1000000000.0f64), r.letters.len())
     if n == 0 { return (r.l, r.t, r.r, r.b) }
     let a = if from < n { r.letters[from].a } else { r.letters[n - 1].b }
     let b = if to > from { r.letters[std.num.min(to, n) - 1].b } else { a }
@@ -342,7 +342,7 @@ pub fn PageText.thing_at(l: PageText, x: f64, y: f64, own: u32) -> Option<Patch>
 pub fn Nib.before(a: Nib, b: Nib) -> bool { a.page < b.page || (a.page == b.page && (a.row < b.row || (a.row == b.row && a.at < b.at))) }
 
 /// The selected letters in order, or nothing.
-pub fn Pane.span(p: Pane) -> Option<(Nib, Nib)> { if p.a == p.b { .None } else if p.a.before(p.b) { .Some((p.a, p.b)) } else { .Some((p.b, p.a)) } }
+pub fn PdfPane.span(p: PdfPane) -> Option<(Nib, Nib)> { if p.a == p.b { .None } else if p.a.before(p.b) { .Some((p.a, p.b)) } else { .Some((p.b, p.a)) } }
 
 /// The selected part of line `row` of page `i`: from and to which letter.
 pub fn PageText.part_of(l: PageText, s: (Nib, Nib), i: u64, row: u64) -> (u64, u64) {
@@ -355,7 +355,8 @@ pub fn PageText.part_of(l: PageText, s: (Nib, Nib), i: u64, row: u64) -> (u64, u
 
 /// Whether line `n` stands on the same height as the one before it, to its right.
 priv fn PageText.beside(l: PageText, n: u64) -> bool {
-    let (p, q) = (l.rows[n - 1], l.rows[n])
+    let p = l.rows[n - 1]
+    let q = l.rows[n]
     p.dx == q.dx && std.f64.abs((p.oy * p.dx - p.ox * p.dy) - (q.oy * q.dx - q.ox * q.dy)) < 0.4 * std.f64.min(p.size, q.size) && q.letters[0].a >= p.letters[p.letters.len() - 1].b - 1.0
 }
 

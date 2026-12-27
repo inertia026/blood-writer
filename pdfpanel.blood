@@ -137,12 +137,12 @@ pub fn App.pane_panel(a: App, mut s: Shelf) {
         }
         4 => {
             s.head("Add a file to this PDF")
-            s.grid(.Row, 1, 34, if on { [(P_ADD_END, I_ROWDOWN, "After the last page…"), (P_ADD_HERE, I_MERGE, "After this page…"), (P_ADD_START, I_ROWUP, "Before the first page…")] } else { [(P_ADD_END, I_OPEN, "Choose the first file…")] })
+            if on { s.grid(.Row, 1, 34, [(P_ADD_END, I_ROWDOWN, "After the last page…"), (P_ADD_HERE, I_MERGE, "After this page…"), (P_ADD_START, I_ROWUP, "Before the first page…")]) } else { s.grid(.Row, 1, 34, [(P_ADD_END, I_OPEN, "Choose the first file…")]) }
             s.head("Only some of its pages")
             s.field(C_FIELD0 + F_ONLY, "All pages, or such as 1-3, 5")
             s.head("What can be added")
             for t in ["PDF files, Word and Excel files,", "text files and pictures. Their", "pages are chosen after adding,", "so they can be moved or deleted."] {
-                s.grid(.Say, 1, 16, [(0, 0, t)])
+                s.grid(.Say, 1, 16, [(0, 0, t.clone())])
             }
         }
         5 => {

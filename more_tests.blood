@@ -142,7 +142,7 @@ test "files that are programs are turned away" {
     e[101] = 'E'
     assert unsafe_file(e) != ""
     assert unsafe_file(std.bytes.of_str("MZ is how this ordinary letter begins, and it goes on for more than sixty-four letters here.")) == ""
-    assert unsafe_file(std.bytes.of_str("%PDF-1.4")) != ""
+    assert unsafe_file(std.bytes.of_str("%PDF-1.4")) == ""
 }
 
 priv fn told_pages(t: str) -> str {

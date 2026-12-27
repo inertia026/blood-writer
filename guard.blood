@@ -21,7 +21,6 @@ pub fn unsafe_file(b: [u8]) -> str {
     if program || begins(b, [0x7F, 'E', 'L', 'F']) || begins(b, [0xCF, 0xFA, 0xED, 0xFE]) || begins(b, [0xCA, 0xFE, 0xBA, 0xBE]) { return "This is a program, not a document, whatever its name says. It was not opened and nothing in it was run. Do not open it in other ways unless you trust where it came from." }
     if begins(b, [0x4C, 0, 0, 0, 1, 0x14, 2, 0]) { return "This is a shortcut that can start a program, not a document. It was not opened." }
     if begins(b, ['I', 'T', 'S', 'F']) || begins(b, ['M', 'S', 'C', 'F']) || begins(b, ['R', 'a', 'r', '!']) || begins(b, ['7', 'z', 0xBC, 0xAF]) { return "This is a package of other files, not a document. It was not opened." }
-    if begins(b, ['%', 'P', 'D', 'F']) { return "This is a PDF. The app can make PDF files but cannot open them." }
     ""
 }
 

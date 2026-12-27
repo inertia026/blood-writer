@@ -10,24 +10,27 @@ pub fn sheet_kind_of(x: str) -> u32 {
     9
 }
 
-/// Goes to the documents or the sheets.
-pub fn App.switch(mut a: App, sheets: bool) needs { All } {
-    if a.cells == sheets { return }
-    if a.cells && !a.end_typing(false, false) { return }
-    a.cells = sheets
+/// Goes to the documents, the sheets or the PDF file.
+pub fn App.switch(mut a: App, side: u32) needs { All } {
+    let was = a.side_no()
+    if was == side { return }
+    if was == 1 && !a.end_typing(false, false) { return }
+    if was == 2 { a.end_quill(true) }
+    a.cells = side == 1
+    a.pdfs = side == 2
     // Each side keeps the tab it had open.
-    let was = a.tab
-    a.tab = a.tab2
-    a.tab2 = was
+    a.tabs[was.to_u64()] = a.tab
+    a.tab = a.tabs[side.to_u64()]
     a.icons = []
     a.bar = false
     a.note = ""
     a.menu_open = false
     a.typing_in = .None
+    a.painter = .None
     a.panel_y = 0
     a.hot = Grip {}
-    if a.tab == 4 { a.fill_heads() }
-    if sheets { a.after() } else { a.settle() }
+    if side == 1 && a.tab == 4 { a.fill_heads() }
+    if side == 1 { a.after() } else { a.settle() }
     a.retitle()
     a.save_settings()
 }

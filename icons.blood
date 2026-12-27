@@ -156,7 +156,11 @@ pub const I_LETTERS: u64 = 143
 pub const I_ABOUT: u64 = 144
 pub const I_HARD_DASH: u64 = 145
 
-priv const ICONS: [str; 146] = [
+pub const I_HAND: u64 = 146
+pub const I_OVAL: u64 = 147
+pub const I_PAGES: u64 = 148
+
+priv const ICONS: [str; 149] = [
     "",
     // Tabs
     "#1P5 2.5 14 2.5 19 7.5 19 21.5 5 21.5#7P14 2.5 14 7.5 19 7.5L8 12 16 12L8 15.5 16 15.5",
@@ -317,6 +321,10 @@ priv const ICONS: [str; 146] = [
     "#5B2.5 7 15 11 1.5#7L3.5 8.5 10 13.5 16.5 8.5#1W17L6 4 21 4 21 15.5",
     "#1D12 12 9.5#7D12 7.5 1.4#7W24L12 11.5 12 17.5",
     "#0W26L7 12 17 12#1W15L3.5 5 3.5 19L20.5 5 20.5 19",
+    // PDF files
+    "#1P6 3 6 18.5 10 14.8 12.8 21 15.6 19.7 12.9 13.8 18.3 13.6",
+    "#2W22C12 12 8.5",
+    "#1B3 3 8 10.5 1.2#7L5 6 9 6L5 8.5 9 8.5#4B13 3 8 10.5 1.2#7L15 6 19 6#3B3 15.5 8 5.5 1.2#2B13 15.5 8 5.5 1.2",
 ]
 
 /// The numbers in an icon's shape.

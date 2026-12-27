@@ -153,9 +153,8 @@ priv fn App.pick_down(mut a: App, i: u64, p: (f64, f64), x: i32, y: i32, shift: 
         if a.clicks == 2 {
             from = std.num.min(n.at, count - 1)
             to = from
-            let gap = { s: str => s == " " || s == "" }
-            while from > 0 && !gap(a.pf.leaves[k].parts[r][from - 1]) { from -= 1 }
-            while to < count && !gap(a.pf.leaves[k].parts[r][to]) { to += 1 }
+            while from > 0 && a.pf.leaves[k].parts[r][from - 1].trim() != "" { from -= 1 }
+            while to < count && a.pf.leaves[k].parts[r][to].trim() != "" { to += 1 }
         }
         a.pf.a = Nib { page: i, row: r, at: from }
         a.pf.b = Nib { page: i, row: r, at: to }
@@ -479,7 +478,7 @@ pub fn App.pane_after(mut a: App) needs { Win, Measure } {
     a.pf.picks = move keep
     if n > 0 { a.pf.page = std.num.min(a.pf.page, n - 1) }
     if a.pf.a.page >= n || a.pf.b.page >= n { a.pf.a = Nib {} }
-    if a.pf.a.page >= n || a.pf.b.page >= n || a.pf.a == Nib {} { a.pf.b = a.pf.a }
+    if a.pf.a.page >= n || a.pf.b.page >= n || a.pf.a == (Nib {}) { a.pf.b = a.pf.a }
     if a.chosen_thing() is .None { a.pf.thing = .None }
     let page = a.pf.page
     a.lay_pane()
@@ -1199,15 +1198,6 @@ priv fn App.pane_answer(mut a: App) needs { All } {
 
 // ---- Files -----------------------------------------------------------------------------------
 
-pub fn is_pdf(b: [u8]) -> bool {
-    let i: u64 = 0
-    while i + 5 < b.len() && i < 1024 {
-        if b[i] == '%' && b[i + 1] == 'P' && b[i + 2] == 'D' && b[i + 3] == 'F' { return true }
-        i += 1
-    }
-    false
-}
-
 priv fn App.ask_password(mut a: App, path: str, move bytes: Vec<u8>, again: bool) needs { Win } {
     a.pf.wait = move bytes
     a.pf.wait_path = path.clone()
@@ -1217,7 +1207,7 @@ priv fn App.ask_password(mut a: App, path: str, move bytes: Vec<u8>, again: bool
 /// Opens a PDF file in place of the one there.
 pub fn App.show_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs { All } {
     a.switch(2)
-    if !a.paper { return }
+    if !a.pdfs { return }
     let traps = pdf_traps(bytes)
     let copy = bytes.clone()
     let .Some(f) = Folio.open(move bytes, word) else {
@@ -1233,7 +1223,7 @@ pub fn App.show_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs
         a.warn("Could not open the file", "$path\nNo pages were found in it.")
         return
     }
-    let p = Pane.new()
+    let p = PdfPane.new()
     p.f = move f
     p.on = true
     p.path = path.clone()
@@ -1285,8 +1275,7 @@ priv fn App.doc_pages(mut a: App, path: str, bytes: [u8]) -> Vec<u8> needs { All
     a.sized = []
     a.l.reset(a.d)
     a.l.update(mut a.d)
-    let n = a.l.pages
-    let out = a.make_pdf(1, n)
+    let out = a.make_pdf([])
     a.d = move mine
     a.pics = move pics.0
     a.decoded = move pics.1
@@ -1377,7 +1366,7 @@ priv fn App.add_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs
     } else { for i in 0..n.to_u32() { list.push(i) } }
     if !a.pf.on {
         // The first file of a new one.
-        let p = Pane.new()
+        let p = PdfPane.new()
         p.on = true
         a.pf = move p
     }
@@ -1398,7 +1387,7 @@ priv fn App.add_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs
 }
 
 /// Puts a picture on the page on show, chosen so that it can be moved.
-pub fn App.pane_picture(mut a: App, move bytes: Vec<u8>) needs { All } {
+pub fn App.pane_picture(mut a: App, move bytes: Vec<u8>) needs { Win, Measure } {
     if !a.pf.on { return }
     let data = picture_data(bytes)
     let .Some(px) = image_size(data) else {
@@ -1583,8 +1572,9 @@ pub fn App.pane_key(mut a: App, vk: u32, shift: bool, ctrl: bool, alt: bool) -> 
     if !ctrl && !alt && a.pf.thing is .Some(_) && a.pf.hand == Hand.Pick && vk >= 0x25 && vk <= 0x28 {
         // Arrows nudge the chosen thing.
         if a.chosen_thing() is .Some(q) {
-            let d = if shift { 10.0 } else { 1.0 }
-            let (dx, dy) = match vk { 0x25 => (-d, 0.0), 0x27 => (d, 0.0), 0x26 => (0.0, -d), _ => (0.0, d) }
+            let d: f64 = if shift { 10.0 } else { 1.0 }
+            let dx: f64 = if vk == 0x25 { -d } else if vk == 0x27 { d } else { 0.0 }
+            let dy: f64 = if vk == 0x26 { -d } else if vk == 0x28 { d } else { 0.0 }
             a.place_thing(q, (q.l + dx, q.t + dy, q.r + dx, q.b + dy))
         }
         return true

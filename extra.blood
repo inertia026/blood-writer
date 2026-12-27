@@ -416,6 +416,10 @@ priv fn App.pick_file(mut a: App, what: u32, title: str) needs { All } {
 /// The file chosen for one of the commands here.
 pub fn App.picked_file(mut a: App, what: u32, path: str) needs { All } {
     let .Some(bytes) = a.fetch_file(path) else { return }
+    if is_pdf(bytes) {
+        a.warn("Choose another file", "This is a PDF. Open it on the PDF side.")
+        return
+    }
     let .Some(got) = a.read_doc(path, bytes) else { return }
     if what == W_COMPARE {
         let n = a.d.show_changes(got.0)

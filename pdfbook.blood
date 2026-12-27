@@ -659,10 +659,13 @@ pub fn ink_words(c: u32) -> str {
     "$r $g $b"
 }
 
+/// Drawn with a frame around it, as stamps are.
+pub const FRAMED: u32 = 0x40000000
+
 /// Writes lines of text on a page with a font of this computer; `x`, `y` is the top left corner.
 /// `spin` turns it, in degrees, around that corner.
 pub fn Folio.write_text(mut f: Folio, mut fonts: Fonts, i: u64, x: f64, y: f64, text: str, family: str, flags: u32, size: f64, colour: u32, spin: f64, alpha: f64) -> bool needs { Measure } {
-    let face = fonts.face(family, flags)
+    let face = fonts.face(family, flags & (BOLD | ITALIC))
     let (up, down) = fonts.vertical(face)
     let line = (up + down) * size
     let p = Pdf.new(20000.0, 10000.0)
@@ -678,15 +681,24 @@ pub fn Folio.write_text(mut f: Folio, mut fonts: Fonts, i: u64, x: f64, y: f64, 
         wide = std.f64.max(wide, at)
         n += 1.0
     }
+    if flags & FRAMED != 0 {
+        // The frame is four bars around the words.
+        let (g, w) = (size * 0.25, size * 0.09)
+        let (l, t, r, b) = (10.0 - g, 100.0f64, wide + g, 100.0 + n * line)
+        for q in [(l, t, r, t + w), (l, b - w, r, b), (l, t, l + w, b), (r - w, t, r, b)] { p.fill(q.0, q.1, q.2 - q.0, q.3 - q.1, colour) }
+        wide += g
+    }
     p.end_page()
     let made = p.finish(fonts.files)
     let t = spin / 57.29577951308232
+    let pad = if flags & FRAMED != 0 { size * 0.25 } else { 0.0 }
+    let lead = cff_text(9.0 - pad)
     // From the maker's page, whose rows run up, to the shown page.
     let m = Shift { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: -10.0, y: 9900.0 }.then(Shift { a: std.f64.cos(t), b: std.f64.sin(t), c: -std.f64.sin(t), d: std.f64.cos(t), x, y }).then(f.shown(i, 1.0).back())
-    if alpha >= 1.0 { return f.stamp(i, move made, m, 9.0, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) }
+    if alpha >= 1.0 { return f.stamp(i, move made, m, 9.0 - pad, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) }
     // See-through text is one form inside another that sets how much shows.
     let was = f.leaves[i]
-    if !f.stamp(i, move made, Shift.none(), 9.0, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) { return false }
+    if !f.stamp(i, move made, Shift.none(), 9.0 - pad, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) { return false }
     let k = f.names
     let res = f.s.get(f.leaves[i].x, "Resources")
     let inner = f.s.raw(f.s.get(res, "XObject"), "${f.tag}$k")
@@ -695,7 +707,7 @@ pub fn Folio.write_text(mut f: Folio, mut fonts: Fonts, i: u64, x: f64, y: f64, 
     let d: Vec<u8> = []
     d.push_str("/G gs /T Do")
     let v = cff_text(alpha)
-    let id = f.s.add_stream("/Type/XObject/Subtype/Form/BBox[9 $b $r 9901]/Resources<</ExtGState<</G<</ca $v/CA $v>>>>>>", d)
+    let id = f.s.add_stream("/Type/XObject/Subtype/Form/BBox[$lead $b $r 9901]/Resources<</ExtGState<</G<</ca $v/CA $v>>>>>>", d)
     f.s.lend(f.s.load(id), "XObject", "T", inner)
     f.put_form(i, id, m)
     true
