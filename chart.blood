@@ -428,7 +428,8 @@ priv fn App.chart_inside(mut a: App, ch: calc.Chart, w: f64, h: f64, sc: f64) ne
                         if q.r == q.l { q.r += 1 }
                         if q.b == q.t { q.t -= 1 }
                         a.cv.fill(q, colour)
-                        if ch.labels { notes.push(if flat { ((if f1 >= f0 { q.r + near(3.0 * sc) } else { q.l - near(3.0 * sc) }).to_f64(), (q.t + q.b).to_f64() / 2.0 + small * 0.33, calc.format(if ch.stack == 2 { "General" } else { code }, calc.Val.Num(v), false, 11).s.trim().clone(), if f1 >= f0 { 0 } else { 2 }) } else { ((q.l + q.r).to_f64() / 2.0, if f1 >= f0 { q.t.to_f64() - 3.0 * sc } else { q.b.to_f64() + small }, calc.format(if ch.stack == 2 { "General" } else { code }, calc.Val.Num(v), false, 11).s.trim().clone(), 1) }) }
+                        // In a stack the numbers go inside their pieces.
+                        if ch.labels && stacked { if (if flat { q.w() } else { q.h() }).to_f64() > small { notes.push(((q.l + q.r).to_f64() / 2.0, (q.t + q.b).to_f64() / 2.0 + small * 0.33, calc.format(if ch.stack == 2 { "General" } else { code }, calc.Val.Num(v), false, 11).s.trim().clone(), 1)) } } else if ch.labels { notes.push(if flat { ((if f1 >= f0 { q.r + near(3.0 * sc) } else { q.l - near(3.0 * sc) }).to_f64(), (q.t + q.b).to_f64() / 2.0 + small * 0.33, calc.format(if ch.stack == 2 { "General" } else { code }, calc.Val.Num(v), false, 11).s.trim().clone(), if f1 >= f0 { 0 } else { 2 }) } else { ((q.l + q.r).to_f64() / 2.0, if f1 >= f0 { q.t.to_f64() - 3.0 * sc } else { q.b.to_f64() + small }, calc.format(if ch.stack == 2 { "General" } else { code }, calc.Val.Num(v), false, 11).s.trim().clone(), 1) }) }
                     }
                     continue
                 }
