@@ -974,6 +974,8 @@ pub fn Work.carry(mut w: Work, from: Zone, s: u32, r: u32, c: u32) {
 
 /// Makes room in a block by pushing cells down or right, or closes it up.
 pub fn Work.shift(mut w: Work, z: Zone, down: bool, insert: bool) fails { Refused } {
+    // Whole rows and columns have no cells beside them to push.
+    if z.all_cols() || z.all_rows() { return w.lines(z.all_cols(), insert)? }
     let u = w.sheet().used()
     let s = w.id()
     let rest = if down { Zone { s, r0: if insert { z.r0 } else { z.r1 + 1 }, r1: std.num.max(u.0, 1) - 1, c0: z.c0, c1: z.c1 } } else { Zone { s, r0: z.r0, r1: z.r1, c0: if insert { z.c0 } else { z.c1 + 1 }, c1: std.num.max(u.1, 1) - 1 } }
