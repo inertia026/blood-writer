@@ -494,10 +494,10 @@ pub fn Easel.run(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, d: [u8], res: u64
             "J" => if n > 0 { g.cap = count_of(v[0]).to_u32() }
             "j" => if n > 0 { g.join = count_of(v[0]).to_u32() }
             "M" => if n > 0 { g.miter = v[0] }
-            "d" => if n >= 2 {
+            "d" => if n >= 2 && t.nodes[args[0]].t == Sort.List {
                 let list: Vec<f64> = []
                 for k in t.nodes[args[0]].a..t.nodes[args[0]].b { list.push(t.nodes[t.kids[k]].n) }
-                if t.nodes[args[0]].t == Sort.List { a.dashed(list, v[1], mut g) }
+                a.dashed(list, v[1], mut g)
             }
             "gs" => if n > 0 {
                 let q = s.get(s.get(res, "ExtGState"), t.name_at(args[0]))

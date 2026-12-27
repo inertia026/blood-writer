@@ -378,7 +378,17 @@ priv fn many_be(d: [u8], at: u64, n: u64) -> u64 {
 }
 
 /// Finds every object by looking through the whole file, for files whose index is wrong.
+/// Rebuilds the index, keeping what was read or added already.
 priv fn Sheaf.mend(mut s: Sheaf) {
+    let old = std.mem.replace(mut s.at, [])
+    let lock = s.lock
+    s.rebuild()
+    if s.key.len() > 0 { s.lock = lock }
+    while s.at.len() < old.len() { s.at.push(Spot {}) }
+    for i in 0..old.len() { if old[i].kind == 3 { s.at[i] = old[i] } }
+}
+
+priv fn Sheaf.rebuild(mut s: Sheaf) {
     s.mended = true
     s.at = []
     s.lock = 0

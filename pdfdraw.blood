@@ -161,7 +161,7 @@ pub fn Rect.meet(a: Rect, b: Rect) -> Rect {
     Rect { l, t, r: std.num.max(std.num.min(a.r, b.r), l), b: std.num.max(std.num.min(a.b, b.b), t) }
 }
 
-priv fn low(v: f64) -> i32 { std.f64.to_i32_sat(std.f64.floor(v)) }
+priv fn low(v: f64) -> i32 { std.f64.to_i32_sat(std.f64.clamp(std.f64.floor(v), -100000000.0, 100000000.0)) }
 
 /// How much of each dot inside the lines is covered. `even` counts holes the other way.
 pub fn cover(lines: [(f64, f64, f64, f64)], even: bool, letter: bool, limit: Rect) -> Cover {
@@ -405,7 +405,7 @@ pub fn Path.stroked(p: Path, g: Brush, dash: [f64]) -> Vec<(f64, f64, f64, f64)>
 }
 
 priv fn round_dot(mut o: Vec<(f64, f64, f64, f64)>, m: Shift, c: (f64, f64), r: f64) {
-    let n = std.num.clamp((std.f64.sqrt(r * m.size()) * 5.0).to_i32() + 6, 8, 60)
+    let n = std.num.clamp((std.f64.min(std.f64.sqrt(r * m.size()), 100.0) * 5.0).to_i32() + 6, 8, 60)
     let q: Vec<(f64, f64)> = []
     for i in 0..n {
         let t = i.to_f64() / n.to_f64() * 6.283185307179586

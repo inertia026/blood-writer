@@ -335,4 +335,4 @@ pub fn Area.mask(m: Area, boost: f64) -> Vec<u8> {
 }
 
 /// The nearest whole number.
-pub fn near(v: f64) -> i32 { if v < 0.0 { (v - 0.5).to_i32() } else { (v + 0.5).to_i32() } }
+pub fn near(v: f64) -> i32 { std.f64.to_i32_sat(if v < 0.0 { v - 0.5 } else { v + 0.5 }) }

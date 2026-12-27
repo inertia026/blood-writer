@@ -188,7 +188,7 @@ priv fn Sheaf.say(s: Sheaf, x: u64, mut p: Press, mut o: Vec<u8>, skip: str, dee
             }
         }
         .Ref => {
-            if n.a >= p.ids.len() || p.ids[n.a] == 1 || s.at[n.a].kind == 0 { return o.push_str("null") }
+            if n.a >= p.ids.len() || n.a >= s.at.len() || p.ids[n.a] == 1 || s.at[n.a].kind == 0 { return o.push_str("null") }
             if p.ids[n.a] == 0 {
                 p.ids[n.a] = p.next
                 p.next += 1
@@ -245,7 +245,7 @@ pub fn Sheaf.write(mut s: Sheaf, pages: [(u64, u64)], gone: [u64]) -> Vec<u8> {
     let root = s.get(s.top, "Root")
     let o: Vec<u8> = []
     s.say(root, mut p, mut o, if same { "Pages Perms Type" } else { "Pages Perms Type StructTreeRoot MarkInfo PageLabels" }, 0)
-    if o.len() < 4 { o = [60, 60, 62, 62] }
+    if s.kind(root) != Sort.Dict { o = [60, 60, 62, 62] }
     o.truncate(o.len() - 2)
     o.push_str("/Type/Catalog/Pages 2 0 R>>")
     small.push((1, move o))

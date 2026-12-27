@@ -383,7 +383,7 @@ pub fn Script.width(f: Script, c: u32) -> f64 {
 }
 
 pub fn Script.glyph_no(f: Script, c: u32) -> u32 {
-    if !f.two { return f.glyph[(c & 255).to_u64()] }
+    if !f.two { return if f.glyph.len() > 0 { f.glyph[(c & 255).to_u64()] } else { 0 } }
     let k = f.cid(c)
     if f.c2g.len() > 0 { return get16(f.c2g, k.to_u64() * 2) }
     if f.shapes is .Some(q) {
