@@ -535,6 +535,22 @@ pub fn Fonts.put(mut f: Fonts, mut c: Canvas, face: u64, ch: u32, px: f64, x: f6
     if f.glyphs[g].w > 0 { c.stamp(at + f.glyphs[g].x, y + f.glyphs[g].y, f.glyphs[g].w, f.glyphs[g].h, f.glyphs[g].mask, colour) }
 }
 
+/// Draws a large character that leans up to the right, half way to upright, its pen at `x`, `y`.
+pub fn Fonts.put_leaning(mut f: Fonts, mut c: Canvas, face: u64, ch: u32, px: f64, x: f64, y: f64, colour: u32) needs { Measure } {
+    let (i, g) = f.pick(face, ch)
+    let (at, _) = f.files[i].outline(g)
+    if f.files[i].fixed || at == 0 { return }
+    let s = px / f.files[i].em * 0.70711
+    let d = f.files[i].data.view_of()
+    let (x0, y0, x1, y1) = (get16s(d, at + 2).to_f64() * s, get16s(d, at + 4).to_f64() * s, get16s(d, at + 6).to_f64() * s, get16s(d, at + 8).to_f64() * s)
+    let (l, t) = (floor(x + x0 - y1) - 1, floor(y - x1 - y1) - 1)
+    let (w, h) = (floor(x + x1 - y0) + 3 - l, floor(y - x0 - y0) + 3 - t)
+    if w < 1 || h < 1 || w > 6000 || h > 6000 || l > c.clip.r || t > c.clip.b || l + w < c.clip.l || t + h < c.clip.t { return }
+    let m = Area.new(w, h)
+    f.files[i].trace(g, Shift { a: s, b: -s, c: -s, d: -s, x: x - l.to_f64(), y: y - t.to_f64() }, mut m, 0)
+    c.stamp(l, t, w, h, m.mask(0.0), colour)
+}
+
 /// Width in pixels of a line of text.
 pub fn Fonts.wide(mut f: Fonts, face: u64, px: f64, s: str) -> f64 needs { Measure } {
     let w: f64 = 0.0

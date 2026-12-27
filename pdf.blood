@@ -24,6 +24,10 @@ pub struct Pdf {
     font: u64 = 1000000
     size: f64 = 0.0
     ink: u32 = 0xFFFFFFFF
+    /// Letters lean up to the right, as a watermark does.
+    lean: bool = false
+    /// Title, author and subject.
+    about: str = ""
 }
 
 /// Twentieths of a point make the numbers in a PDF short and exact enough.
@@ -120,7 +124,8 @@ pub fn Pdf.glyph(mut p: Pdf, files: [FontFile], file: u64, g: u32, c: u32, size:
         p.page.push("2 Tr $w w $ink RG ")
     }
     let slant = if fake & ITALIC != 0 { "0.2" } else { "0" }
-    p.page.push("1 0 $slant 1 $px $py Tm <$code> Tj ")
+    let turn = if p.lean { "0.7071 0.7071 -0.7071 0.7071" } else { "1 0 $slant 1" }
+    p.page.push("$turn $px $py Tm <$code> Tj ")
     if fake & BOLD != 0 { p.page.push("0 Tr ") }
     p.page.push("ET\n")
 }
@@ -227,6 +232,21 @@ pub fn Pdf.finish(mut p: Pdf, files: [FontFile]) -> Vec<u8> {
     p.object(2, "<</Font<<$fonts>>/XObject<<$pics>>>>")
     let root = p.reserve_object()
     p.object(root, "<</Type/Catalog/Pages 1 0 R>>")
+    let info = ""
+    if p.about != "" {
+        let id = p.reserve_object()
+        let says = ""
+        let l = pieces(p.about, '\n')
+        for i in 0..std.num.min(l.len(), 3) {
+            if l[i] == "" { continue }
+            says.push(["/Title", "/Author", "/Subject"][i])
+            says.push("<FEFF")
+            for u in to16(l[i]) { says.push(hex4(u.to_u32())) }
+            says.push(">")
+        }
+        p.object(id, "<<$says>>")
+        info = "/Info $id 0 R"
+    }
     let start = p.out.len()
     let n = p.at.len()
     p.out.push_str("xref\n0 $n\n0000000000 65535 f \n")
@@ -236,7 +256,7 @@ pub fn Pdf.finish(mut p: Pdf, files: [FontFile]) -> Vec<u8> {
         let tail = s[1..].clone()
         p.out.push_str("$tail 00000 n \n")
     }
-    p.out.push_str("trailer\n<</Size $n/Root $root 0 R>>\nstartxref\n$start\n%%EOF\n")
+    p.out.push_str("trailer\n<</Size $n/Root $root 0 R$info>>\nstartxref\n$start\n%%EOF\n")
     std.mem.replace(mut p.out, [])
 }
 

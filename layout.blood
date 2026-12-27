@@ -137,6 +137,13 @@ pub fn Style.lift(s: Style) -> i32 {
     if s.flags & SUPER != 0 { s.size.to_i32() * 34 / 10 } else if s.flags & SUB != 0 { -(s.size.to_i32() * 14 / 10) } else { 0 }
 }
 
+/// The character drawn for `c`, and its size in fifths: capitals may stand in for small letters.
+pub fn Style.shape(s: Style, c: u16) -> (u16, i32) {
+    if s.flags & (SMALL | CAPS) == 0 { return (c, 5) }
+    let u = raise(c)
+    (u, if s.flags & SMALL != 0 && u != c { 4 } else { 5 })
+}
+
 /// The text a footnote mark or page field shows; `page` counts from 1.
 pub fn Layout.stand_in(l: Layout, s: Style, page: i32) -> str {
     if s.note != 0 {
@@ -206,7 +213,7 @@ pub fn PFmt.inner(f: PFmt, w: i32) -> i32 { std.num.max(w - f.left() - f.right, 
 priv fn Layout.unit_w(mut l: Layout, d: Doc, p: u64, i: u64, x: i32, room: i32, from: i32) -> i32 needs { Measure } {
     let c = d.paras[p].text[i]
     if c == 9 {
-        if d.paras[p].f.toc == 0 || d.paras[p].f.toc == 9 {
+        if d.paras[p].f.toc == 0 || d.paras[p].f.toc >= 8 {
             let at = x + from
             let f = d.paras[p].f
             // The next stop set by hand, the edge a first line hangs out from, or the next even one.
@@ -253,7 +260,10 @@ priv fn Layout.unit_w(mut l: Layout, d: Doc, p: u64, i: u64, x: i32, room: i32, 
         for u in to16(l.stand_in(s, l.pages)) { w += l.char_w(d, f, u) }
         return w
     }
-    l.char_w(d, f, c)
+    let s = d.style(id)
+    let (u, part) = s.shape(c)
+    let w = l.char_w(d, f, u) * part / 5
+    if s.wide != 0 && w > 0 { std.num.max(w + s.wide, 15) } else { w }
 }
 
 priv fn wide_script(c: u16) -> bool { (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xFF00 && c <= 0xFF60) }
@@ -666,6 +676,28 @@ pub fn Layout.span(l: Layout, d: Doc) -> (u64, u64) {
     (a, b)
 }
 
+/// What keeps a paragraph together: headings always stay with what follows them.
+pub fn PFmt.holds(f: PFmt) -> u32 { if f.head >= 1 && f.head <= 3 { f.keep | 1 } else { f.keep } }
+
+/// The height from paragraph `p` that is to stay on one page, or more than a page when it cannot.
+priv fn Layout.held(mut l: Layout, d: Doc, p: u64, n: u64, f: Flow) -> i32 needs { Measure } {
+    let sum = d.paras[p].f.before.to_i32()
+    let q = p
+    loop {
+        let g = d.paras[q].f
+        l.ensure(d, q, f.col_w)
+        let part = g.table != 0
+        let all = !part && (g.holds() != 0)
+        // Of the paragraph after them the first line comes along, or of a table the first row.
+        sum += if all { l.pl[q].height() } else { l.pl[q].lines[0].h + (if part { 60 } else { 0 }) }
+        if part || g.holds() & 1 == 0 || sum > f.room || q + 1 >= n { return sum }
+        let next = d.paras[q + 1].f
+        if next.brk != 0 || next.sect != g.sect { return sum }
+        sum += g.after.to_i32() + next.before.to_i32()
+        q += 1
+    }
+}
+
 /// Assigns every line and table cell its page position.
 priv fn Layout.place(mut l: Layout, d: Doc) needs { Measure } {
     let n = d.body()
@@ -712,7 +744,13 @@ priv fn Layout.place(mut l: Layout, d: Doc) needs { Measure } {
         l.number(p, g, mut nums)
         if g.brk != 0 && p > 0 && !fresh {
             l.end_column(mut f)
-            l.turn(mut f)
+            if g.brk == 2 { l.next(mut f) } else { l.turn(mut f) }
+        } else if f.y > 0 && g.holds() != 0 {
+            let h = l.held(d, p, n, f)
+            if h <= f.room && f.y + h + f.foot > f.room {
+                l.end_column(mut f)
+                l.next(mut f)
+            }
         }
         if f.y > 0 { f.y += g.before.to_i32() }
         l.pl[p].x = f.left
@@ -824,7 +862,10 @@ priv fn Layout.place_rows(mut l: Layout, d: Doc, p: u64, n: u64, mut f: Flow, mu
     }
     if tall {
         let end = tops[rows.len()] - f.sy - f.top
+        // It went on in the same column of the next page.
+        let col = f.col
         for _ in 0..end / step { l.turn(mut f) }
+        f.col = col
         f.y = end % step
     } else { f.y += total }
     f.ink = f.y

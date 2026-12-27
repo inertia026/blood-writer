@@ -21,7 +21,7 @@ priv const UNSET: u32 = 99
 priv const DOT: u32 = 10
 
 /// Paragraph styles with a meaning here: file id, name, heading kind and contents level.
-pub const LOOKS: [(str, str, u32, u32); 11] = [("Heading1", "heading 1", 1, 0), ("Heading2", "heading 2", 2, 0), ("Heading3", "heading 3", 3, 0), ("Title", "Title", 4, 0), ("Subtitle", "Subtitle", 5, 0), ("Quote", "Quote", 6, 0), ("Code", "Code", 7, 0), ("TOC1", "toc 1", 0, 1), ("TOC2", "toc 2", 0, 2), ("TOC3", "toc 3", 0, 3), ("TOCHeading", "TOC Heading", 0, 9)]
+pub const LOOKS: [(str, str, u32, u32); 14] = [("Heading1", "heading 1", 1, 0), ("Heading2", "heading 2", 2, 0), ("Heading3", "heading 3", 3, 0), ("Title", "Title", 4, 0), ("Subtitle", "Subtitle", 5, 0), ("Quote", "Quote", 6, 0), ("Code", "Code", 7, 0), ("TOC1", "toc 1", 0, 1), ("TOC2", "toc 2", 0, 2), ("TOC3", "toc 3", 0, 3), ("TOCHeading", "TOC Heading", 0, 9), ("Caption", "caption", 8, 0), ("TableofFigures", "table of figures", 0, 4), ("FiguresHeading", "Figures Heading", 0, 8)]
 
 /// The entry of LOOKS for a paragraph, counted from 1, or 0.
 pub fn PFmt.look_no(f: PFmt) -> u64 {
@@ -40,12 +40,15 @@ priv fn put_look(mut o: str, face: str, s: Style) {
     o.push("/>")
     if s.flags & BOLD != 0 { o.push("<w:b/>") }
     if s.flags & ITALIC != 0 { o.push("<w:i/>") }
+    if s.flags & CAPS != 0 { o.push("<w:caps/>") }
+    if s.flags & SMALL != 0 { o.push("<w:smallCaps/>") }
     if s.flags & STRIKE != 0 { o.push("<w:strike/>") }
     if s.color != 0 {
         o.push("<w:color w:val=\"")
         hex6(mut o, s.color)
         o.push("\"/>")
     }
+    if s.wide != 0 { o.push("<w:spacing w:val=\"${s.wide}\"/>") }
     val(mut o, "sz", s.size.to_u64())
     val(mut o, "szCs", s.size.to_u64())
     if s.flags & DOUBLE != 0 { o.push("<w:u w:val=\"double\"/>") } else if s.flags & UNDERLINE != 0 { o.push("<w:u w:val=\"single\"/>") }
@@ -76,7 +79,9 @@ priv fn put_ppr(mut o: str, d: Doc, p: Para, num: u64) {
         let id = LOOKS[look - 1].0
         o.push("<w:pStyle w:val=\"$id\"/>")
     }
-    if f.brk != 0 { o.push("<w:pageBreakBefore/>") }
+    if f.keep & 1 != 0 { o.push("<w:keepNext/>") }
+    if f.keep & 2 != 0 { o.push("<w:keepLines/>") }
+    if f.brk == 1 { o.push("<w:pageBreakBefore/>") }
     if num != 0 {
         o.push("<w:numPr>")
         val(mut o, "ilvl", std.num.min(f.indent, 8).to_u64())
@@ -161,6 +166,7 @@ priv struct Out {
     /// The numbered list that is going on, or 0.
     list: u64 = 0
     pics: u64 = 0
+    marks: u64 = 0
     /// Footnotes in the order of their marks.
     notes: Vec<u32>
 }
@@ -197,10 +203,30 @@ priv fn Out.para(mut w: Out, d: Doc, p: Para, mark: bool) {
         put_rpr(mut w.o, d, Style { flags: SUPER, size: 20, ..d.styles[0] })
         w.o.push("<w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
     }
+    if p.f.place != 0 {
+        w.marks += 1
+        let (n, name) = (w.marks, mark_name(d.word(p.f.place)))
+        w.o.push("<w:bookmarkStart w:id=\"$n\" w:name=\"")
+        put_xml(mut w.o, name)
+        w.o.push("\"/><w:bookmarkEnd w:id=\"$n\"/>")
+    }
+    if p.f.brk == 2 { w.o.push("<w:r><w:br w:type=\"column\"/></w:r>") }
     let i: u64 = 0
     let len = p.text.len()
     let link: u32 = 0
+    // Word renumbers a caption by itself when its number is a field.
+    let (from, to, what) = caption_at(p) ?? (len, len, "")
     while i < len {
+        if i == from {
+            let id = p.st[i]
+            let t = p.part(from, to).text.clone()
+            w.o.push("<w:fldSimple w:instr=\" SEQ $what \\* ARABIC \"><w:r>")
+            put_rpr(mut w.o, d, d.style(id))
+            flush_text(mut w.o, mut t)
+            w.o.push("</w:r></w:fldSimple>")
+            i = to
+            continue
+        }
         let id = p.st[i]
         let s = d.style(id)
         if s.link != link {
@@ -218,7 +244,7 @@ priv fn Out.para(mut w: Out, d: Doc, p: Para, mark: bool) {
         w.o.push("<w:r>")
         put_rpr(mut w.o, d, s)
         let text: Vec<u16> = []
-        while i < len && p.st[i] == id && !(p.text[i] == OBJ && s.field != 0) {
+        while i < len && i != from && p.st[i] == id && !(p.text[i] == OBJ && s.field != 0) {
             let c = p.text[i]
             i += 1
             if c != 9 && c != OBJ {
@@ -298,11 +324,32 @@ priv fn Out.part(mut w: Out, d: Doc, zone: u32, root: str, no: u32) -> str {
     w.list = 0
     w.o.push("$HEAD<w:$root $NS>")
     let s = d.part_span(zone, no)
+    if zone == HEADER && d.page.water != 0 { put_water(mut w.o, d.word(d.page.water), no) }
     for p in s.0..s.1 { w.para(d, d.paras[p], false) }
     // An empty one keeps the header or footer before it from going on.
-    if s.0 == s.1 { w.o.push("<w:p/>") }
+    if s.0 == s.1 && !(zone == HEADER && d.page.water != 0) { w.o.push("<w:p/>") }
     w.o.push("</w:$root>")
     w.o.clone()
+}
+
+/// The watermark as Word makes it: a picture of words, in a small paragraph of the header.
+priv fn put_water(mut o: str, text: str, no: u32) {
+    let n = no
+    o.push("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr><w:r><w:pict xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\"><v:shapetype id=\"_x0000_t136\" coordsize=\"21600,21600\" o:spt=\"136\" adj=\"10800\" path=\"m@7,l@8,m@5,21600l@6,21600e\"><v:formulas><v:f eqn=\"sum #0 0 10800\"/><v:f eqn=\"prod #0 2 1\"/><v:f eqn=\"sum 21600 0 @1\"/><v:f eqn=\"sum 0 0 @2\"/><v:f eqn=\"sum 21600 0 @3\"/><v:f eqn=\"if @0 @3 0\"/><v:f eqn=\"if @0 21600 @1\"/><v:f eqn=\"if @0 0 @2\"/><v:f eqn=\"if @0 @4 21600\"/></v:formulas><v:path textpathok=\"t\" o:connecttype=\"rect\"/><v:textpath on=\"t\" fitshape=\"t\"/></v:shapetype>")
+    let long = std.num.clamp(text.len() * 60, 200, 480)
+    let high = std.num.min(long / std.num.max(text.len(), 1) * 17 / 10, 140)
+    o.push("<v:shape id=\"PowerPlusWaterMarkObject$n\" o:spid=\"_x0000_s20$n\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;margin-top:0;width:${long}pt;height:${high}pt;rotation:315;z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\" fillcolor=\"silver\" stroked=\"f\"><v:fill opacity=\".5\"/><v:textpath style=\"font-family:&quot;Calibri&quot;;font-size:1pt;font-weight:bold\" string=\"")
+    put_xml(mut o, text)
+    o.push("\"/></v:shape></w:pict></w:r></w:p>")
+}
+
+/// A bookmark's name as files allow it: letters, digits and underscores.
+pub fn mark_name(s: str) -> str {
+    let u: Vec<u16> = []
+    for c in to16(s) { u.push(if char_class(c) == 1 && c != 39 && c != 0x2019 { c } else { '_' }) }
+    if u.len() > 0 && u[0] < 65 { let _ = splice<u16>(mut u, 0, 0, ['p']) }
+    u.truncate(40)
+    from16(u)
 }
 
 priv fn Out.footnotes(mut w: Out, d: Doc) -> str {
@@ -387,8 +434,8 @@ priv fn styles_xml(d: Doc) -> str {
             let lv = head - 1
             o.push("<w:pPr><w:keepNext/><w:outlineLvl w:val=\"$lv\"/></w:pPr>")
         }
-        if toc >= 1 && toc <= 3 { o.push("<w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"$edge\"/></w:tabs></w:pPr>") }
-        put_look(mut o, if head == 7 { "Consolas" } else { d.fonts[d.styles[0].font.to_u64()] }, head_look(if toc == 9 { 1 } else { head }, d.styles[0]))
+        if toc >= 1 && toc <= 4 { o.push("<w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"$edge\"/></w:tabs></w:pPr>") }
+        put_look(mut o, if head == 7 { "Consolas" } else { d.fonts[d.styles[0].font.to_u64()] }, head_look(if toc >= 8 { 1 } else { head }, d.styles[0]))
         o.push("</w:style>")
     }
     o.push("</w:styles>")
@@ -427,8 +474,9 @@ priv fn sect_xml(d: Doc, sect: u32, first: bool) -> str {
     for x in [(HEADER, "header"), (FOOTER, "footer")] {
         let tag = x.1.clone()
         let no = d.sheet(sect).part(x.0)
-        if d.part_nos(x.0).len() > 0 { o.push("<w:${tag}Reference w:type=\"default\" r:id=\"$tag$no\"/>") }
+        if d.shown_parts(x.0).len() > 0 { o.push("<w:${tag}Reference w:type=\"default\" r:id=\"$tag$no\"/>") }
     }
+    if d.page.water != 0 && d.page.plain && first { o.push("<w:headerReference w:type=\"first\" r:id=\"header$FIRST_PAGE\"/>") }
     let turn = if d.sheet(sect).w > d.sheet(sect).h { " w:orient=\"landscape\"" } else { "" }
     let g = d.sheet(sect)
     let (pw, ph, mt, mr, mb, ml, eh, ef) = (g.w, g.h, g.top, g.right, g.bottom, g.left, g.head, g.foot)
@@ -438,11 +486,22 @@ priv fn sect_xml(d: Doc, sect: u32, first: bool) -> str {
         put_sides(mut o, ["top", "left", "bottom", "right"], "w:sz=\"6\" w:space=\"24\" w:color=\"808080\"")
         o.push("</w:pgBorders>")
     }
+    if g.lines != 0 { o.push(if g.lines == 1 { "<w:lnNumType w:countBy=\"1\"/>" } else { "<w:lnNumType w:countBy=\"1\" w:restart=\"continuous\"/>" }) }
     let cols = g.cols
     if cols > 1 { o.push("<w:cols w:num=\"$cols\" w:space=\"480\"/>") }
     if g.plain && first { o.push("<w:titlePg/>") }
     o.push("</w:sectPr>")
     o
+}
+
+/// The number of the header that only shows the watermark on a first page without a header.
+priv const FIRST_PAGE: u32 = 999
+
+/// The headers or footers a file needs; a watermark needs every header.
+priv fn Doc.shown_parts(d: Doc, zone: u32) -> Vec<u32> {
+    let out = d.part_nos(zone)
+    if zone == HEADER && d.page.water != 0 && out.len() == 0 { for k in 0..d.more.len().to_u32() + 1 { if !out.contains(d.sheet(k).head_no) { out.push(d.sheet(k).head_no) } } }
+    out
 }
 
 pub fn write_docx(d: Doc) -> Vec<u8> fails { BadPack } {
@@ -484,7 +543,9 @@ pub fn write_docx(d: Doc) -> Vec<u8> fails { BadPack } {
     let main_rels = part_rels(d, BODY, mut blobs)
     let parts: Vec<(str, str, str, str)> = []
     for x in [(HEADER, "header", "hdr"), (FOOTER, "footer", "ftr")] {
-        for no in d.part_nos(x.0) {
+        let nos = d.shown_parts(x.0)
+        if x.0 == HEADER && d.page.water != 0 && d.page.plain { nos.push(FIRST_PAGE) }
+        for no in nos {
             let tag = x.1.clone()
             parts.push((tag.clone(), "$tag$no", w.part(d, x.0, x.2, no), part_rels(d, x.0, mut blobs)))
         }
@@ -499,6 +560,7 @@ pub fn write_docx(d: Doc) -> Vec<u8> fails { BadPack } {
     parts.push(("styles", "styles", styles_xml(d), ""))
     let types = "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>"
     let kind = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    types.push("<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>")
     types.push("<Override PartName=\"/word/document.xml\" ContentType=\"$kind.document.main+xml\"/>")
     let open = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
     let rels = "$HEAD$open"
@@ -512,7 +574,17 @@ pub fn write_docx(d: Doc) -> Vec<u8> fails { BadPack } {
     o.push(sect_xml(d, d.paras[d.body() - 1].f.sect, first))
     o.push("</w:body></w:document>")
     z.put("[Content_Types].xml", "$HEAD$types</Types>", true)
-    z.put("_rels/.rels", "$HEAD$open<Relationship Id=\"rId1\" Type=\"$REL/officeDocument\" Target=\"word/document.xml\"/></Relationships>", true)
+    z.put("_rels/.rels", "$HEAD$open<Relationship Id=\"rId1\" Type=\"$REL/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/></Relationships>", true)
+    let core = "$HEAD<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+    let says = pieces(d.word(d.page.about), '\n')
+    for i in 0..std.num.min(says.len(), 3) {
+        let tag = ["title", "creator", "subject"][i]
+        if says[i] == "" { continue }
+        core.push("<dc:$tag>")
+        put_xml(mut core, says[i])
+        core.push("</dc:$tag>")
+    }
+    z.put("docProps/core.xml", "$core</cp:coreProperties>", true)
     z.put("word/document.xml", o, true)
     z.put("word/_rels/document.xml.rels", "$rels$main_rels</Relationships>", true)
     for x in parts {
@@ -578,14 +650,15 @@ priv fn props_of(x: Xml, t: Bit, para: bool, mut out: Vec<Prop>) {
             "ind" => { names = [("start", "indent"), ("left", "indent"), ("end", "far"), ("right", "far"), ("firstLine", "first"), ("hanging", "hanging")] }
             "tab" => { names = [("pos", match x.attr(t, "val") { "clear" => "unstop", "bar" => "", "center" => "stop1", "right" | "end" => "stop2", _ => "stop0" })] }
             "shd" => { names = [("fill", "shd")] }
-            "top" | "left" | "bottom" | "right" | "jc" | "numId" | "ilvl" | "outlineLvl" | "pageBreakBefore" | "pBdr" | "pStyle" => { out.push(Prop { para, v: x.attr(t, "val"), tag: move tag }) }
+            "top" | "left" | "bottom" | "right" | "jc" | "numId" | "ilvl" | "outlineLvl" | "pageBreakBefore" | "keepNext" | "keepLines" | "pBdr" | "pStyle" => { out.push(Prop { para, v: x.attr(t, "val"), tag: move tag }) }
             _ => {}
         }
     } else {
         match tag {
             "rFonts" => { names = [("ascii", "font"), ("asciiTheme", "theme")] }
             "shd" => { names = [("fill", "shd")] }
-            "rStyle" | "b" | "i" | "u" | "strike" | "sz" | "color" | "highlight" | "vertAlign" => { out.push(Prop { para, v: x.attr(t, "val"), tag: move tag }) }
+            "spacing" => { names = [("val", "wide")] }
+            "rStyle" | "b" | "i" | "caps" | "smallCaps" | "u" | "strike" | "sz" | "color" | "highlight" | "vertAlign" => { out.push(Prop { para, v: x.attr(t, "val"), tag: move tag }) }
             _ => {}
         }
     }
@@ -680,6 +753,8 @@ priv fn Look.apply(mut k: Look, mut d: Doc, parts: Parts, p: Prop, depth: u64) {
             "numId" => { k.num = p.v.clone() }
             "ilvl" => { k.lvl = std.num.min(number(p.v, 0), 8) }
             "pageBreakBefore" => { k.f.brk = if on { 1 } else { 0 } }
+            "keepNext" => { k.f.keep = if on { k.f.keep | 1 } else { k.f.keep & ~1 } }
+            "keepLines" => { k.f.keep = if on { k.f.keep | 2 } else { k.f.keep & ~2 } }
             "shd" => { k.f.shade = rgb(p.v) ?? NO_COLOR }
             "pBdr" => { k.sides = 0 }
             "outlineLvl" => { k.f.head = if number(p.v, 9) < 3 { number(p.v, 9) + 1 } else { 0 } }
@@ -691,6 +766,9 @@ priv fn Look.apply(mut k: Look, mut d: Doc, parts: Parts, p: Prop, depth: u64) {
     match p.tag {
         "b" => { k.s.flags = if on { k.s.flags | BOLD } else { k.s.flags & ~BOLD } }
         "i" => { k.s.flags = if on { k.s.flags | ITALIC } else { k.s.flags & ~ITALIC } }
+        "caps" => { k.s.flags = if on { (k.s.flags & ~SMALL) | CAPS } else { k.s.flags & ~CAPS } }
+        "smallCaps" => { k.s.flags = if on { (k.s.flags & ~CAPS) | SMALL } else { k.s.flags & ~SMALL } }
+        "wide" => { k.s.wide = std.num.clamp(signed(p.v, 0), -100, 1000) }
         "u" => { k.s.flags = (k.s.flags & ~(UNDERLINE | DOUBLE)) | (if !on { 0 } else if p.v == "double" { DOUBLE } else { UNDERLINE }) }
         "vertAlign" => { k.s.flags = (k.s.flags & ~(SUPER | SUB)) | (match p.v { "superscript" => SUPER, "subscript" => SUB, _ => 0 }) }
         "strike" => { k.s.flags = if on { k.s.flags | STRIKE } else { k.s.flags & ~STRIKE } }
@@ -744,6 +822,8 @@ priv fn Look.format(k: Look, parts: Parts) -> PFmt {
             f.first = 0
         }
     }
+    // Headings stay with what follows them anyway.
+    if f.head >= 1 && f.head <= 3 { f.keep &= ~1 }
     // Contents lines have a stop of their own.
     if f.toc != 0 { f.tabs = 0 }
     f.border = if k.sides >= 3 { 2 } else if k.sides == 2 { 1 } else { 0 }
@@ -887,6 +967,16 @@ priv fn read_docx_parts(bytes: [u8]) -> Doc fails { BadPack } {
     for p in r.b.d.paras { if p.f.zone == NOTE { notes[p.f.note.to_u64()] = true } }
     for n in 1..notes.len() { if !notes[n] { r.b.d.paras.push(Para.empty(PFmt { after: 0, space: 100, zone: NOTE, note: n.to_u32() }, 0)) } }
     r.b.d.next_note = notes.len().to_u32()
+    if z.has("docProps/core.xml") {
+        let x = Xml.of(z.read("docProps/core.xml")?)
+        let says: [str; 3] = ["", "", ""]
+        let at: u64 = 3
+        loop {
+            let .Some(t) = x.next()? else { break }
+            if t.kind == Mark.Open { at = match x.name(t) { "title" => 0, "creator" => 1, "subject" => 2, _ => 3 } } else if t.kind == Mark.Close { at = 3 } else if at < 3 { says[at] = x.text(t).replace("\n", " ") }
+        }
+        if says[0] != "" || says[1] != "" || says[2] != "" { r.b.d.page.about = r.b.d.word_no("${says[0]}\n${says[1]}\n${says[2]}") }
+    }
     let b = move r.b
     b.finish()
 }
@@ -942,7 +1032,7 @@ pub fn Doc.field_of(mut d: Doc, code: str) -> (u32, u32) {
         if url == "" { return (0, 0) }
         return (0, d.web_link(if place != "" { "$url#$place" } else { url }))
     }
-    if !same_name(name, "TOC") && !same_name(name, "PAGEREF") { d.lossy = true }
+    if !same_name(name, "SEQ") && !same_name(name, "TOC") && !same_name(name, "PAGEREF") { d.lossy = true }
     (0, 0)
 }
 
@@ -985,9 +1075,15 @@ priv struct Reading {
     /// Where each part with its own page settings ends, and whether it goes on from the one before.
     sects: Vec<(u64, Page, bool)>
     link: u32 = 0
-    /// This paragraph starts a page, or what comes next does.
-    brk: bool = false
-    page: bool = false
+    /// This paragraph starts a page (1) or column (2), or what comes next does.
+    brk: u32 = 0
+    page: u32 = 0
+    /// The bookmark met, for the paragraph it is in.
+    place: u32 = 0
+    /// Whether this header holds the watermark.
+    water: bool = false
+    /// Whether something was left out before the picture being passed over.
+    lossy: bool = false
     /// The space after a footnote's own number is not text.
     gap: bool = false
 }
@@ -997,10 +1093,12 @@ priv fn Reading.end_para(mut r: Reading, parts: Parts, end: Style) {
     let f = r.para.format(parts)
     let a = r.at
     let body = a.zone == BODY && a.table == 0
-    let brk: u32 = if body && (f.brk != 0 || r.brk) { 1 } else { 0 }
-    r.b.end_para(PFmt { table: a.table, row: a.row, col: a.col, cs: a.cs, rs: a.rs, fill: a.fill, zone: a.zone, note: a.note, sect: a.sect, tall: a.tall, brk, ..f }, end)
-    r.brk = body && r.page
-    r.page = false
+    let brk = if !body { 0 } else if r.brk != 0 { r.brk } else { f.brk }
+    let place = if a.zone == BODY { r.place } else { 0 }
+    r.place = 0
+    r.b.end_para(PFmt { table: a.table, row: a.row, col: a.col, cs: a.cs, rs: a.rs, fill: a.fill, zone: a.zone, note: a.note, sect: a.sect, tall: a.tall, brk, place, ..f }, end)
+    r.brk = if body { r.page } else { 0 }
+    r.page = 0
     // Text after a break in the same paragraph is not a new list item.
     r.para.num = ""
     r.para.f.first = 0
@@ -1012,10 +1110,10 @@ priv fn Reading.end_para(mut r: Reading, parts: Parts, end: Style) {
 @inline(never)
 priv fn Reading.flow(mut r: Reading, parts: Parts) -> Style {
     r.gap = false
-    if r.page {
+    if r.page != 0 {
         let s = r.run.s
-        if r.b.cur.text.len() > 0 { r.end_para(parts, s) } else { r.brk = true }
-        r.page = false
+        if r.b.cur.text.len() > 0 { r.end_para(parts, s) } else { r.brk = r.page }
+        r.page = 0
     }
     let link = r.link
     for f in r.fields { if f.link != 0 { link = f.link } }
@@ -1081,7 +1179,9 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
     r.at = PFmt { zone, sect: no }
     r.fields = []
     r.link = 0
-    r.page = false
+    r.page = 0
+    r.water = false
+    let first = r.b.d.paras.len()
     let (in_ppr, in_rpr, in_tcpr, in_text, in_code, in_sect) = (false, false, false, false, false, false)
     let skip: u64 = 0
     let skip_tag = ""
@@ -1109,10 +1209,18 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
         if !open && t.kind != Mark.Close { continue }
         let tag = x.name(t)
         if skip > 0 {
+            if skip_tag == "pict" && zone == HEADER && tag == "textpath" && x.attr(t, "string") != "" {
+                let s = x.attr(t, "string")
+                r.b.d.page.water = r.b.d.word_no(s)
+                r.b.d.lossy = r.lossy
+                r.water = true
+            }
             if tag == skip_tag && !leaf { if open { skip += 1 } else { skip -= 1 } }
             continue
         }
         if open && dropped(tag) {
+            // It may turn out to be a watermark, which is kept.
+            if tag == "pict" { r.lossy = r.b.d.lossy }
             if tag != "Fallback" { r.b.d.lossy = true }
             if !leaf {
                 skip = 1
@@ -1135,11 +1243,11 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
                 }
                 if !open || leaf {
                     // What comes after the end of a part starts a page.
-                    if ended { r.page = true }
+                    if ended { r.page = 1 }
                     // A paragraph that is only a page break goes into the next one.
-                    if r.page && !r.brk && r.b.cur.text.len() == 0 && r.at.table == 0 && zone == BODY {
-                        r.brk = true
-                        r.page = false
+                    if r.page != 0 && r.brk == 0 && r.b.cur.text.len() == 0 && r.at.table == 0 && zone == BODY {
+                        r.brk = r.page
+                        r.page = 0
                     } else {
                         let end = r.para.s
                         r.end_para(parts, end)
@@ -1161,11 +1269,12 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
             "t" => { in_text = open && !leaf }
             "instrText" => { in_code = open && !leaf }
             "tab" | "ptab" => { if open && !in_ppr { r.put(parts, 9) } }
-            "noBreakHyphen" => { if open { r.put(parts, 45) } }
+            "noBreakHyphen" => { if open { r.put(parts, 0x2011) } }
             "sym" => { if open { r.b.d.lossy = true } }
             "br" | "cr" => {
                 if open {
-                    if x.attr(t, "type") == "page" { r.page = true } else {
+                    let kind = x.attr(t, "type")
+                    if kind == "page" { r.page = 1 } else if kind == "column" { r.page = 2 } else {
                         let after = r.para.f.after
                         let end = r.run.s
                         r.para.f.after = 0
@@ -1174,6 +1283,7 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
                     }
                 }
             }
+            "bookmarkStart" => { if open && !x.attr(t, "name").starts_with("_") { r.place = r.b.d.word_no(swap_byte(x.attr(t, "name"), '_', " ")) } }
             "fldSimple" => {
                 if open {
                     r.fields.push(Field { code: x.attr(t, "instr"), shown: false })
@@ -1229,7 +1339,7 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
                 if open {
                     tbl += 1
                     if tbl > 1 || zone != BODY { r.b.d.lossy = true } else {
-                        if r.brk { r.end_para(parts, base.s) }
+                        if r.brk != 0 { r.end_para(parts, base.s) }
                         r.at.table = r.b.d.next_table
                         r.b.d.next_table += 1
                         r.at.row = 0
@@ -1291,6 +1401,7 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
                     goes_on = false
                     r.b.d.page.cols = 1
                     r.b.d.page.border = false
+                    r.b.d.page.lines = 0
                     if in_ppr { ended = true }
                 }
             }
@@ -1329,6 +1440,7 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
                 let v = x.attr(t, "val")
                 if open && sects.len() == 0 && v != "0" && v != "false" { r.b.d.page.plain = true }
             }
+            "lnNumType" => { if open { r.b.d.page.lines = if x.attr(t, "restart") == "continuous" { 2 } else { 1 } } }
             "cols" => {
                 if open {
                     let n = number(x.attr(t, "num"), 1)
@@ -1350,7 +1462,9 @@ priv fn Reading.read_part(mut r: Reading, mut parts: Parts, z: Zip, name: str, z
         fix_table(mut r.b.d, from)
         r.at = PFmt { zone, sect: no }
     }
-    if r.brk || r.b.cur.text.len() > 0 { r.end_para(parts, base.s) }
+    if r.brk != 0 || r.b.cur.text.len() > 0 { r.end_para(parts, base.s) }
+    // The line that only holds the watermark is not part of the header.
+    if r.water && r.b.d.paras.len() > first && r.b.d.paras[first].text.len() == 0 { let _ = splice<Para>(mut r.b.d.paras, first, 1, []) }
     if zone == BODY {
         sects.push((r.b.d.paras.len(), r.b.d.page, goes_on))
         r.sects = move sects

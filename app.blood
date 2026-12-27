@@ -293,6 +293,16 @@ pub struct App {
     for_picture: bool = false
     insert_file: bool = false
     pdf_out: bool = false
+    /// The pages a PDF is made of, counted from 0 and none for all, or whether it is the selection.
+    pdf_pages: Vec<u32> = []
+    pdf_part: bool = false
+    /// What is selected, for drawing.
+    picked: Reach = Reach {}
+    /// Where the caret was before going to a header or footer.
+    back_to: Pos = Pos {}
+    /// The command a file is being chosen for, and the list letters are made from.
+    pick_for: u32 = 0
+    list: Vec<Vec<str>> = []
     save_kind: u32 = 0
     save_path: str = ""
     recent: Vec<str>
@@ -714,8 +724,14 @@ pub fn App.insert_from(mut a: App, path: str) needs { All } {
     let .Some(bytes) = a.fetch_file(path) else { return }
     let .Some(got) = a.read_doc(path, bytes) else { return }
     a.d.seal()
-    a.paste_doc(got.0)
+    a.paste_doc(got.0, true)
     a.edited()
+}
+
+/// Whether the file is a kind that is read but not written.
+pub fn older_word(path: str) -> bool {
+    let e = ending(path)
+    e == "doc" || e == "docm" || e == "dotx" || e == "dotm"
 }
 
 /// Saves, asking for a name when there is none or `ask` is set.
@@ -727,7 +743,7 @@ pub fn App.save(mut a: App, ask: bool) needs { All } {
     }
     a.save_kind = a.format.kind()
     // The older Word format can be read but not written.
-    if ask || a.path == "" || ending(a.path) == "doc" || ending(a.path) == "docm" || ending(a.path) == "dotx" || ending(a.path) == "dotm" {
+    if ask || a.path == "" || older_word(a.path) {
         a.ask_name("Save as")
         return
     }
@@ -765,9 +781,7 @@ pub fn App.write_file(mut a: App) needs { All } {
     a.close_dialog()
     let bytes: Vec<u8> = []
     if a.cells { bytes = if pdf { a.sheet_pdf() } else { a.book_bytes(a.save_kind) } } else if pdf {
-        a.l.update(mut a.d)
-        let pages = a.l.pages
-        bytes = a.make_pdf(1, pages)
+        bytes = if a.pdf_part && !a.d.sel.is_empty() { a.part_pdf() } else { a.make_pdf(a.pdf_pages) }
     } else {
         bytes = try { match f { .Docx => write_docx(a.d)?, .Rtf => write_rtf(a.d, a.d.paras), .Txt => write_txt(a.d), .Csv => write_csv(a.d), .Md => write_md(a.d) } } catch {
             _ => {
@@ -856,7 +870,7 @@ pub fn App.paste(mut a: App, plain: bool) needs { Win, Measure } {
         let rtf = a.clip_data(Win.clip_format(wide("Rich Text Format")))
         if rtf.len() > 0 {
             if (try read_rtf(rtf)).ok() is .Some(src) {
-                a.paste_doc(src)
+                a.paste_doc(src, false)
                 a.edited()
                 return
             }
@@ -890,7 +904,7 @@ pub fn App.place_dib(mut a: App, dib: [u8]) needs { Win, Measure } {
 priv fn word_at4(d: [u8], i: u64) -> u32 { d[i].to_u32() | d[i + 1].to_u32() << 8 | d[i + 2].to_u32() << 16 | d[i + 3].to_u32() << 24 }
 
 /// Brings another document's paragraphs in, translating its styles, fonts and pictures.
-pub fn App.paste_doc(mut a: App, src: Doc) {
+pub fn App.paste_doc(mut a: App, src: Doc, apart: bool) {
     let map: Vec<u16> = []
     let blob0 = a.d.blobs.len().to_u32()
     for b in src.blobs { let _ = a.d.add_blob(b.kind, b.data.clone()) }
@@ -915,12 +929,20 @@ pub fn App.paste_doc(mut a: App, src: Doc) {
         while k < p.text.len() { if p.text[k] == OBJ && src.style(p.st[k]).note != 0 { p.cut(k, k + 1) } else { k += 1 } }
         for k in 0..p.st.len() { p.st[k] = map[p.st[k].to_u64()] }
         p.end = map[p.end.to_u64()]
+        p.f.place = a.d.word_no(src.word(p.f.place))
         if p.f.table != 0 { p.f.table += shift }
         if p.f.grid != 0 { p.f.grid = list_no(mut a.d.grids, src.grids[p.f.grid.to_u64() - 1]) }
         if p.f.tabs != 0 { p.f.tabs = list_no(mut a.d.tabs, src.tabs[p.f.tabs.to_u64() - 1]) }
         ps.push(move p)
     }
     a.d.next_table += src.next_table + 1
+    if apart && a.d.sel.is_empty() {
+        // A whole file does not run into the paragraph the caret is in.
+        let at = a.d.sel.b
+        let q = a.d.paras[at.p].part(0, 0)
+        if at.i > 0 && ps[0].f.table == 0 { let _ = splice<Para>(mut ps, 0, 0, [q.clone()]) }
+        if at.i < a.d.paras[at.p].text.len() && ps[ps.len() - 1].f.table == 0 { ps.push(move q) }
+    }
     a.d.insert_paras(move ps)
 }
 
@@ -995,6 +1017,15 @@ pub fn App.find_next(mut a: App, back: bool) needs { Win, Measure } {
             a.d.sel = s
             a.d.typing = .None
             a.note = ""
+            // A header or footer is shown on a page that has it.
+            let f = a.d.paras[s.a.p].f
+            if f.zone == HEADER || f.zone == FOOTER { for g in 0..a.l.pages {
+                if a.d.sheet(a.l.sheet(g).sect).part(f.zone) == f.sect && !(g == 0 && a.d.page.plain) {
+                    a.l.part_page = g
+                    a.l.show_parts(a.d, g)
+                    break
+                }
+            } }
             a.follow()
         }
         .None => {
@@ -1023,7 +1054,7 @@ pub fn App.replace_one(mut a: App) needs { Win, Measure } {
 pub fn App.replace_every(mut a: App) needs { Win, Measure } {
     let n = a.d.replace_all(a.fields[F_FIND.to_u64()].t.clone(), a.fields[F_WITH.to_u64()].t.clone(), a.match_case)
     a.edited()
-    a.note = if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
+    a.note = if n == 0 { "Not found" } else if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
     a.repaint()
 }
 
@@ -1031,7 +1062,7 @@ pub fn App.go_to_page(mut a: App) needs { Win, Measure } {
     let n = whole(from16(a.fields[F_PAGE.to_u64()].t)).to_i32()
     if n < 1 || n > a.l.pages {
         let pages = a.l.pages
-        a.note = "This document has $pages pages"
+        a.note = if pages == 1 { "This document has 1 page" } else { "This document has $pages pages" }
         a.repaint()
         return
     }
@@ -1049,6 +1080,12 @@ pub fn App.go_to_page(mut a: App) needs { Win, Measure } {
 }
 
 // ---- Commands --------------------------------------------------------------------------------
+
+/// Says why a button did nothing.
+pub fn App.not_here(mut a: App, what: str) needs { Win } {
+    a.note = "$what header, footer or footnote"
+    a.repaint()
+}
 
 /// Changes the page and lays everything out again.
 @inline(never)
@@ -1149,6 +1186,7 @@ pub fn App.show_menu(mut a: App, id: u32) needs { Win, Measure } {
 @inline(never)
 pub fn App.edit_part(mut a: App, zone: u32) needs { Win, Measure } {
     let page = a.leaf()
+    if a.d.paras[a.d.sel.b.p].f.zone == BODY { a.back_to = a.d.sel.b }
     let p = a.d.open_zone(zone, a.here().part(zone))
     a.l.part_page = page
     let end = a.d.paras[p].text.len()
@@ -1164,6 +1202,9 @@ pub fn App.leave_part(mut a: App) needs { Win, Measure } {
     let y = s.y + a.l.band(page).0 + 10
     let note = a.d.paras[a.d.sel.b.p].f.note
     let to = a.l.hit(a.d, BODY, s.x + a.d.sheet(s.sect).left.to_i32(), y)
+    // Back to where the caret was, if that is on this page.
+    let was = a.back_to
+    if note == 0 && was.p < a.d.body() && was.i <= a.d.paras[was.p].text.len() && a.l.page_at(a.l.pl[was.p].lines[a.l.line_of(was)].y) == page { to = was }
     if note != 0 {
         for p in 0..a.d.body() { for i in 0..a.d.paras[p].text.len() { if a.d.style(a.d.paras[p].st[i]).note == note { to = Pos { p, i: i + 1 } } } }
     }
@@ -1172,24 +1213,30 @@ pub fn App.leave_part(mut a: App) needs { Win, Measure } {
 
 priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
-pub fn App.make_contents(mut a: App) needs { Win, Measure } {
+/// Makes or refreshes the contents from the headings, or the list of figures from the captions.
+pub fn App.make_contents(mut a: App, figures: bool) needs { Win, Measure } {
+    if figures { a.d.number_captions() }
     // Adding the list can push headings to later pages, so the numbers are read again after it.
     for round in 0..2u32 {
         a.l.update(mut a.d)
         let list: Vec<(u32, Vec<u16>, i32)> = []
         for p in 0..a.d.body() {
             let f = a.d.paras[p].f
-            if f.head >= 1 && f.head <= 3 && f.toc == 0 && a.d.paras[p].text.len() > 0 {
+            if (if figures { f.head == 8 } else { f.head >= 1 && f.head <= 3 }) && f.toc == 0 && a.d.paras[p].text.len() > 0 {
                 let t: Vec<u16> = []
                 for c in a.d.paras[p].text { if c != OBJ && c != 9 { t.push(c) } }
-                list.push((f.head, move t, a.l.page_at(a.l.pl[p].lines[0].y) + 1))
+                list.push((if figures { 4 } else { f.head }, move t, a.l.page_at(a.l.pl[p].lines[0].y) + 1))
             }
+        }
+        if list.len() == 0 && figures {
+            a.warn("No captions yet", "Give your pictures and tables a caption first (Insert, Caption). The list is made from them.")
+            return
         }
         if list.len() == 0 {
             a.warn("No headings yet", "Give some lines a Heading style first (Home, Styles). The contents list is made from them.")
             return
         }
-        a.d.set_contents(list)
+        a.d.set_contents(figures, list)
         if round > 0 { a.d.join_edit() }
     }
     a.edited()
@@ -1235,19 +1282,14 @@ pub fn App.print_now(mut a: App) needs { Win, Measure } {
     let pages = if a.cells { paper.leaves.len().to_i32() } else { a.l.pages }
     let copies = std.num.clamp(whole(from16(a.fields[F_COPIES.to_u64()].t)).to_i32(), 1, 99)
     let range = from16(a.fields[F_RANGE.to_u64()].t)
-    let first = whole(range).to_i32()
-    let last = first
-    for i in 0..range.len() { if range.byte(i) == '-' { last = whole(range[i + 1..].clone()).to_i32() } }
-    if first == 0 { first = 1 }
-    if last == 0 { last = pages }
-    last = std.num.min(last, pages)
     let who = a.printers[a.printer].clone()
-    a.close_dialog()
-    if first > last {
-        a.warn("Nothing to print", "Those pages are not in this file.")
+    let .Some(list) = page_list(if range.trim() == "" { "1-" } else { range }, std.num.max(pages, 0).to_u32()) else {
+        a.dialog.title = if pages < 2 { "There is only page 1" } else { "Pages go from 1 to $pages, such as 1-3, 5" }
+        a.type_into(F_RANGE)
         return
     }
-    let ok = a.print_pages(who, first, last, copies, paper)
+    a.close_dialog()
+    let ok = a.print_pages(who, list, copies, paper)
     a.note = if ok { "Sent to $who" } else { "Printing stopped" }
     a.settle()
 }
@@ -1354,8 +1396,12 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
         }
         C_SYM0 => a.type_words(SYMBOLS[i])
         C_GRID0 => {
-            a.d.insert_table(k / 10 + 1, k % 10 + 1)
             a.grid_hot = -1
+            if !a.d.in_text() {
+                a.not_here("A table cannot start inside a table,")
+                return
+            }
+            a.d.insert_table(k / 10 + 1, k % 10 + 1)
             a.edited()
         }
         C_RECENT0 => {
@@ -1458,8 +1504,10 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
         C_SAVE => a.save(false)
         C_SAVE_AS | C_COPY_AS => a.save(true)
         C_PDF => {
-            a.pdf_out = true
-            a.ask_name("Export as PDF")
+            if a.cells {
+                a.pdf_out = true
+                a.ask_name("Export as PDF")
+            } else { a.ask_pdf() }
         }
         C_PRINT => a.open_print()
         C_PRINT_OK => a.print_now()
@@ -1580,12 +1628,17 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
         }
         C_OPEN_LINK => { if a.link_here(a.d.sel.b) is .Some(u) { a.open_link(u) } }
         C_NOTE => {
+            if a.d.paras[a.d.sel.b.p].f.zone != BODY {
+                a.not_here("A footnote cannot start inside a")
+                return
+            }
             a.d.insert_note()
             a.edited()
         }
         C_BREAK => {
-            a.d.page_break()
+            let ok = a.d.page_break(1)
             a.edited()
+            if !ok { a.not_here("A new page cannot start inside a table,") }
         }
         C_RULE => a.para_op(.Border(1))
         C_HEADER => a.edit_part(HEADER)
@@ -1613,7 +1666,7 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
             let gap = if min < 10 { "0" } else { "" }
             a.type_words(if id == C_DATE { "$day $month $year" } else { "$hour:$gap$min" })
         }
-        C_CONTENTS => a.make_contents()
+        C_CONTENTS => a.make_contents(false)
         C_ROW => a.grid_op(.RowBelow)
         C_ROW_ABOVE => a.grid_op(.RowAbove)
         C_COL => a.grid_op(.ColRight)

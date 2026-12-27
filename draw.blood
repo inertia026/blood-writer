@@ -76,6 +76,7 @@ pub fn App.draw_desk(mut a: App) needs { Win, Measure } {
         a.cv.fill(q, a.d.page.paper)
     }
     let v = View { sc, ox: o.0.to_f64(), oy: o.1.to_f64() }
+    a.picked = a.d.reach()
     a.pic_box = Rect {}
     a.draw_pages(v, y0, y1)
     let zone = a.d.paras[a.d.sel.b.p].f.zone
@@ -117,6 +118,7 @@ priv fn App.draw_caret(mut a: App, v: View) needs { Win, Measure } {
 /// Draws everything on the pages between `y0` and `y1`.
 pub fn App.draw_pages(mut a: App, v: View, y0: i32, y1: i32) needs { Win, Measure } {
     let grey: u32 = if is_dark(a.d.page.paper) { 0x8A8F9C } else { 0x9AA0AC }
+    if a.d.page.water != 0 { for g in a.l.page_at(y0)..a.l.page_at(y1) + 1 { a.draw_water(v, a.l.sheet(g)) } }
     for i in 0..a.l.cells.len() {
         let b = a.l.cells[i]
         if b.y + b.h < y0 || b.y > y1 { continue }
@@ -143,6 +145,56 @@ pub fn App.draw_pages(mut a: App, v: View, y0: i32, y1: i32) needs { Win, Measur
     for p in 0..a.d.paras.len() {
         let z = a.d.paras[p].f.zone
         if z == BODY || z == NOTE { a.draw_para(v, p, 0, y0, y1) }
+    }
+    if a.d.page.lines != 0 { a.draw_line_nos(v, y0, y1, grey) }
+}
+
+/// The watermark: large pale words across the page, behind everything else.
+priv fn App.draw_water(mut a: App, v: View, s: Sheet) needs { Win, Measure } {
+    let g = a.d.sheet(s.sect)
+    let t = scalars(a.d.word(g.water))
+    let face = a.l.fonts.face(a.d.fonts[a.d.styles[0].font.to_u64()], BOLD)
+    let wide: f64 = 0.0
+    for c in t { wide += a.l.fonts.advance(face, c) }
+    let (w, h) = (g.w.to_f64(), g.h.to_f64())
+    // It fills most of the page's short side, but short words do not become huge.
+    let em = std.f64.min(std.f64.min(w, h) * 1.13 / (wide + 1.0), 2880.0)
+    let half = wide * em / 2.0
+    let x = s.x.to_f64() + w / 2.0 + (0.35 * em - half) * 0.7071
+    let y = s.y.to_f64() + h / 2.0 + (0.35 * em + half) * 0.7071
+    let ink = mix(g.paper, 0x808080, 60)
+    a.pdf.lean = true
+    for c in t {
+        if v.pdf { a.letter(v, face, c, em * v.sc, near(x), near(y), ink) } else { a.l.fonts.put_leaning(mut a.cv, face, c, em * v.sc, v.ox + x * v.sc, v.oy + y * v.sc, ink) }
+        let step = a.l.fonts.advance(face, c) * em * 0.7071
+        x += step
+        y -= step
+    }
+    a.pdf.lean = false
+}
+
+/// Numbers the lines in the margin; tables are passed over.
+priv fn App.draw_line_nos(mut a: App, v: View, y0: i32, y1: i32, ink: u32) needs { Win, Measure } {
+    let face = a.l.fonts.face("Calibri", 0)
+    let n: u32 = 0
+    let page: i32 = -1
+    for p in 0..a.d.body() {
+        if a.d.paras[p].f.table != 0 { continue }
+        for k in 0..a.l.pl[p].lines.len() {
+            let ln = a.l.pl[p].lines[k]
+            let g = a.l.page_at(ln.y)
+            if g != page && a.d.page.lines == 1 { n = 0 }
+            page = g
+            n += 1
+            if ln.y + ln.h < y0 || ln.y > y1 { continue }
+            let t = scalars("$n")
+            let x = a.l.pl[p].x + ln.cx - 200
+            for c in t { x -= near(a.l.fonts.advance(face, c) * 180.0) }
+            for c in t {
+                a.letter(v, face, c, 180.0 * v.sc, x, ln.y + ln.asc, ink)
+                x += near(a.l.fonts.advance(face, c) * 180.0)
+            }
+        }
     }
 }
 
@@ -178,7 +230,9 @@ priv fn App.draw_para(mut a: App, v: View, p: u64, dy: i32, y0: i32, y1: i32) ne
     }
     let lo = a.d.sel.lo()
     let hi = a.d.sel.hi()
-    let sel = !v.clean && !a.d.sel.is_empty() && p >= lo.p && p <= hi.p
+    let part: Option<(u64, u64)> = if v.clean || a.d.sel.is_empty() { .None } else { a.picked.part(a.d, p) }
+    let sel = part is .Some(_)
+    let (from, to) = part ?? (0u64, 0u64)
     // Header and footer selections show on the page being edited.
     if dy != a.l.part_y(f.zone) { sel = false }
     let pick = mix(a.d.page.paper, a.theme().accent, 80)
@@ -197,9 +251,9 @@ priv fn App.draw_para(mut a: App, v: View, p: u64, dy: i32, y0: i32, y1: i32) ne
             i = j
         }
         if sel {
-            let s0 = if p == lo.p { std.num.clamp(lo.i, ln.s, ln.e) } else { ln.s }
-            let s1 = if p == hi.p { std.num.clamp(hi.i, ln.s, ln.e) } else { ln.e }
-            let tail: i32 = if p < hi.p && k + 1 == count { 90 } else { 0 }
+            let s0 = std.num.clamp(from, ln.s, ln.e)
+            let s1 = std.num.clamp(to, ln.s, ln.e)
+            let tail: i32 = if (p < hi.p || a.picked.block is .Some(_)) && k + 1 == count { 90 } else { 0 }
             if s1 > s0 || tail > 0 { a.box(v, xs[s0 - ln.s], y, xs[s1 - ln.s] + tail, y + ln.h, pick) }
         }
         let page = a.l.page_at(y) + 1
@@ -244,7 +298,7 @@ priv fn App.draw_line(mut a: App, v: View, p: u64, k: u64, dy: i32, page: i32, x
                     pen += near(a.l.fonts.advance(face, u) * s.drawn().to_f64() * 10.0)
                 }
             } else if c == 9 {
-                if a.d.paras[p].f.toc != 0 && a.d.paras[p].f.toc != 9 {
+                if a.d.paras[p].f.toc != 0 && a.d.paras[p].f.toc < 8 {
                     // Dots lead to the page number.
                     let dot = near(a.l.fonts.advance(face, '.') * s.size.to_f64() * 10.0) + 30
                     let at = (x / dot + 2) * dot
@@ -255,8 +309,8 @@ priv fn App.draw_line(mut a: App, v: View, p: u64, k: u64, dy: i32, page: i32, x
                 }
                 if a.marks && !v.clean { a.letter(v, face, 0x2192, px * 0.8, x + 60, y, 0x8FB3FF) }
             } else if c > 32 && !is_low(c) {
-                let u = scalar_at(a.d.paras[p].text, q).0
-                a.letter(v, face, u, px, x, y, ink)
+                let (u, part) = s.shape(c)
+                a.letter(v, face, if u != c { u.to_u32() } else { scalar_at(a.d.paras[p].text, q).0 }, px * part.to_f64() / 5.0, x, y, ink)
             } else if c == 32 && a.marks && !v.clean { a.letter(v, face, 0xB7, px, (x + xs[q + 1 - ln.s]) / 2 - 30, y, 0x8FB3FF) }
             q += 1
         }
@@ -356,11 +410,13 @@ priv fn App.wave(mut a: App, x0: i32, x1: i32, y: i32) {
 
 // ---- Paper and PDF ---------------------------------------------------------------------------
 
-/// Pages `first` to `last`, counted from 1, as a PDF file.
-pub fn App.make_pdf(mut a: App, first: i32, last: i32) -> Vec<u8> needs { Win, Measure } {
+/// These pages, counted from 0, as a PDF file; none means all of them.
+pub fn App.make_pdf(mut a: App, pages: Vec<u32>) -> Vec<u8> needs { Win, Measure } {
     a.l.update(mut a.d)
     a.pdf = Pdf.new(1.0, 1.0)
-    for g in first - 1..last {
+    a.pdf.about = a.d.word(a.d.page.about)
+    for k in 0..if pages.len() == 0 { a.l.pages.to_u64() } else { pages.len() } {
+        let g = if pages.len() == 0 { k.to_i32() } else { pages[k].to_i32() }
         let s = a.l.sheet(g)
         let q = a.d.sheet(s.sect)
         let (w, h) = (q.w.to_i32(), q.h.to_i32())
@@ -414,8 +470,8 @@ priv fn Page.ask_paper(g: Page, mut mode: Vec<u8>) {
     }
 }
 
-/// Prints pages `first` to `last` on a printer.
-pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: i32, sheet: Paper) -> bool needs { Win, Measure } {
+/// Prints pages, counted from 0, on a printer.
+pub fn App.print_pages(mut a: App, printer: str, pages: Vec<u32>, copies: i32, sheet: Paper) -> bool needs { Win, Measure } {
     let who = wide(printer)
     let none = Vec.zeroed_u8(1)
     let size = Win.printer_setup(0, 0, who, mut none.view_of_mut(), 0, 0)
@@ -428,7 +484,7 @@ pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: 
         a.k.w.ready_rules(mut a.k.rules)
     }
     let flat = Page { w: near(sheet.w * 20.0).to_u32(), h: near(sheet.h * 20.0).to_u32(), ..a.d.sheet(0) }
-    let now = if cells { flat } else { a.d.sheet(a.l.sheet(first - 1).sect) }
+    let now = if cells { flat } else { a.d.sheet(a.l.sheet(pages[0].to_i32()).sect) }
     now.ask_paper(mut mode)
     let dc = Win.printer_dc(wide("WINSPOOL"), who, 0, mode)
     if dc == 0 { return false }
@@ -440,7 +496,8 @@ pub fn App.print_pages(mut a: App, printer: str, first: i32, last: i32, copies: 
     let grow = dots / 1440.0
     let screen = std.mem.replace(mut a.cv, Canvas.new(1, 1))
     for _ in 0..copies {
-        for g in first - 1..last {
+        for k in pages {
+            let g = k.to_i32()
             let s = if cells { a.l.sheet(0) } else { a.l.sheet(g) }
             let q = if cells { flat } else { a.d.sheet(s.sect) }
             let w = near(q.w.to_f64() * sc)

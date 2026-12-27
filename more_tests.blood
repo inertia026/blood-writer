@@ -69,7 +69,9 @@ test "lines become a table and go back, sorted and added up" {
     d.sel = both(7, 0)
     assert (d.table_sum() ?? 0.0) == 40.0
     assert d.stripe(0x3F51B5)
-    assert d.paras[0].f.fill == 0x3F51B5
+    assert d.paras[0].f.fill == 0x3F51B5 && d.style(d.paras[0].st[0]).color == 0xFFFFFF
+    assert d.table_to_text() && d.style(d.paras[0].st[0]).color == 0
+    assert d.undo_step()
     assert d.table_to_text()
     assert lines_of(d) == "Name\tSum|Oil\t30|Rice\t10|Tea\t2|"
 }

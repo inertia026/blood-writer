@@ -19,14 +19,15 @@ pub enum Case { Sentence, Lower, Upper, Title, Toggle }
 pub fn Doc.change_case(mut d: Doc, how: Case) {
     let was = d.sel
     if d.sel.is_empty() { d.sel = d.word_at(d.sel.b) }
-    let a = d.sel.lo()
-    let b = d.sel.hi()
+    let r = d.reach()
+    let count = r.b - r.a + 1
     let sel = d.sel
-    if a == b { return }
-    d.open(a.p, b.p - a.p + 1, .Other)
-    for p in a.p..b.p + 1 {
+    if d.sel.is_empty() { return }
+    d.open(r.a, count, .Other)
+    for p in r.a..r.b + 1 {
         let start = true
-        for i in (if p == a.p { a.i } else { 0 })..(if p == b.p { b.i } else { d.paras[p].text.len() }) {
+        let .Some(part) = r.part(d, p) else { continue }
+        for i in part.0..part.1 {
             let c = d.paras[p].text[i]
             let low = fold(c)
             let up = raise(c)
@@ -39,7 +40,7 @@ pub fn Doc.change_case(mut d: Doc, how: Case) {
             if how == Case.Title { start = char_class(c) != 1 } else if char_class(c) == 1 { start = false } else if c == '.' || c == '!' || c == '?' { start = true }
         }
     }
-    d.close(a.p, b.p - a.p + 1, b.p - a.p + 1, if was.is_empty() { was } else { sel })
+    d.close(r.a, count, count, if was.is_empty() { was } else { sel })
 }
 
 /// Whether `a` sorts after `b`, ignoring case.
@@ -156,35 +157,41 @@ pub fn Doc.correct(mut d: Doc, c: u16) {
     if out != word { d.swap_text(s, k, out) }
 }
 
+/// Whether a line belongs to the contents, or to the list of figures.
+priv fn PFmt.listed(f: PFmt, figures: bool) -> bool { if figures { f.toc == 4 || f.toc == 8 } else { f.toc != 0 && f.toc != 4 && f.toc != 8 } }
+
 // ---- Contents --------------------------------------------------------------------------------
 
-/// Builds or refreshes the table of contents from `(level, text, page)` entries. An existing one is
-/// replaced where it stands, otherwise it goes before the caret's paragraph.
-pub fn Doc.set_contents(mut d: Doc, entries: Vec<(u32, Vec<u16>, i32)>) {
+/// Builds or refreshes the table of contents, or the list of figures, from `(level, text, page)`
+/// entries. An existing one is replaced where it stands, otherwise it goes before the caret's paragraph.
+pub fn Doc.set_contents(mut d: Doc, figures: bool, entries: Vec<(u32, Vec<u16>, i32)>) {
     let n = d.body()
     let a = d.sel.lo().p
+    if a >= n { a = 0 }
+    // A new list goes in front of a table, and after the other list.
+    if d.paras[a].f.table != 0 { a = d.table_span(a).0 }
+    while a > 0 && a + 1 < n && d.paras[a].f.toc != 0 { a += 1 }
     let b = a
     for p in 0..n {
-        if d.paras[p].f.toc != 0 {
+        if d.paras[p].f.listed(figures) {
             a = p
             b = p
-            while b < n && d.paras[b].f.toc != 0 { b += 1 }
+            while b < n && d.paras[b].f.listed(figures) { b += 1 }
             break
         }
     }
-    if a >= n || (a == b && d.paras[a].f.table != 0) { return }
     let out: Vec<Para> = []
     let title = d.style_id(head_look(1, d.styles[0]))
     let plain = d.style_id(Style { size: 22, ..d.styles[0] })
-    let head = to16("Contents")
+    let head = to16(if figures { "Figures and tables" } else { "Contents" })
     let sect = d.paras[a].f.sect
-    out.push(Para { st: Vec.filled(head.len(), title), text: move head, end: title, f: PFmt { after: 120, toc: 9, sect } })
+    out.push(Para { st: Vec.filled(head.len(), title), text: move head, end: title, f: PFmt { after: 120, toc: if figures { 8 } else { 9 }, sect } })
     for e in entries {
         let text = e.1.clone()
         text.push(9)
         let no = e.2
         text.append_copy(to16("$no"))
-        out.push(Para { st: Vec.filled(text.len(), plain), text: move text, end: plain, f: PFmt { after: 60, toc: e.0, indent: e.0 - 1, sect } })
+        out.push(Para { st: Vec.filled(text.len(), plain), text: move text, end: plain, f: PFmt { after: 60, toc: e.0, indent: if figures { 0 } else { e.0 - 1 }, sect } })
     }
     let now = out.len()
     // The text never ends with the table of contents.

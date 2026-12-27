@@ -10,6 +10,8 @@ pub const STRIKE: u32 = 8
 pub const SUPER: u32 = 16
 pub const SUB: u32 = 32
 pub const DOUBLE: u32 = 64
+pub const SMALL: u32 = 128
+pub const CAPS: u32 = 256
 pub const NO_COLOR: u32 = 0xFFFFFFFF
 pub const OBJ: u16 = 0xFFFC
 pub const LEFT: u32 = 0
@@ -27,7 +29,7 @@ pub const NOTE: u32 = 3
 
 /// Character formatting. `size` is in half points; `pic` is a picture number plus one, or 0. On an
 /// OBJ character `note` is a footnote's number and `field` 1 for the page number or 2 for the page
-/// count. `link` is a web link's number plus one.
+/// count. `link` is a web link's number plus one, `wide` the space added between letters in twips.
 @derive(Copy, Eq)
 pub struct Style {
     font: u32 = 0
@@ -39,12 +41,13 @@ pub struct Style {
     note: u32 = 0
     field: u32 = 0
     link: u32 = 0
+    wide: i32 = 0
 }
 
 /// Paragraph formatting. `space` is line spacing in percent, `after` is in twips, `list` is
 /// 0 none, 1 bullets or 2 numbers, `mark` which bullet or number style, `head` is 0 normal, 1 to 3
-/// headings, 4 title, 5 subtitle, 6 quote or 7 code. `border` is 1 for a line below and 2 for a box.
-/// `toc` is a contents entry's level. A table cell covers `cs` columns and `rs` rows.
+/// headings, 4 title, 5 subtitle, 6 quote, 7 code or 8 caption. `brk` starts a page (1) or a column (2). `border` is 1 for a line below and 2 for a box.
+/// `toc` is a contents entry's level, or 4 in a list of figures. A table cell covers `cs` columns and `rs` rows.
 @derive(Copy, Eq)
 pub struct PFmt {
     align: u32 = LEFT
@@ -81,6 +84,10 @@ pub struct PFmt {
     /// The page settings it is laid out with: 0 for the document's own, else a number in `more` plus
     /// one. Where it changes, a new page starts. In a header or footer it tells several apart.
     sect: u32 = 0
+    /// 1 stays on a page with the next paragraph, 2 keeps its lines on one page.
+    keep: u32 = 0
+    /// Its bookmark, a text in `words` plus one.
+    place: u32 = 0
 }
 
 /// The paper, its margins and what goes on every page, in twips. `head` and `foot` are how far the
@@ -102,6 +109,12 @@ pub struct Page {
     /// Which header and footer these pages show.
     head_no: u32 = 0
     foot_no: u32 = 0
+    /// Line numbers: 1 counts each page, 2 the whole text.
+    lines: u32 = 0
+    /// The watermark, and the document's title, author and subject on lines of their own: texts in
+    /// `words` plus one.
+    water: u32 = 0
+    about: u32 = 0
 }
 
 /// The number of the header or footer these pages show.
@@ -202,6 +215,8 @@ pub struct Doc {
     /// distance times four, plus 1 if text is centred on it or 2 if text ends at it.
     grids: Vec<Vec<i32>>
     tabs: Vec<Vec<i32>>
+    /// Texts shared by number: bookmarks, watermarks and what the file is about.
+    words: Vec<str>
     next_table: u32 = 1
     next_note: u32 = 1
     undo: Vec<Edit>
@@ -246,6 +261,7 @@ pub fn Doc.blank() -> Doc {
         more: []
         grids: []
         tabs: []
+        words: []
         undo: []
         redo: []
         changes: []
@@ -279,6 +295,14 @@ pub fn Doc.finish_load(mut d: Doc) {
     }
     for s in d.styles { d.next_note = std.num.max(d.next_note, s.note + 1) }
     d.page = d.page.safe()
+    // Marks that are the same on every page.
+    let g = d.page
+    for k in 0..d.more.len() {
+        g.lines = std.num.max(g.lines, d.more[k].lines)
+        g.water = std.num.max(g.water, d.more[k].water)
+    }
+    d.page = g
+    for k in 0..d.more.len() { d.more[k] = Page { lines: g.lines, water: g.water, about: g.about, ..d.more[k] } }
     // Columns that share the page equally need no list of widths.
     for p in 0..d.paras.len() {
         let f = d.paras[p].f
@@ -466,7 +490,7 @@ pub fn Doc.sect_of(mut d: Doc, g: Page) -> u32 {
     d.more.len().to_u32()
 }
 
-/// Changes the page settings `sect` as a step that can be undone. Paper colour, border and the
+/// Changes the page settings `sect` as a step that can be undone. Paper colour, border, marks and the
 /// places of the header and footer are the same on every page.
 @inline(never)
 pub fn Doc.set_page(mut d: Doc, sect: u32, page: Page) {
@@ -476,7 +500,7 @@ pub fn Doc.set_page(mut d: Doc, sect: u32, page: Page) {
         let old = d.sheet(k)
         let g = page
         if k != sect {
-            g = Page { paper: page.paper, border: page.border, plain: page.plain, ..old }
+            g = Page { paper: page.paper, border: page.border, plain: page.plain, lines: page.lines, water: page.water, about: page.about, ..old }
             if page.head != was.head { g.head = page.head }
             if page.foot != was.foot { g.foot = page.foot }
         }
@@ -553,6 +577,9 @@ priv fn Doc.join_parts(mut d: Doc, zone: u32, mut list: Vec<(u64, Page, bool)>) 
 @inline(never)
 pub fn Doc.set_sections(mut d: Doc, move list: Vec<(u64, Page, bool)>) {
     for zone in [HEADER, FOOTER] { d.join_parts(zone, mut list) }
+    // The watermark was read with the headers, after the settings.
+    let water = d.page.water
+    for i in 0..list.len() { list[i].1.water = water }
     let k = list.len() - 1
     let next = list[k].1.safe()
     let end = list[k].0
@@ -680,7 +707,21 @@ pub fn Para.cut(mut p: Para, from: u64, to: u64) {
 /// selected from outside it.
 pub fn Doc.delete_sel(mut d: Doc) {
     if d.sel.is_empty() { return }
-    d.delete_range(d.sel.lo(), d.sel.hi(), .Other)
+    let r = d.reach()
+    if r.block is .None {
+        d.delete_range(r.lo, r.hi, .Other)
+        return
+    }
+    // The cells stay, each with one empty paragraph.
+    let count = r.b - r.a + 1
+    d.open(r.a, count, .Other)
+    let out: Vec<Para> = []
+    for p in r.a..r.b + 1 {
+        if r.part(d, p) is .None { out.push(d.paras[p].clone()) } else if out.len() == 0 || !out[out.len() - 1].f.same_cell(d.paras[p].f) { out.push(Para.empty(d.paras[p].f, d.paras[p].part(0, d.paras[p].text.len()).end)) }
+    }
+    let now = out.len()
+    let _ = splice<Para>(mut d.paras, r.a, count, move out)
+    d.close(r.a, count, now, caret_at(Pos { p: r.a, i: 0 }))
 }
 
 @inline(never)
@@ -740,8 +781,9 @@ pub fn Doc.type_text(mut d: Doc, s: [u16]) {
         try { d.paras[at.p].st.insert(at.i + k, id)? } catch { std.NotFound {} => {} }
     }
     d.close(at.p, 1, 1, caret_at(Pos { p: at.p, i: at.i + s.len() }))
+    // What is typed next is the same step, also after writing over a selection.
     let n = d.undo.len()
-    if d.undo[n - 1].old.len() == 1 { d.undo[n - 1].kind = .Typing }
+    d.undo[n - 1].kind = .Typing
 }
 
 /// Continues the previous undo step, inside it when it left exactly one paragraph at `p`.
@@ -774,6 +816,10 @@ pub fn Doc.newline(mut d: Doc) {
     if tail.text.len() == 0 { tail.end = id }
     tail.f.brk = 0
     tail.f.toc = 0
+    // A line under the paragraph stays under its end.
+    if tail.f.border == 1 { if at.i == n { tail.f.border = 0 } else { d.paras[at.p].f.border = 0 } }
+    // A bookmark stays with its words.
+    if at.i == 0 && n > 0 { d.paras[at.p].f.place = 0 } else { tail.f.place = 0 }
     if at.i == n && tail.f.head != 0 && tail.f.head != 7 {
         tail.f.head = 0
         tail.f.after = 160
@@ -922,6 +968,7 @@ pub fn Doc.insert_paras(mut d: Doc, move ins: Vec<Para>) {
         if r.f.zone != BODY && !r.f.same_zone(here) { continue }
         if here.table != 0 || here.zone != BODY { r.f = r.f.in_cell_of(here) }
         r.f.sect = here.sect
+        if r.f.place != 0 { for q in d.paras { if q.f.place == r.f.place { r.f.place = 0 } } }
         d.next_table = std.num.max(d.next_table, r.f.table + 1)
         for k in 0..r.text.len() { if r.text[k] == OBJ { d.next_note = std.num.max(d.next_note, d.style(r.st[k]).note + 1) } }
         list.push(move r)
@@ -933,15 +980,17 @@ pub fn Doc.insert_paras(mut d: Doc, move ins: Vec<Para>) {
     let n = d.paras[at.p].text.len()
     let tail = d.paras[at.p].part(at.i, n)
     tail.f.brk = 0
-    let was_empty = n == 0
+    // With nothing before it, the first of several paragraphs brings its own look.
+    let was_empty = n == 0 || (at.i == 0 && list.len() > 1)
     d.paras[at.p].cut(at.i, n)
     let first_plain = list[0].f.table == here.table
     let start: u64 = 0
     if first_plain {
         if was_empty {
-            let brk = d.paras[at.p].f.brk
+            let (brk, place) = (d.paras[at.p].f.brk, d.paras[at.p].f.place)
             d.paras[at.p].f = list[0].f
             if brk != 0 { d.paras[at.p].f.brk = brk }
+            if place != 0 { d.paras[at.p].f.place = place }
             d.paras[at.p].end = list[0].end
         }
         let head = list[0].clone()
@@ -1018,6 +1067,17 @@ pub fn Doc.copy_sel(d: Doc) -> Vec<Para> {
     let a = d.sel.lo()
     let b = d.sel.hi()
     let out: Vec<Para> = []
+    let r = d.reach()
+    if r.block is .Some(q) {
+        // A block of cells is copied as a table of its own.
+        for p in r.a..r.b + 1 {
+            if r.part(d, p) is .None { continue }
+            let c = d.paras[p].clone()
+            c.f = PFmt { zone: BODY, note: 0, grid: 0, row: c.f.row - q.0, col: c.f.col - q.2, cols: q.3 - q.2, ..c.f }
+            out.push(move c)
+        }
+        return out
+    }
     for p in a.p..b.p + 1 {
         let q = d.paras[p].part(if p == a.p { a.i } else { 0 }, if p == b.p { b.i } else { d.paras[p].text.len() })
         // Part of a table is copied as plain paragraphs; only whole tables keep their grid.
@@ -1063,6 +1123,7 @@ pub enum StyleOp {
     Hi(u32)
     Clear
     Link(u32)
+    Wide(i32)
     /// Copies another style's look, for the format painter.
     Paint(Style)
 }
@@ -1074,8 +1135,8 @@ pub fn Style.with(s: Style, op: StyleOp) -> Style {
         .Grow => Style { size: std.num.min(s.size + (if s.size < 24 { 2 } else { 4 }), 400), ..s }
         .Shrink => Style { size: std.num.max(s.size - (if s.size <= 24 { 2 } else { 4 }), 8), ..s }
         .On(f) => {
-            // Raised and lowered, and the two underlines, replace each other.
-            let rival = match f { SUPER => SUB, SUB => SUPER, UNDERLINE => DOUBLE, DOUBLE => UNDERLINE, _ => 0 }
+            // Raised and lowered, the two underlines and the two kinds of capitals replace each other.
+            let rival = match f { SUPER => SUB, SUB => SUPER, UNDERLINE => DOUBLE, DOUBLE => UNDERLINE, SMALL => CAPS, CAPS => SMALL, _ => 0 }
             Style { flags: (s.flags & ~rival) | f, ..s }
         }
         .Off(f) => Style { flags: s.flags & ~f, ..s }
@@ -1083,7 +1144,8 @@ pub fn Style.with(s: Style, op: StyleOp) -> Style {
         .Hi(c) => Style { hi: c, ..s }
         .Clear => Style { font: s.font, pic: s.pic, note: s.note, field: s.field, link: s.link, flags: if s.note != 0 { SUPER } else { 0 } }
         .Link(n) => Style { link: n, ..s }
-        .Paint(t) => Style { font: t.font, size: t.size, flags: if s.note != 0 { s.flags } else { t.flags }, color: t.color, hi: t.hi, ..s }
+        .Wide(n) => Style { wide: n, ..s }
+        .Paint(t) => Style { font: t.font, size: t.size, flags: if s.note != 0 { s.flags } else { t.flags }, color: t.color, hi: t.hi, wide: t.wide, ..s }
     }
 }
 
@@ -1103,18 +1165,17 @@ pub fn Doc.restyle(mut d: Doc, op: StyleOp) {
         }
         return
     }
-    let a = d.sel.lo()
-    let b = d.sel.hi()
+    let r = d.reach()
+    let count = r.b - r.a + 1
     let sel = d.sel
-    d.open(a.p, b.p - a.p + 1, .Other)
+    d.open(r.a, count, .Other)
     let from: u16 = 0
     let to: u16 = 0
     let known = false
-    for p in a.p..b.p + 1 {
+    for p in r.a..r.b + 1 {
         let n = d.paras[p].st.len()
-        let i0 = if p == a.p { a.i } else { 0 }
-        let i1 = if p == b.p { b.i } else { n }
-        for i in i0..i1 {
+        let .Some(part) = r.part(d, p) else { continue }
+        for i in part.0..part.1 {
             let id = d.paras[p].st[i]
             if !known || id != from {
                 from = id
@@ -1125,16 +1186,16 @@ pub fn Doc.restyle(mut d: Doc, op: StyleOp) {
         }
         if n == 0 { d.paras[p].end = d.style_id(d.style(d.paras[p].end).with(op)) }
     }
-    d.close(a.p, b.p - a.p + 1, b.p - a.p + 1, sel)
+    d.close(r.a, count, count, sel)
 }
 
 /// Whether every selected character has `flag`.
 pub fn Doc.has_flag(d: Doc, flag: u32) -> bool {
     if d.sel.is_empty() { return d.current().flags & flag != 0 }
-    let a = d.sel.lo()
-    let b = d.sel.hi()
-    for p in a.p..b.p + 1 {
-        for i in (if p == a.p { a.i } else { 0 })..(if p == b.p { b.i } else { d.paras[p].st.len() }) {
+    let r = d.reach()
+    for p in r.a..r.b + 1 {
+        let .Some(part) = r.part(d, p) else { continue }
+        for i in part.0..part.1 {
             if d.style(d.paras[p].st[i]).flags & flag == 0 { return false }
         }
     }
@@ -1166,17 +1227,21 @@ pub enum ParaOp {
     /// List kind and its bullet or number style.
     Mark(u32, u32)
     Break(u32)
+    /// Switches 1, staying with the next paragraph, or 2, staying in one piece.
+    Keep(u32)
     Like(PFmt)
 }
 
 @inline(never)
 pub fn Doc.reformat(mut d: Doc, op: ParaOp) {
-    let a = d.sel.lo().p
-    let b = d.sel.hi().p
+    let r = d.reach()
+    let (a, b) = (r.a, r.b)
     let sel = d.sel
     let off = d.paras[a].f.list
+    let on = if op is .Keep(x) { d.paras[a].f.keep & x != 0 } else { false }
     d.open(a, b - a + 1, .Other)
     for p in a..b + 1 {
+        if r.part(d, p) is .None { continue }
         let f = d.paras[p].f
         match op {
             .Align(x) => { f.align = x }
@@ -1196,7 +1261,7 @@ pub fn Doc.reformat(mut d: Doc, op: ParaOp) {
                 }
                 let from = f.head
                 f.head = x
-                f.after = if x == 0 || x == 6 { 160 } else if x == 7 { 0 } else { 80 }
+                f.after = if x == 0 || x == 6 || x == 8 { 160 } else if x == 7 { 0 } else { 80 }
                 d.head_style(p, x, from)
             }
             .Before(x) => { f.before = x }
@@ -1209,7 +1274,8 @@ pub fn Doc.reformat(mut d: Doc, op: ParaOp) {
                 f.mark = m
             }
             .Break(x) => { if f.table == 0 && f.zone == BODY { f.brk = x } }
-            .Like(g) => { f = PFmt { align: g.align, list: g.list, mark: g.mark, indent: g.indent, space: g.space, before: g.before, after: g.after, first: g.first, shift: g.shift, right: g.right, tabs: g.tabs, shade: g.shade, border: g.border, ..f } }
+            .Keep(x) => { f.keep = if on { f.keep & ~x } else { f.keep | x } }
+            .Like(g) => { f = PFmt { align: g.align, head: g.head, keep: g.keep, list: g.list, mark: g.mark, indent: g.indent, space: g.space, before: g.before, after: g.after, first: g.first, shift: g.shift, right: g.right, tabs: g.tabs, shade: g.shade, border: g.border, ..f } }
         }
         d.paras[p].f = f
     }
@@ -1226,6 +1292,7 @@ pub fn head_look(h: u32, s: Style) -> Style {
         5 => (30, 0, 0x5A5A5A)
         6 => (24, ITALIC, 0x404040)
         7 => (20, 0, 0x1F3763)
+        8 => (18, ITALIC, 0x44546A)
         _ => (22, 0, 0)
     }
     Style { size: look.0, flags: look.1, color: look.2, ..s }
@@ -1294,9 +1361,11 @@ pub fn Doc.size_pic(mut d: Doc, at: Pos, w: u32) {
 
 // ---- Tables ----------------------------------------------------------------------------------
 
+/// Whether the caret is in the running text, outside tables.
+pub fn Doc.in_text(d: Doc) -> bool { d.paras[d.sel.lo().p].f.table == 0 && d.paras[d.sel.lo().p].f.zone == BODY }
+
 pub fn Doc.insert_table(mut d: Doc, rows: u32, cols: u32) {
-    let here = d.paras[d.sel.lo().p].f
-    if here.table != 0 || here.zone != BODY { return }
+    if !d.in_text() { return }
     let id = d.style_id(Style { hi: NO_COLOR, ..d.current() })
     let t = d.next_table
     d.next_table += 1
@@ -1307,6 +1376,14 @@ pub fn Doc.insert_table(mut d: Doc, rows: u32, cols: u32) {
         }
     }
     let at = d.sel.lo().p
+    if at > 0 && d.sel.is_empty() && d.paras[at].text.len() == 0 && d.paras[at].f.brk == 0 && d.paras[at - 1].f.table == 0 {
+        // An empty line makes room for the table; at the start of the document it stays, to write above.
+        let f = d.paras[at].f
+        for q in mut out { q.f.sect = f.sect }
+        out.push(d.paras[at].clone())
+        d.swap_paras(at, at + 1, move out, caret_at(Pos { p: at, i: 0 }))
+        return
+    }
     d.insert_paras(move out)
     d.sel = caret_at(Pos { p: at + 1, i: 0 })
     let n = d.undo.len()
@@ -1425,6 +1502,42 @@ priv fn Doc.cells(d: Doc, a: u64, b: u64) -> Vec<Cell> {
 /// Whether rows `r0..r1` and columns `c0..c1` share any square with the cell.
 priv fn Cell.meets(c: Cell, r0: u32, r1: u32, c0: u32, c1: u32) -> bool {
     c.row < r1 && c.row + c.rs > r0 && c.col < c1 && c.col + c.cs > c0
+}
+
+/// What the selection covers: paragraphs `a` to `b`, or only the cells of `block` among them.
+@derive(Copy)
+pub struct Reach {
+    a: u64 = 0
+    b: u64 = 0
+    lo: Pos = Pos {}
+    hi: Pos = Pos {}
+    block: Option<(u32, u32, u32, u32)> = .None
+}
+
+/// A selection from one cell to another takes the whole cells of the rectangle between them.
+pub fn Doc.reach(d: Doc) -> Reach {
+    let r = Reach { a: d.sel.lo().p, b: d.sel.hi().p, lo: d.sel.lo(), hi: d.sel.hi() }
+    if d.paras[r.a].f.table == 0 || d.paras[r.a].f.same_cell(d.paras[r.b].f) { return r }
+    r.block = d.cell_block()
+    if r.block is .Some(_) {
+        let (a, b) = d.table_span(r.a)
+        while a < b && r.part(d, a) is .None { a += 1 }
+        while b > a + 1 && r.part(d, b - 1) is .None { b -= 1 }
+        r.a = a
+        r.b = b - 1
+    }
+    r
+}
+
+/// The part of paragraph `p` that is selected.
+pub fn Reach.part(r: Reach, d: Doc, p: u64) -> Option<(u64, u64)> {
+    let n = d.paras[p].text.len()
+    if r.block is .Some(q) {
+        let f = d.paras[p].f
+        return if f.row >= q.0 && f.row < q.1 && f.col >= q.2 && f.col < q.3 { .Some((0, n)) } else { .None }
+    }
+    if p < r.a || p > r.b { return .None }
+    .Some((if p == r.a { r.lo.i } else { 0 }, if p == r.b { r.hi.i } else { n }))
 }
 
 /// The block of cells the selection touches, grown until no merged cell sticks out of it.
@@ -1674,6 +1787,17 @@ pub fn Doc.insert_field(mut d: Doc, kind: u32) {
     d.insert_paras([Para { text: [OBJ], st: [id], end: after, f }])
 }
 
+/// The number of a shared text, adding it if it is new; 0 for no text.
+@inline(never)
+pub fn Doc.word_no(mut d: Doc, s: str) -> u32 {
+    if s == "" { return 0 }
+    for i in 0..d.words.len() { if d.words[i] == s { return i.to_u32() + 1 } }
+    d.words.push(s.clone())
+    d.words.len().to_u32()
+}
+
+pub fn Doc.word(d: Doc, no: u32) -> str { if no == 0 || no.to_u64() > d.words.len() { "" } else { d.words[no.to_u64() - 1].clone() } }
+
 @inline(never)
 pub fn Doc.link_id(mut d: Doc, url: str) -> u32 {
     for i in 0..d.links.len() { if d.links[i] == url { return i.to_u32() + 1 } }
@@ -1681,16 +1805,19 @@ pub fn Doc.link_id(mut d: Doc, url: str) -> u32 {
     d.links.len().to_u32()
 }
 
-/// Starts a new page at the caret.
-pub fn Doc.page_break(mut d: Doc) {
+/// Starts a new page (`kind` 1) or column (2) at the caret. False where there can be none.
+pub fn Doc.page_break(mut d: Doc, kind: u32) -> bool {
     let f = d.paras[d.sel.lo().p].f
-    if f.table != 0 || f.zone != BODY { return }
-    let split = !d.sel.is_empty() || d.sel.b.i > 0
+    if f.table != 0 || f.zone != BODY { return false }
+    // Where a page starts anyway an empty one is made.
+    let p = d.sel.b.p
+    let split = !d.sel.is_empty() || d.sel.b.i > 0 || p == 0 || f.brk != 0 || d.paras[p - 1].f.sect != f.sect
     if split {
         d.newline()
     }
-    d.reformat(.Break(1))
+    d.reformat(.Break(kind))
     if split { d.join_edit() }
+    true
 }
 
 /// Moves to the next or previous cell for Tab; past the last cell a row is added.
@@ -1737,16 +1864,24 @@ pub fn Para.matches(p: Para, i: u64, what: [u16], exact: bool) -> bool {
     true
 }
 
+/// Whether paragraph `p` is in a footnote whose mark is gone.
+priv fn Doc.unseen(d: Doc, p: u64) -> bool {
+    let id = d.paras[p].f.note
+    if d.paras[p].f.zone != NOTE { return false }
+    for q in 0..d.body() { for k in 0..d.paras[q].text.len() { if d.paras[q].text[k] == OBJ && d.style(d.paras[q].st[k]).note == id { return false } } }
+    true
+}
+
 /// Finds `what` from `from`, going round the end of the document once.
 pub fn Doc.find(d: Doc, what: [u16], from: Pos, back: bool, exact: bool) -> Option<Sel> {
-    let n = d.body()
+    let n = d.paras.len()
     let m = what.len()
     if m == 0 { return .None }
     let from = if from.p < n { from } else { Pos {} }
     for step in 0..n + 1 {
         let p = if back { (from.p + n + n - step) % n } else { (from.p + step) % n }
         let len = d.paras[p].text.len()
-        if len < m { continue }
+        if len < m || d.unseen(p) { continue }
         if back {
             let i = len - m + 1
             if step == 0 { i = std.num.min(i, from.i) }
@@ -1769,7 +1904,7 @@ pub fn Doc.replace_all(mut d: Doc, what: [u16], with: [u16], exact: bool) -> u64
     if m == 0 { return 0 }
     let first: Option<u64> = .None
     let last: u64 = 0
-    for p in 0..d.body() {
+    for p in 0..d.paras.len() {
         for i in 0..d.paras[p].text.len() {
             if d.fits(p, i, what, exact) {
                 if first is .None { first = .Some(p) }

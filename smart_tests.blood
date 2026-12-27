@@ -101,16 +101,16 @@ test "contents are made, replaced and undone" {
     let d = Doc.blank()
     d.insert_plain(to16("first\nsecond"))
     d.sel = caret_at(Pos { p: 1, i: 0 })
-    d.set_contents([(1, to16("A"), 1), (3, to16("B"), 12)])
+    d.set_contents(false, [(1, to16("A"), 1), (3, to16("B"), 12)])
     assert from16(plain_text(d.paras)) == "first\r\nContents\r\nA\t1\r\nB\t12\r\nsecond"
     assert d.paras[3].f.indent == 2 && d.sel.b.p == 4
     d.sel = caret_at(Pos {})
-    d.set_contents([(1, to16("C"), 2)])
+    d.set_contents(false, [(1, to16("C"), 2)])
     assert from16(plain_text(d.paras)) == "first\r\nContents\r\nC\t2\r\nsecond"
     // Joined to the text after it, the contents end the document; the refreshed ones do not.
     d.sel = caret_at(Pos { p: 3, i: 0 })
     d.backspace(false)
-    d.set_contents([])
+    d.set_contents(false, [])
     assert d.paras[d.end().p].f.toc == 0 && d.sel.b == d.end()
     while d.undo_step() {}
     assert d.paras.len() == 1

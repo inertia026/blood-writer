@@ -100,7 +100,7 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
     let here = a.d.paras[a.d.sel.b.p].f
     match a.tab {
         1 => {
-            s.grid(.Row, 1, 36, [(C_NEW, I_NEW, "New document"), (C_OPEN, I_OPEN, "Open…"), (C_SAVE, I_SAVE, "Save"), (C_SAVE_AS, I_SAVEAS, "Save as…"), (C_PDF, I_PDF, "Export as PDF…"), (C_PRINT, I_PRINT, "Print…")])
+            s.grid(.Row, 1, 36, [(C_NEW, I_NEW, "New document"), (C_OPEN, I_OPEN, "Open…"), (C_SAVE, I_SAVE, "Save"), (C_SAVE_AS, I_SAVEAS, "Save as…"), (C_PDF, I_PDF, "Export as PDF…"), (C_PRINT, I_PRINT, "Print…"), (W_ABOUT, I_ABOUT, "Title and author…")])
             s.head("Start from a ready-made page")
             let list: Vec<(u32, u64, str)> = []
             for i in 0..MADE.len() { list.push((W_MADE0 + i.to_u32(), 0, MADE[i].0)) }
@@ -124,25 +124,26 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
             s.grid(.Box, 1, 32, [(C_SIZES, 0, "$size$half")])
             s.x = a.sp(14)
             s.w = w
-            s.icons([(C_BOLD, I_BOLD, "Bold  Ctrl+B"), (C_ITALIC, I_ITALIC, "Italic  Ctrl+I"), (C_UNDERLINE, I_UNDERLINE, "Underline  Ctrl+U"), (C_DOUBLE, I_DOUBLE, "Double underline"), (C_STRIKE, I_STRIKE, "Strikethrough"), (C_CASES, I_CASE, "Change case  Shift+F3"), (C_SUPER, I_SUPER, "Superscript  Ctrl+Shift+="), (C_SUB, I_SUB, "Subscript  Ctrl+="), (C_GROW, I_GROW, "Bigger  Ctrl+]"), (C_SHRINK, I_SHRINK, "Smaller  Ctrl+["), (C_COLOURS, I_COLOUR, "Text colour"), (C_MARKERS, I_MARKER, "Highlight")])
+            s.icons([(C_BOLD, I_BOLD, "Bold  Ctrl+B"), (C_ITALIC, I_ITALIC, "Italic  Ctrl+I"), (C_UNDERLINE, I_UNDERLINE, "Underline  Ctrl+U"), (C_DOUBLE, I_DOUBLE, "Double underline"), (C_STRIKE, I_STRIKE, "Strikethrough"), (C_CASES, I_CASE, "Change case  Shift+F3"), (C_SUPER, I_SUPER, "Superscript  Ctrl+Shift+="), (C_SUB, I_SUB, "Subscript  Ctrl+="), (C_GROW, I_GROW, "Bigger  Ctrl+]"), (C_SHRINK, I_SHRINK, "Smaller  Ctrl+["), (C_COLOURS, I_COLOUR, "Text colour"), (C_MARKERS, I_MARKER, "Highlight"), (W_SMALL, I_SMALL, "Small capitals"), (W_CAPS, I_CAPS, "All capitals"), (W_WIDE, I_WIDE, "Space between letters")])
             s.head("Paragraph")
-            s.icons([(C_ALIGN, I_LEFT, "Align left  Ctrl+L"), (C_ALIGN + 1, I_CENTRE, "Centre  Ctrl+E"), (C_ALIGN + 2, I_RIGHT, "Align right  Ctrl+R"), (C_ALIGN + 3, I_JUSTIFY, "Justify  Ctrl+J"), (C_OUTDENT, I_OUTDENT, "Move left"), (C_INDENT, I_INDENT, "Move right"), (C_BULLETS, I_BULLETS, "Bulleted list"), (C_NUMBERS, I_NUMBERS, "Numbered list"), (C_LISTS, I_STAR, "List styles"), (C_SPACES, I_SPACING, "Line and paragraph spacing"), (C_FIRST, I_FIRST, "Indent first line"), (C_SORT, I_SORT, "Sort A to Z"), (C_SHADES, I_SHADE, "Shade behind paragraph"), (C_BORDER, I_BORDER, "Box around paragraph"), (C_BELOW, I_LINEBELOW, "Line below paragraph"), (C_MARKS, I_MARKS, "Show spaces and paragraph marks")])
+            s.icons([(C_ALIGN, I_LEFT, "Align left  Ctrl+L"), (C_ALIGN + 1, I_CENTRE, "Centre  Ctrl+E"), (C_ALIGN + 2, I_RIGHT, "Align right  Ctrl+R"), (C_ALIGN + 3, I_JUSTIFY, "Justify  Ctrl+J"), (C_OUTDENT, I_OUTDENT, "Move left"), (C_INDENT, I_INDENT, "Move right"), (C_BULLETS, I_BULLETS, "Bulleted list"), (C_NUMBERS, I_NUMBERS, "Numbered list"), (C_LISTS, I_STAR, "List styles"), (C_SPACES, I_SPACING, "Line and paragraph spacing"), (C_FIRST, I_FIRST, "Indent first line"), (C_SORT, I_SORT, "Sort A to Z"), (C_SHADES, I_SHADE, "Shade behind paragraph"), (C_BORDER, I_BORDER, "Box around paragraph"), (C_BELOW, I_LINEBELOW, "Line below paragraph"), (C_MARKS, I_MARKS, "Show spaces and paragraph marks"), (W_KEEP_NEXT, I_KEEP_NEXT, "Keep on a page with the next paragraph"), (W_KEEP_LINES, I_KEEP_LINES, "Keep the lines on one page")])
             s.head("Styles")
             let list: Vec<(u32, u64, str)> = []
             for i in 0..8u64 { list.push((C_HEAD + i.to_u32(), 0, STYLE_NAMES[i])) }
             s.grid(.Style, 2, 34, list)
         }
         3 => {
-            s.rows([(C_PICTURE, I_PICTURE, "Picture"), (C_LINK, I_LINK, "Link"), (C_NOTE, I_NOTE, "Footnote"), (C_BREAK, I_BREAK, "Page break"), (C_RULE, I_RULE, "Line"), (C_INSERT_FILE, I_INSFILE, "File")])
+            s.rows([(C_PICTURE, I_PICTURE, "Picture"), (C_LINK, I_LINK, "Link"), (C_NOTE, I_NOTE, "Footnote"), (C_BREAK, I_BREAK, "Page break"), (C_RULE, I_RULE, "Line"), (C_INSERT_FILE, I_INSFILE, "File"), (W_CAPTION, I_CAPTION, "Caption"), (W_PLACE, I_PLACE, "Bookmark"), (W_COL_BREAK, I_COL_BREAK, "New column")])
             if a.d.picked_pic() is .Some(_) {
                 s.head("This picture")
                 s.rows([(W_TURN_LEFT, I_UNDO, "Turn left"), (W_TURN_RIGHT, I_REDO, "Turn right"), (W_FLIP, I_EVEN, "Mirror"), (W_GREY, I_SHADE, "Grey"), (W_BRIGHT, I_ZOOM, "Lighter"), (W_DIM, I_VIEW, "Darker")])
             }
             s.rows([(W_TICKS, I_CHECK, "Tick box"), (W_SIGN, I_RULE, "Signature"), (W_WORK_OUT, I_SUM, "Work out")])
+            s.grid(.Row, 1, 32, [(W_LETTERS, I_LETTERS, "Letters from a list…")])
             s.head("Header and footer")
             s.rows([(C_HEADER, I_HEADER, "Header"), (C_FOOTER, I_FOOTER, "Footer"), (C_PAGE_NO, I_PAGENO, "Page no."), (C_PAGE_COUNT, I_COUNT, "Page count"), (C_FIRST_PLAIN, I_PORTRAIT, "Skip page 1"), (C_PARTS_OFF, I_CLOSE, "Remove")])
             s.head("Date and contents")
-            s.rows([(C_DATE, I_DATE, "Date"), (W_DATES, I_DATE, "Date styles"), (C_TIME, I_CLOCK, "Time"), (C_CONTENTS, I_CONTENTS, "Contents")])
+            s.rows([(C_DATE, I_DATE, "Date"), (W_DATES, I_DATE, "Date styles"), (C_TIME, I_CLOCK, "Time"), (C_CONTENTS, I_CONTENTS, "Contents"), (W_FIGURES, I_FIGURES, "Figures list")])
             s.head("Symbols")
             let list: Vec<(u32, u64, str)> = []
             for i in 0..SYMBOLS.len() { list.push((C_SYM0 + i.to_u32(), 0, SYMBOLS[i])) }
@@ -164,6 +165,8 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
             s.colours(C_PAPER0, SOFTS, "White")
             s.head("Border")
             s.grid(.Row, 1, 32, [(C_PAGE_BORDER, I_FRAME, "Border around each page")])
+            s.head("Marks on the page")
+            s.rows([(W_WATER, I_WATER, "Watermark"), (W_LINE_NOS, I_LINE_NOS, "Line nos.")])
         }
         5 => {
             if here.table == 0 {
@@ -189,7 +192,7 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
             }
         }
         6 => {
-            s.grid(.Row, 1, 34, [(C_SPELL, I_SPELL, "Check spelling as I type"), (C_NEXT_BAD, I_NEXT, "Next misspelled word"), (C_FIXES, I_FIX, "Fix slips as I type"), (C_COUNT, I_COUNT, "Word count…")])
+            s.grid(.Row, 1, 34, [(C_SPELL, I_SPELL, "Check spelling as I type"), (C_NEXT_BAD, I_NEXT, "Next misspelled word"), (C_FIXES, I_FIX, "Fix slips as I type"), (C_COUNT, I_COUNT, "Word count…"), (W_COMPARE, I_COMPARE, "Compare with an older file…")])
             s.head("Tidy up")
             s.grid(.Row, 1, 34, [(C_CASES, I_CASE, "Change case"), (C_SORT, I_SORT, "Sort paragraphs A to Z"), (C_CLEAR, I_CLEAR, "Clear formatting")])
             s.head("Take out")
@@ -197,7 +200,7 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
             s.head("Lines")
             s.rows([(W_UP, I_UP, "Move up"), (W_DOWN, I_DOWN, "Move down"), (W_DUP, I_COPY, "Double"), (W_DEL_PARA, I_CLOSE, "Delete"), (W_JOIN, I_MERGE, "Join"), (W_REVERSE, I_EVEN, "Turn round"), (W_SORT_BACK, I_SORT, "Z to A"), (W_TO_TABLE, I_TABLE, "To table")])
             s.head("Quotes and signs")
-            s.rows([(W_CURLY, I_NOTE, "Curly “ ”"), (W_STRAIGHT, I_NOTE, "Straight \" \""), (W_DASH, I_RULE, "Long dash"), (W_HARD_SPACE, I_MARKS, "Fixed space")])
+            s.rows([(W_CURLY, I_NOTE, "Curly “ ”"), (W_STRAIGHT, I_NOTE, "Straight \" \""), (W_DASH, I_RULE, "Long dash"), (W_HARD_SPACE, I_MARKS, "Fixed space"), (W_HARD_DASH, I_HARD_DASH, "Fixed dash")])
             s.head("Select")
             s.rows([(W_PICK_SENTENCE, I_TEXT, "Sentence"), (W_PICK_PARA, I_JUSTIFY, "Paragraph")])
         }
@@ -225,6 +228,13 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
             s.head("Go to page")
             s.field(C_FIELD0 + F_PAGE, "Page number")
             s.grid(.Button, 1, 32, [(C_GOTO, 0, "Go")])
+            let marks = a.d.places()
+            if marks.len() > 0 {
+                s.head("Go to bookmark")
+                let list: Vec<(u32, u64, str)> = []
+                for i in 0..marks.len() { list.push((W_GO0 + i.to_u32(), I_PLACE, marks[i].1.clone())) }
+                s.grid(.File, 1, 26, list)
+            }
             let heads = a.headings()
             if heads.len() > 0 {
                 s.head("Go to heading")
@@ -359,6 +369,35 @@ pub fn App.open_menu(mut a: App, x: i32, y: i32, w: i32, colours: u32, move item
     a.repaint()
 }
 
+/// The menu line that an arrow key goes to from line `at`, past the lines that only part others.
+pub fn next_line(items: [(u32, u64, str)], at: Option<u64>, down: bool) -> Option<u64> {
+    let n = items.len()
+    let i = if at is .Some(k) { k } else if down { n - 1 } else { 0 }
+    for _ in 0..n {
+        i = if down { (i + 1) % n } else { (i + n - 1) % n }
+        if items[i].0 != 0 { return .Some(i) }
+    }
+    .None
+}
+
+/// Arrows and Enter in an open menu. Returns whether the key was used.
+pub fn App.menu_key(mut a: App, vk: u32) -> bool needs { All } {
+    if a.menu.items.len() == 0 || (vk != 0x26 && vk != 0x28 && vk != 0x0D) { return false }
+    let at: Option<u64> = .None
+    for i in 0..a.menu.items.len() { if a.hover != 0 && a.menu.items[i].0 == a.hover { at = .Some(i) } }
+    if vk == 0x0D {
+        if at is .Some(_) { a.run(a.hover) }
+        return true
+    }
+    if next_line(a.menu.items, at, vk == 0x28) is .Some(i) {
+        a.hover = a.menu.items[i].0
+        let (n, show) = a.menu_roll()
+        a.menu.top = std.num.clamp(a.menu.top, std.num.max(i.to_i32() - show + 1, 0), std.num.max(std.num.min(i.to_i32(), n - show), 0))
+        a.repaint()
+    }
+    true
+}
+
 pub fn App.wheel_menu(mut a: App, turn: i32) needs { Win } {
     let (n, show) = a.menu_roll()
     let most = std.num.max(n - show, 0)
@@ -388,7 +427,7 @@ pub fn App.dialog_box(a: App) -> Rect {
     let (w, h) = match a.dialog.ask {
         .Files => (a.px(720), a.px(500))
         .Link => (a.px(420), a.px(180))
-        .Lines => (a.px(440), a.px(130 + 72 * a.dialog.says.len().to_i32()))
+        .Lines => (a.px(if a.dialog.buttons.len() > 3 { 510 } else { 440 }), a.px(130 + 72 * a.dialog.says.len().to_i32()))
         .Print => (a.px(440), a.px(210 + 30 * std.num.min(a.printers.len(), 6).to_i32()))
         _ => (a.px(440), a.px(150) + a.message_lines().len().to_i32() * a.px(20))
     }
@@ -463,7 +502,7 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
             let list: Vec<(u32, u64, str)> = []
             for i in 0..std.num.min(a.printers.len(), 6) { list.push((C_PRINTER0 + i.to_u32(), I_PRINT, a.printers[i].clone())) }
             s.grid(.File, 1, 24, list)
-            s.head("Copies, and pages such as 2-5 (empty for all)")
+            s.head("Copies, and pages such as 1-3, 5 (empty for all)")
             let x = s.x
             s.w = a.px(70)
             s.field(C_FIELD0 + F_COPIES, "1")
@@ -483,7 +522,7 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
     let r = q.r - a.px(22)
     let first = true
     for b in a.dialog.buttons {
-        let w = a.px(std.num.max(b.1.len().to_i32() * 8 + 28, 84))
+        let w = a.px(std.num.max(b.1.len().to_i32() * 15 / 2 + 24, 84))
         s.out.push(Ctl { id: b.0, q: Rect { l: r - w, t: q.b - a.px(50), r, b: q.b - a.px(18) }, kind: if first { .Go } else { .Button }, text: b.1.clone() })
         r -= w + a.px(8)
         first = false
@@ -556,6 +595,14 @@ pub fn App.lit(a: App, id: u32, now: Style, f: PFmt) -> bool {
         C_STRIKE => now.flags & STRIKE != 0
         C_SUPER => now.flags & SUPER != 0
         C_SUB => now.flags & SUB != 0
+        W_SMALL => now.flags & SMALL != 0
+        W_CAPS => now.flags & CAPS != 0
+        W_WIDE => now.wide != 0
+        W_KEEP_NEXT => f.holds() & 1 != 0
+        W_KEEP_LINES => f.keep & 2 != 0
+        W_PLACE => f.place != 0
+        W_WATER => a.d.page.water != 0
+        W_LINE_NOS => a.d.page.lines != 0
         C_BULLETS => f.list == 1
         C_NUMBERS => f.list == 2
         C_FIRST => f.first > 0

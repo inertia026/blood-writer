@@ -61,7 +61,7 @@ priv fn Doc.reached(d: Doc, all: bool) -> (u64, u64) {
 }
 
 /// Puts `out` in place of paragraphs `a` to `b` as one step of undo.
-priv fn Doc.swap_paras(mut d: Doc, a: u64, b: u64, move out: Vec<Para>, sel: Sel) {
+pub fn Doc.swap_paras(mut d: Doc, a: u64, b: u64, move out: Vec<Para>, sel: Sel) {
     let n = out.len()
     d.open(a, b - a, .Other)
     let _ = splice<Para>(mut d.paras, a, b - a, move out)
@@ -76,6 +76,12 @@ priv fn Doc.plain_run(d: Doc, a: u64, b: u64) -> bool {
 
 priv fn both(p: u64, i: u64) -> Sel { Sel { a: Pos { p, i }, b: Pos { p, i } } }
 
+/// Takes the footnote marks out of a copied paragraph.
+pub fn Para.drop_notes(mut q: Para, d: Doc) {
+    let i: u64 = 0
+    while i < q.text.len() { if q.text[i] == OBJ && d.style(q.st[i]).note != 0 { q.cut(i, i + 1) } else { i += 1 } }
+}
+
 /// Writes the selected paragraphs once more below.
 pub fn Doc.double_paras(mut d: Doc) -> bool {
     let (a, b) = d.reached(false)
@@ -85,9 +91,9 @@ pub fn Doc.double_paras(mut d: Doc) -> bool {
         let q = d.paras[p].clone()
         if k == 1 {
             q.f.brk = 0
+            q.f.place = 0
             // A footnote belongs to one place only.
-            let i: u64 = 0
-            while i < q.text.len() { if q.text[i] == OBJ && d.style(q.st[i]).note != 0 { q.cut(i, i + 1) } else { i += 1 } }
+            q.drop_notes(d)
         }
         out.push(move q)
     } }
@@ -242,44 +248,47 @@ pub fn Doc.pick_sentence(mut d: Doc) {
 /// Changes quotation marks everywhere, or in the selection: curly or straight.
 pub fn Doc.set_quotes(mut d: Doc, curly: bool) -> u64 {
     let (a, b) = d.reached(true)
-    let sel = d.sel
-    d.open(a, b - a, .Other)
+    let out: Vec<Para> = []
     let hits: u64 = 0
     for p in a..b {
-        if d.paras[p].f.head == 7 { continue }
-        for i in 0..d.paras[p].text.len() {
-            let c = d.paras[p].text[i]
-            let before: u16 = if i == 0 { ' ' } else { d.paras[p].text[i - 1] }
+        let q = d.paras[p].clone()
+        for i in 0..if q.f.head == 7 { 0 } else { q.text.len() } {
+            let c = q.text[i]
+            let before: u16 = if i == 0 { ' ' } else { q.text[i - 1] }
             let opens = before == ' ' || before == 9 || before == 10 || before == '(' || before == '[' || before == 0x201C || before == 0x2014
             let to: u16 = if curly { if c == '"' { if opens { 0x201C } else { 0x201D } } else if c == 39 { if opens { 0x2018 } else { 0x2019 } } else { c } } else if c == 0x201C || c == 0x201D || c == 0x201E { '"' } else if c == 0x2018 || c == 0x2019 || c == 0x201A { 39 } else { c }
             if to != c {
-                d.paras[p].text[i] = to
+                q.text[i] = to
                 hits += 1
             }
         }
+        out.push(move q)
     }
-    d.close(a, b - a, b - a, sel)
+    let sel = d.sel
+    if hits > 0 { d.swap_paras(a, b, move out, sel) }
     hits
 }
 
 /// Takes web links off the text, keeping the words.
 pub fn Doc.drop_links(mut d: Doc) -> u64 {
     let (a, b) = d.reached(true)
-    let sel = d.sel
-    d.open(a, b - a, .Other)
+    let out: Vec<Para> = []
     let hits: u64 = 0
     for p in a..b {
+        let q = d.paras[p].clone()
         let last: u16 = 0
-        for i in 0..d.paras[p].st.len() {
-            let id = d.paras[p].st[i]
+        for i in 0..q.st.len() {
+            let id = q.st[i]
             let s = d.style(id)
             if s.link == 0 { continue }
             if id != last { hits += 1 }
             last = id
-            d.paras[p].st[i] = d.style_id(Style { link: 0, flags: s.flags & ~UNDERLINE, color: 0, ..s })
+            q.st[i] = d.style_id(Style { link: 0, flags: s.flags & ~UNDERLINE, color: 0, ..s })
         }
+        out.push(move q)
     }
-    d.close(a, b - a, b - a, sel)
+    let sel = d.sel
+    if hits > 0 { d.swap_paras(a, b, move out, sel) }
     hits
 }
 
@@ -307,9 +316,9 @@ pub fn Doc.tick(mut d: Doc) {
 /// Marks every match with a colour. Returns how many there are.
 pub fn Doc.mark_hits(mut d: Doc, what: [u16], exact: bool, hi: Option<u32>) -> u64 {
     let hits: u64 = 0
-    let n = d.body()
+    let n = d.paras.len()
     let m = what.len()
-    if m == 0 { return 0 }
+    if m == 0 || (hi is .Some(_) && d.mark_hits(what, exact, .None) == 0) { return 0 }
     let sel = d.sel
     if hi is .Some(_) { d.open(0, n, .Other) }
     for p in 0..n {
@@ -386,6 +395,11 @@ pub fn Doc.table_to_text(mut d: Doc) -> bool {
     let out: Vec<Para> = []
     for p in a..b {
         let q = d.paras[p].clone()
+        // White words of a dark cell would not be seen on the paper.
+        if q.f.fill != NO_COLOR && is_dark(q.f.fill) {
+            for i in 0..q.st.len() { if d.style(q.st[i]).color == 0xFFFFFF { q.st[i] = d.style_id(Style { color: 0, ..d.style(q.st[i]) }) } }
+            if d.style(q.end).color == 0xFFFFFF { q.end = d.style_id(Style { color: 0, ..d.style(q.end) }) }
+        }
         let new_row = p == a || q.f.row != d.paras[p - 1].f.row
         let new_cell = new_row || q.f.col != d.paras[p - 1].f.col
         if new_row { out.push(Para { text: [], st: [], end: q.end, f: PFmt { sect: q.f.sect } }) } else {
@@ -626,16 +640,20 @@ pub fn App.headings(a: App) -> Vec<(u64, u32, str)> {
     out
 }
 
+/// Puts the caret at a paragraph, near the top of the window.
+pub fn App.jump_to(mut a: App, p: u64) needs { Win, Measure } {
+    a.typing_in = .None
+    a.moved(Pos { p, i: 0 }, false)
+    let y = a.l.caret(a.d, a.d.sel.b).1
+    a.scroll_to(near(y.to_f64() * a.scale()))
+}
+
 /// Runs one of the commands of this file. False when it is not one of them.
 pub fn App.more_run(mut a: App, id: u32) -> bool needs { All } {
     if id >= W_HEAD0 && id < W_HEAD0 + 100 {
         let l = a.headings()
         let i = (id - W_HEAD0).to_u64()
-        if i < l.len() {
-            a.moved(Pos { p: l[i].0, i: 0 }, false)
-            let y = a.l.caret(a.d, a.d.sel.b).1
-            a.scroll_to(near(y.to_f64() * a.scale()))
-        }
+        if i < l.len() { a.jump_to(l[i].0) }
         return true
     }
     if id >= W_DATE0 && id < W_DATE0 + 8 {
@@ -687,7 +705,9 @@ pub fn App.more_run(mut a: App, id: u32) -> bool needs { All } {
         W_PICK_SENTENCE => a.d.pick_sentence()
         W_TICKS => a.d.tick()
         W_SIGN => {
-            a.d.insert_plain(to16("______________________________\nName and date"))
+            // It takes lines of its own.
+            let at = a.d.sel.lo()
+            a.d.insert_plain(to16(if at.i > 0 { "\n______________________________\nName and date" } else { "______________________________\nName and date" }))
         }
         W_HARD_SPACE => a.d.type_text([0xA0])
         W_DASH => a.d.type_text([0x2014])
@@ -782,6 +802,7 @@ pub fn words_in(t: str) -> u64 {
 
 /// Closes an open menu and runs the command if it belongs here.
 pub fn App.more_run_first(mut a: App, id: u32) -> bool needs { All } {
+    if a.extra_run(id) { return true }
     if !((id >= W_DUP && id < W_DATE0 + 8) || (id >= W_HEAD0 && id < W_HEAD0 + 100)) { return false }
     a.menu_open = false
     a.more_run(id)
