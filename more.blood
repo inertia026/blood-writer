@@ -392,6 +392,11 @@ pub fn Doc.table_to_text(mut d: Doc) -> bool {
     let out: Vec<Para> = []
     for p in a..b {
         let q = d.paras[p].clone()
+        // White words of a dark cell would not be seen on the paper.
+        if q.f.fill != NO_COLOR && is_dark(q.f.fill) {
+            for i in 0..q.st.len() { if d.style(q.st[i]).color == 0xFFFFFF { q.st[i] = d.style_id(Style { color: 0, ..d.style(q.st[i]) }) } }
+            if d.style(q.end).color == 0xFFFFFF { q.end = d.style_id(Style { color: 0, ..d.style(q.end) }) }
+        }
         let new_row = p == a || q.f.row != d.paras[p - 1].f.row
         let new_cell = new_row || q.f.col != d.paras[p - 1].f.col
         if new_row { out.push(Para { text: [], st: [], end: q.end, f: PFmt { sect: q.f.sect } }) } else {
