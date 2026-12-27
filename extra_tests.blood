@@ -332,3 +332,10 @@ test "a table takes the place of an empty line" {
     d.insert_table(1, 1)
     assert d.paras[3].f.table == 0 && d.paras[4].f.table != 0
 }
+
+test "a paragraph's words leave out its notes and pictures" {
+    let d = with_lines(" Results ")
+    d.sel = caret_at(Pos { p: 0, i: 4 })
+    d.insert_note()
+    assert d.paras[0].text.len() == 10 && d.paras[0].words() == "Results"
+}

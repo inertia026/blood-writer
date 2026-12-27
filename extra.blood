@@ -149,7 +149,7 @@ pub fn Doc.first_list(d: Doc) -> Vec<Vec<str>> {
         while out.len() <= f.row.to_u64() { out.push([]) }
         let r = f.row.to_u64()
         while out[r].len() <= f.col.to_u64() { out[r].push("") }
-        let s = from16(d.paras[p].text).trim().clone()
+        let s = d.paras[p].words()
         let k = f.col.to_u64()
         out[r][k] = if out[r][k] == "" { s } else { "${out[r][k]} $s" }
     }
@@ -534,7 +534,7 @@ pub fn App.extra_run(mut a: App, id: u32) -> bool needs { All } {
             }
             let had = a.d.word(f.place)
             let name = if had != "" { had } else {
-                let t = from16(a.d.paras[a.d.sel.lo().p].text)
+                let t = a.d.paras[a.d.sel.lo().p].words()
                 t[..t.floor_char_boundary(std.num.min(t.len(), 30))].trim().clone()
             }
             a.ask_lines(id, "Bookmark", "Keep", ["Name of this place, listed on the Find tab"], [name])

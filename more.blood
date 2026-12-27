@@ -632,8 +632,10 @@ pub fn App.headings(a: App) -> Vec<(u64, u32, str)> {
     let out: Vec<(u64, u32, str)> = []
     for p in 0..a.d.body() {
         let f = a.d.paras[p].f
-        if f.head >= 1 && f.head <= 4 && a.d.paras[p].text.len() > 0 {
-            out.push((p, if f.head == 4 { 1 } else { f.head }, from16(a.d.paras[p].text)))
+        if f.head < 1 || f.head > 4 { continue }
+        let said = a.d.paras[p].words()
+        if said != "" {
+            out.push((p, if f.head == 4 { 1 } else { f.head }, said))
             if out.len() >= 90 { break }
         }
     }
