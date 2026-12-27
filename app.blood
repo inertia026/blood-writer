@@ -293,6 +293,12 @@ pub struct App {
     for_picture: bool = false
     insert_file: bool = false
     pdf_out: bool = false
+    /// The pages a PDF is made of, counted from 0 and none for all, or whether it is the selection.
+    pdf_pages: Vec<u32> = []
+    pdf_part: bool = false
+    /// The command a file is being chosen for, and the list letters are made from.
+    pick_for: u32 = 0
+    list: Vec<Vec<str>> = []
     save_kind: u32 = 0
     save_path: str = ""
     recent: Vec<str>
@@ -765,9 +771,7 @@ pub fn App.write_file(mut a: App) needs { All } {
     a.close_dialog()
     let bytes: Vec<u8> = []
     if a.cells { bytes = if pdf { a.sheet_pdf() } else { a.book_bytes(a.save_kind) } } else if pdf {
-        a.l.update(mut a.d)
-        let pages = a.l.pages
-        bytes = a.make_pdf(1, pages)
+        bytes = if a.pdf_part && !a.d.sel.is_empty() { a.part_pdf() } else { a.make_pdf(a.pdf_pages) }
     } else {
         bytes = try { match f { .Docx => write_docx(a.d)?, .Rtf => write_rtf(a.d, a.d.paras), .Txt => write_txt(a.d), .Csv => write_csv(a.d), .Md => write_md(a.d) } } catch {
             _ => {
@@ -1172,24 +1176,30 @@ pub fn App.leave_part(mut a: App) needs { Win, Measure } {
 
 priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
-pub fn App.make_contents(mut a: App) needs { Win, Measure } {
+/// Makes or refreshes the contents from the headings, or the list of figures from the captions.
+pub fn App.make_contents(mut a: App, figures: bool) needs { Win, Measure } {
+    if figures { a.d.number_captions() }
     // Adding the list can push headings to later pages, so the numbers are read again after it.
     for round in 0..2u32 {
         a.l.update(mut a.d)
         let list: Vec<(u32, Vec<u16>, i32)> = []
         for p in 0..a.d.body() {
             let f = a.d.paras[p].f
-            if f.head >= 1 && f.head <= 3 && f.toc == 0 && a.d.paras[p].text.len() > 0 {
+            if (if figures { f.head == 8 } else { f.head >= 1 && f.head <= 3 }) && f.toc == 0 && a.d.paras[p].text.len() > 0 {
                 let t: Vec<u16> = []
                 for c in a.d.paras[p].text { if c != OBJ && c != 9 { t.push(c) } }
-                list.push((f.head, move t, a.l.page_at(a.l.pl[p].lines[0].y) + 1))
+                list.push((if figures { 4 } else { f.head }, move t, a.l.page_at(a.l.pl[p].lines[0].y) + 1))
             }
+        }
+        if list.len() == 0 && figures {
+            a.warn("No captions yet", "Give your pictures and tables a caption first (Insert, Caption). The list is made from them.")
+            return
         }
         if list.len() == 0 {
             a.warn("No headings yet", "Give some lines a Heading style first (Home, Styles). The contents list is made from them.")
             return
         }
-        a.d.set_contents(list)
+        a.d.set_contents(figures, list)
         if round > 0 { a.d.join_edit() }
     }
     a.edited()
@@ -1235,19 +1245,14 @@ pub fn App.print_now(mut a: App) needs { Win, Measure } {
     let pages = if a.cells { paper.leaves.len().to_i32() } else { a.l.pages }
     let copies = std.num.clamp(whole(from16(a.fields[F_COPIES.to_u64()].t)).to_i32(), 1, 99)
     let range = from16(a.fields[F_RANGE.to_u64()].t)
-    let first = whole(range).to_i32()
-    let last = first
-    for i in 0..range.len() { if range.byte(i) == '-' { last = whole(range[i + 1..].clone()).to_i32() } }
-    if first == 0 { first = 1 }
-    if last == 0 { last = pages }
-    last = std.num.min(last, pages)
     let who = a.printers[a.printer].clone()
-    a.close_dialog()
-    if first > last {
-        a.warn("Nothing to print", "Those pages are not in this file.")
+    let .Some(list) = page_list(if range.trim() == "" { "1-" } else { range }, std.num.max(pages, 0).to_u32()) else {
+        a.dialog.title = if pages < 2 { "There is only page 1" } else { "Pages go from 1 to $pages, such as 1-3, 5" }
+        a.type_into(F_RANGE)
         return
     }
-    let ok = a.print_pages(who, first, last, copies, paper)
+    a.close_dialog()
+    let ok = a.print_pages(who, list, copies, paper)
     a.note = if ok { "Sent to $who" } else { "Printing stopped" }
     a.settle()
 }
@@ -1458,8 +1463,10 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
         C_SAVE => a.save(false)
         C_SAVE_AS | C_COPY_AS => a.save(true)
         C_PDF => {
-            a.pdf_out = true
-            a.ask_name("Export as PDF")
+            if a.cells {
+                a.pdf_out = true
+                a.ask_name("Export as PDF")
+            } else { a.ask_pdf() }
         }
         C_PRINT => a.open_print()
         C_PRINT_OK => a.print_now()
@@ -1584,8 +1591,12 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
             a.edited()
         }
         C_BREAK => {
-            a.d.page_break()
+            let ok = a.d.page_break(1)
             a.edited()
+            if !ok {
+                a.note = "A new page cannot start inside a table, header, footer or footnote"
+                a.repaint()
+            }
         }
         C_RULE => a.para_op(.Border(1))
         C_HEADER => a.edit_part(HEADER)
@@ -1613,7 +1624,7 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
             let gap = if min < 10 { "0" } else { "" }
             a.type_words(if id == C_DATE { "$day $month $year" } else { "$hour:$gap$min" })
         }
-        C_CONTENTS => a.make_contents()
+        C_CONTENTS => a.make_contents(false)
         C_ROW => a.grid_op(.RowBelow)
         C_ROW_ABOVE => a.grid_op(.RowAbove)
         C_COL => a.grid_op(.ColRight)

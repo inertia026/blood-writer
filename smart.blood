@@ -156,35 +156,41 @@ pub fn Doc.correct(mut d: Doc, c: u16) {
     if out != word { d.swap_text(s, k, out) }
 }
 
+/// Whether a line belongs to the contents, or to the list of figures.
+priv fn PFmt.listed(f: PFmt, figures: bool) -> bool { if figures { f.toc == 4 || f.toc == 8 } else { f.toc != 0 && f.toc != 4 && f.toc != 8 } }
+
 // ---- Contents --------------------------------------------------------------------------------
 
-/// Builds or refreshes the table of contents from `(level, text, page)` entries. An existing one is
-/// replaced where it stands, otherwise it goes before the caret's paragraph.
-pub fn Doc.set_contents(mut d: Doc, entries: Vec<(u32, Vec<u16>, i32)>) {
+/// Builds or refreshes the table of contents, or the list of figures, from `(level, text, page)`
+/// entries. An existing one is replaced where it stands, otherwise it goes before the caret's paragraph.
+pub fn Doc.set_contents(mut d: Doc, figures: bool, entries: Vec<(u32, Vec<u16>, i32)>) {
     let n = d.body()
     let a = d.sel.lo().p
+    if a >= n { a = 0 }
+    // A new list goes in front of a table, and after the other list.
+    if d.paras[a].f.table != 0 { a = d.table_span(a).0 }
+    while a > 0 && a + 1 < n && d.paras[a].f.toc != 0 { a += 1 }
     let b = a
     for p in 0..n {
-        if d.paras[p].f.toc != 0 {
+        if d.paras[p].f.listed(figures) {
             a = p
             b = p
-            while b < n && d.paras[b].f.toc != 0 { b += 1 }
+            while b < n && d.paras[b].f.listed(figures) { b += 1 }
             break
         }
     }
-    if a >= n || (a == b && d.paras[a].f.table != 0) { return }
     let out: Vec<Para> = []
     let title = d.style_id(head_look(1, d.styles[0]))
     let plain = d.style_id(Style { size: 22, ..d.styles[0] })
-    let head = to16("Contents")
+    let head = to16(if figures { "Figures and tables" } else { "Contents" })
     let sect = d.paras[a].f.sect
-    out.push(Para { st: Vec.filled(head.len(), title), text: move head, end: title, f: PFmt { after: 120, toc: 9, sect } })
+    out.push(Para { st: Vec.filled(head.len(), title), text: move head, end: title, f: PFmt { after: 120, toc: if figures { 8 } else { 9 }, sect } })
     for e in entries {
         let text = e.1.clone()
         text.push(9)
         let no = e.2
         text.append_copy(to16("$no"))
-        out.push(Para { st: Vec.filled(text.len(), plain), text: move text, end: plain, f: PFmt { after: 60, toc: e.0, indent: e.0 - 1, sect } })
+        out.push(Para { st: Vec.filled(text.len(), plain), text: move text, end: plain, f: PFmt { after: 60, toc: e.0, indent: if figures { 0 } else { e.0 - 1 }, sect } })
     }
     let now = out.len()
     // The text never ends with the table of contents.

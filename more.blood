@@ -61,7 +61,7 @@ priv fn Doc.reached(d: Doc, all: bool) -> (u64, u64) {
 }
 
 /// Puts `out` in place of paragraphs `a` to `b` as one step of undo.
-priv fn Doc.swap_paras(mut d: Doc, a: u64, b: u64, move out: Vec<Para>, sel: Sel) {
+pub fn Doc.swap_paras(mut d: Doc, a: u64, b: u64, move out: Vec<Para>, sel: Sel) {
     let n = out.len()
     d.open(a, b - a, .Other)
     let _ = splice<Para>(mut d.paras, a, b - a, move out)
@@ -76,6 +76,12 @@ priv fn Doc.plain_run(d: Doc, a: u64, b: u64) -> bool {
 
 priv fn both(p: u64, i: u64) -> Sel { Sel { a: Pos { p, i }, b: Pos { p, i } } }
 
+/// Takes the footnote marks out of a copied paragraph.
+pub fn Para.drop_notes(mut q: Para, d: Doc) {
+    let i: u64 = 0
+    while i < q.text.len() { if q.text[i] == OBJ && d.style(q.st[i]).note != 0 { q.cut(i, i + 1) } else { i += 1 } }
+}
+
 /// Writes the selected paragraphs once more below.
 pub fn Doc.double_paras(mut d: Doc) -> bool {
     let (a, b) = d.reached(false)
@@ -85,9 +91,9 @@ pub fn Doc.double_paras(mut d: Doc) -> bool {
         let q = d.paras[p].clone()
         if k == 1 {
             q.f.brk = 0
+            q.f.place = 0
             // A footnote belongs to one place only.
-            let i: u64 = 0
-            while i < q.text.len() { if q.text[i] == OBJ && d.style(q.st[i]).note != 0 { q.cut(i, i + 1) } else { i += 1 } }
+            q.drop_notes(d)
         }
         out.push(move q)
     } }
@@ -626,16 +632,20 @@ pub fn App.headings(a: App) -> Vec<(u64, u32, str)> {
     out
 }
 
+/// Puts the caret at a paragraph, near the top of the window.
+pub fn App.jump_to(mut a: App, p: u64) needs { Win, Measure } {
+    a.typing_in = .None
+    a.moved(Pos { p, i: 0 }, false)
+    let y = a.l.caret(a.d, a.d.sel.b).1
+    a.scroll_to(near(y.to_f64() * a.scale()))
+}
+
 /// Runs one of the commands of this file. False when it is not one of them.
 pub fn App.more_run(mut a: App, id: u32) -> bool needs { All } {
     if id >= W_HEAD0 && id < W_HEAD0 + 100 {
         let l = a.headings()
         let i = (id - W_HEAD0).to_u64()
-        if i < l.len() {
-            a.moved(Pos { p: l[i].0, i: 0 }, false)
-            let y = a.l.caret(a.d, a.d.sel.b).1
-            a.scroll_to(near(y.to_f64() * a.scale()))
-        }
+        if i < l.len() { a.jump_to(l[i].0) }
         return true
     }
     if id >= W_DATE0 && id < W_DATE0 + 8 {
@@ -782,6 +792,7 @@ pub fn words_in(t: str) -> u64 {
 
 /// Closes an open menu and runs the command if it belongs here.
 pub fn App.more_run_first(mut a: App, id: u32) -> bool needs { All } {
+    if a.extra_run(id) { return true }
     if !((id >= W_DUP && id < W_DATE0 + 8) || (id >= W_HEAD0 && id < W_HEAD0 + 100)) { return false }
     a.menu_open = false
     a.more_run(id)

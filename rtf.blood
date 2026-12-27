@@ -37,6 +37,9 @@ priv fn put_run_style(mut o: Vec<u8>, s: Style, mut cs: Vec<u32>) {
     if s.flags & SUPER != 0 { o.push_str("\\super") }
     if s.flags & SUB != 0 { o.push_str("\\sub") }
     if s.flags & STRIKE != 0 { o.push_str("\\strike") }
+    if s.flags & CAPS != 0 { o.push_str("\\caps") }
+    if s.flags & SMALL != 0 { o.push_str("\\scaps") }
+    if s.wide != 0 { word(mut o, "expndtw", s.wide.to_i64()) }
     if s.color != 0 { word(mut o, "cf", colour_no(mut cs, s.color)) }
     if s.hi != NO_COLOR { word(mut o, "highlight", colour_no(mut cs, s.hi)) }
 }
@@ -56,7 +59,9 @@ priv fn put_para_style(mut o: Vec<u8>, f: PFmt, num: u32, tabs: Vec<i32>, mut cs
     word(mut o, "sl", (f.space.to_i64() * 240 + 50) / 100)
     o.push_str("\\slmult1")
     if f.head >= 1 && f.head <= 3 { word(mut o, "outlinelevel", f.head.to_i64() - 1) }
-    if f.brk != 0 { o.push_str("\\pagebb") }
+    if f.brk == 1 { o.push_str("\\pagebb") }
+    if f.keep & 1 != 0 { o.push_str("\\keepn") }
+    if f.keep & 2 != 0 { o.push_str("\\keep") }
     let sides: u64 = match f.border { 0 => 0, 1 => 1, _ => 4 }
     for k in 0..sides {
         o.push('\\')
@@ -106,6 +111,14 @@ priv fn put_para(mut o: Vec<u8>, d: Doc, p: Para, mut nums: Vec<u32>, mut cs: Ve
     let num = count_item(mut nums, p.f)
     put_para_style(mut o, p.f, num, if p.f.tabs != 0 { d.tabs[p.f.tabs.to_u64() - 1].clone() } else { [] }, mut cs)
     if mark { o.push_str("{\\super\\chftn} ") }
+    if p.f.brk == 2 { o.push_str("\\column ") }
+    if p.f.place != 0 {
+        for w in ["{\\*\\bkmkstart ", "{\\*\\bkmkend "] {
+            o.push_str(w)
+            for c in to16(mark_name(d.word(p.f.place))) { put_text(mut o, c) }
+            o.push('}')
+        }
+    }
     let link: u32 = 0
     let i: u64 = 0
     while i < p.text.len() {
@@ -174,11 +187,18 @@ priv fn put_sect(mut o: Vec<u8>, d: Doc, g: Page, mut cs: Vec<u32>) {
         word(mut o, "cols", g.cols.to_i64())
         o.push_str("\\colsx480")
     }
+    if g.lines != 0 { o.push_str(if g.lines == 1 { "\\linemod1\\lineppage" } else { "\\linemod1\\linecont" }) }
     if g.border { for side in ["t", "l", "b", "r"] { o.push_str("\\pgbrdr$side\\brdrs\\brdrw15\\brsp480") } }
     o.push('\n')
     for z in [HEADER, FOOTER] {
-        if d.part_nos(z).len() == 0 { continue }
+        let water = z == HEADER && d.page.water != 0
+        if d.part_nos(z).len() == 0 && !water { continue }
         o.push_str(if z == HEADER { "{\\header" } else { "{\\footer" })
+        if water {
+            o.push_str("{\\shp{\\*\\shpinst\\shpleft0\\shptop0\\shpright7800\\shpbottom2600\\shpfhdr1\\shpbxmargin\\shpbymargin\\shpwr3\\shpfblwtxt1{\\sp{\\sn shapeType}{\\sv 136}}{\\sp{\\sn rotation}{\\sv 20643840}}{\\sp{\\sn posh}{\\sv 2}}{\\sp{\\sn posv}{\\sv 2}}{\\sp{\\sn fillColor}{\\sv 12632256}}{\\sp{\\sn fLine}{\\sv 0}}{\\sp{\\sn fGtext}{\\sv 1}}{\\sp{\\sn gtextFont}{\\sv Calibri}}{\\sp{\\sn gtextUNICODE}{\\sv ")
+            for c in to16(d.word(d.page.water)) { put_text(mut o, c) }
+            o.push_str("}}}}")
+        }
         put_zone(mut o, d, z, 0, g.part(z), mut cs)
         o.push_str("}\n")
     }
@@ -284,6 +304,16 @@ pub fn write_rtf(d: Doc, ps: Vec<Para>) -> Vec<u8> {
         o.push_str(";}")
     }
     o.push_str("}\n")
+    if whole && d.page.about != 0 {
+        let says = pieces(d.word(d.page.about), '\n')
+        o.push_str("{\\info")
+        for i in 0..std.num.min(says.len(), 3) {
+            o.push_str(["{\\title ", "{\\author ", "{\\subject "][i])
+            for c in to16(says[i]) { put_text(mut o, c) }
+            o.push('}')
+        }
+        o.push_str("}\n")
+    }
     if whole && d.page.paper != 0xFFFFFF {
         o.push_str("{\\*\\background{\\shp{\\*\\shpinst\\shpleft0\\shptop0\\shpright0\\shpbottom0\\shpfhdr0\\shpbxmargin\\shpbymargin\\shpwr0\\shpfblwtxt1\\shpz0\\shplid1025{\\sp{\\sn shapeType}{\\sv 1}}{\\sp{\\sn fillColor}{\\sv ")
         o.push_u64((((d.page.paper & 255) << 16) | (d.page.paper & 0xFF00) | (d.page.paper >> 16)).to_u64())
@@ -301,7 +331,7 @@ pub fn write_rtf(d: Doc, ps: Vec<Para>) -> Vec<u8> {
 // ---- Reading ---------------------------------------------------------------------------------
 
 @derive(Copy, Eq)
-priv enum Dest { Text, Skip, Fonts, Colours, Styles, Pict, Marker, Code, Back }
+priv enum Dest { Text, Skip, Fonts, Colours, Styles, Pict, Marker, Code, Back, Place, Info }
 
 @derive(Copy)
 priv struct State {
@@ -389,9 +419,12 @@ priv struct Rtf {
     part_no: u32 = 0
     start: Option<Page> = .None
     notes: u32
-    /// This paragraph starts a page, or what comes next does.
-    brk: bool
-    page: bool
+    /// This paragraph starts a page (1) or column (2), or what comes next does.
+    brk: u32
+    page: u32
+    /// The bookmark met, and the title, author and subject.
+    place: u32 = 0
+    about: Vec<str>
     /// The space after a footnote's own number is not text.
     gap: bool
     /// The page number was put in for the field being read.
@@ -440,7 +473,7 @@ priv fn Rtf.char(mut r: Rtf, c: u32) {
                 r.no = 0
             } else { r.push_name(c) }
         }
-        .Code | .Back => r.push_name(c)
+        .Code | .Back | .Place | .Info => r.push_name(c)
         .Colours => {
             if c == ';' {
                 r.colours.push((r.rgb.0 << 16) | (r.rgb.1 << 8) | r.rgb.2)
@@ -472,9 +505,9 @@ priv fn Rtf.push_name(mut r: Rtf, c: u32) {
 @inline(never)
 priv fn Rtf.flow(mut r: Rtf) -> Style {
     r.gap = false
-    if r.page {
-        if r.b.cur.text.len() > 0 { r.end_para(false) } else { r.brk = true }
-        r.page = false
+    if r.page != 0 {
+        if r.b.cur.text.len() > 0 { r.end_para(false) } else { r.brk = r.page }
+        r.page = 0
     }
     Style { link: r.now.link, ..r.now.s }
 }
@@ -551,28 +584,33 @@ priv fn Rtf.end_para(mut r: Rtf, cell: bool) {
     if cell || r.now.intbl {
         if r.table == 0 {
             // A table can't start a page, so an empty line does.
-            if r.brk {
-                r.b.d.paras.push(Para.empty(PFmt { brk: 1, ..PLAIN }, 0))
-                r.brk = false
+            if r.brk != 0 {
+                r.b.d.paras.push(Para.empty(PFmt { brk: r.brk, ..PLAIN }, 0))
+                r.brk = 0
             }
             r.table = r.b.d.next_table
             r.b.d.next_table += 1
             r.from = r.b.d.paras.len()
         }
         r.in_row = true
-        f = PFmt { table: r.table, row: r.rows.len().to_u32(), col: r.col, brk: 0, ..f }
+        f = PFmt { table: r.table, row: r.rows.len().to_u32(), col: r.col, brk: 0, place: r.place, ..f }
+        r.place = 0
         if cell { r.col += 1 }
-        r.page = false
+        r.page = 0
         r.b.end_para(f, s)
         return
     }
     r.end_table()
     // A paragraph that is only a page break goes into the next one.
-    let blank = r.page && !r.brk && r.b.cur.text.len() == 0
-    if r.brk { f.brk = 1 }
-    if !blank { r.b.end_para(f, s) }
+    let blank = r.page != 0 && r.brk == 0 && r.b.cur.text.len() == 0
+    if r.brk != 0 { f.brk = r.brk }
+    f.place = r.place
+    if !blank {
+        r.place = 0
+        r.b.end_para(f, s)
+    }
     r.brk = r.page
-    r.page = false
+    r.page = 0
     // Text after a break in the same paragraph does not start a page again.
     r.now.f.brk = 0
 }
@@ -701,9 +739,21 @@ priv fn Rtf.end_pict(mut r: Rtf) {
     r.b.put_pic(Pic { blob, w, h }, s)
 }
 
-/// Finds the page colour in the background shape's names and values.
+/// Finds the page colour in the background shape's names and values, or a watermark's words in the
+/// header's.
 priv fn Rtf.read_back(mut r: Rtf) {
     let text = std.mem.replace(mut r.name, "")
+    if r.now.zone == HEADER {
+        let at = text.find("gtextUNICODE") catch {
+            _ => {
+                r.b.d.lossy = true
+                return
+            }
+        }
+        let s = text[at + 12..].trim().clone()
+        r.b.d.page.water = r.b.d.word_no(s)
+        return
+    }
     let at = text.find("fillColor") catch { _ => return }
     let v: u32 = 0
     for c in text[at + 9..].chars() {
@@ -720,7 +770,12 @@ priv fn Rtf.control(mut r: Rtf, w: str, has: bool, n: i64, star: bool) {
     let on = !has || n != 0
     let u = if n > 0 { std.num.min(n, 1000000).to_u32() } else { 0 }
     // Only the shape's name and value texts matter in the page background.
-    if r.now.dest == Dest.Back { return }
+    if r.now.dest == Dest.Back && w != "u" { return }
+    if r.now.dest == Dest.Info && w != "u" {
+        r.name = ""
+        r.no = match w { "title" => 0, "author" => 1, "subject" => 2, _ => 3 }
+        return
+    }
     let text = r.now.dest == Dest.Text
     let body = text && r.now.zone == BODY
     match w {
@@ -754,19 +809,19 @@ priv fn Rtf.control(mut r: Rtf, w: str, has: bool, n: i64, star: bool) {
         "clmrg" => { r.def.across = 2 }
         "clcbpat" => { r.def.fill = r.colour(n) }
         "clbrdrt" | "clbrdrb" | "clbrdrl" | "clbrdrr" => { r.now.side = 0 }
-        "page" => { if body && !r.now.intbl { r.page = true } }
+        "page" | "column" => { if body && !r.now.intbl { r.page = if w == "page" { 1 } else { 2 } } }
         "sect" => {
             // The next part starts a page.
             if body {
                 if r.b.cur.text.len() > 0 { r.end_para(false) }
                 r.end_table()
                 r.sects.push((r.b.d.paras.len(), r.b.d.page, r.goes_on))
-                r.page = true
+                r.page = 1
             }
         }
         "sectd" => {
             r.goes_on = false
-            if r.start is .Some(g) { r.b.d.page = Page { paper: r.b.d.page.paper, plain: r.b.d.page.plain, head_no: r.b.d.page.head_no, foot_no: r.b.d.page.foot_no, ..g } } else { r.start = .Some(Page { cols: 1, border: false, ..r.b.d.page }) }
+            if r.start is .Some(g) { r.b.d.page = Page { paper: r.b.d.page.paper, plain: r.b.d.page.plain, head_no: r.b.d.page.head_no, foot_no: r.b.d.page.foot_no, water: r.b.d.page.water, ..g } } else { r.start = .Some(Page { cols: 1, border: false, ..r.b.d.page }) }
         }
         "sbknone" => { r.goes_on = true }
         "tab" => r.char(9)
@@ -839,6 +894,17 @@ priv fn Rtf.control(mut r: Rtf, w: str, has: bool, n: i64, star: bool) {
         "sub" => { r.now.s.flags = set_flag(r.now.s.flags & ~SUPER, SUB, on) }
         "nosupersub" => { r.now.s.flags = r.now.s.flags & ~(SUPER | SUB) }
         "strike" => { r.now.s.flags = set_flag(r.now.s.flags, STRIKE, on) }
+        "caps" => { r.now.s.flags = set_flag(r.now.s.flags & ~SMALL, CAPS, on) }
+        "scaps" => { r.now.s.flags = set_flag(r.now.s.flags & ~CAPS, SMALL, on) }
+        "expndtw" => { r.now.s.wide = std.num.clamp(n, -100, 1000).to_i32() }
+        "keepn" => { r.now.f.keep = set_flag(r.now.f.keep, 1, on) }
+        "keep" => { r.now.f.keep = set_flag(r.now.f.keep, 2, on) }
+        "linemod" => { r.b.d.page.lines = if n > 0 { 1 } else { 0 } }
+        "linecont" => { r.b.d.page.lines = 2 }
+        "bkmkstart" => {
+            r.now.dest = .Place
+            r.name = ""
+        }
         "fs" => { r.now.s.size = std.num.clamp(u, 2, 400) }
         "f" => {
             if r.now.dest == Dest.Fonts { r.no = n } else {
@@ -921,11 +987,16 @@ priv fn Rtf.control(mut r: Rtf, w: str, has: bool, n: i64, star: bool) {
             r.name = ""
         }
         "stylesheet" => { r.now.dest = .Styles }
+        "shp" if text && r.now.zone == HEADER => {
+            r.now.dest = .Back
+            r.name = ""
+        }
         "headerl" | "headerf" | "footerl" | "footerf" | "annotation" | "shp" | "do" => {
             r.now.dest = .Skip
             r.b.d.lossy = true
         }
-        "info" | "nonshppict" | "nonesttables" | "pntxta" | "pntxtb" | "object" | "generator" | "falt" | "panose" => { r.now.dest = .Skip }
+        "info" => { r.now.dest = .Info }
+        "nonshppict" | "nonesttables" | "pntxta" | "pntxtb" | "object" | "generator" | "falt" | "panose" => { r.now.dest = .Skip }
         _ => { if star { r.now.dest = .Skip } }
     }
 }
@@ -963,8 +1034,9 @@ pub fn read_rtf(b: [u8]) -> Doc fails { BadFile } {
         held: []
         sects: []
         notes: 0
-        brk: false
-        page: false
+        brk: 0
+        page: 0
+        about: ["", "", "", ""]
         gap: false
         done: false
         mark: 0
@@ -1002,6 +1074,11 @@ pub fn read_rtf(b: [u8]) -> Doc fails { BadFile } {
                 r.done = false
             }
             if was == Dest.Back && up.dest != Dest.Back { r.read_back() }
+            if was == Dest.Info && up.dest == Dest.Info && r.no >= 0 && r.no < 3 {
+                r.about[r.no.to_u64()] = r.name.trim().clone()
+                r.no = 3
+            }
+            if was == Dest.Place && up.dest != Dest.Place && !r.name.starts_with("_") { r.place = r.b.d.word_no(swap_byte(r.name, '_', " ")) }
             if was == Dest.Text && r.now.field != 0 && up.field == 0 && !r.done { r.object(r.now.field, 0) }
             if r.now.zone != up.zone { r.close_part() }
             r.now = up
@@ -1018,7 +1095,7 @@ pub fn read_rtf(b: [u8]) -> Doc fails { BadFile } {
                     let v = hex2(b[i], b[i + 1])
                     i += 2
                     if r.skip > 0 { r.skip -= 1 } else { r.char(from_page(v, r.now.page)) }
-                } else if e == '*' { star = true } else if e == '~' { r.char(0xA0) } else if e == '_' { r.char('-') } else if e == '\n' || e == '\r' { if r.now.dest == Dest.Text { r.end_para(false) } } else if e != '-' {
+                } else if e == '*' { star = true } else if e == '~' { r.char(0xA0) } else if e == '_' { r.char(0x2011) } else if e == '\n' || e == '\r' { if r.now.dest == Dest.Text { r.end_para(false) } } else if e != '-' {
                     if r.skip > 0 { r.skip -= 1 } else { r.char(e.to_u32()) }
                 }
                 continue
@@ -1051,7 +1128,8 @@ pub fn read_rtf(b: [u8]) -> Doc fails { BadFile } {
     r.now.zone = BODY
     if r.b.cur.text.len() > 0 { r.end_para(false) }
     r.end_table()
-    if r.brk { r.b.d.paras.push(Para.empty(PFmt { brk: 1, ..PLAIN }, 0)) }
+    if r.brk != 0 { r.b.d.paras.push(Para.empty(PFmt { brk: r.brk, ..PLAIN }, 0)) }
+    if r.about[0] != "" || r.about[1] != "" || r.about[2] != "" { r.b.d.page.about = r.b.d.word_no("${r.about[0]}\n${r.about[1]}\n${r.about[2]}") }
     r.sects.push((r.b.d.paras.len(), r.b.d.page, r.goes_on))
     r.b.d.paras.append_move(std.mem.replace(mut r.parts, []))
     r.b.d.set_sections(std.mem.replace(mut r.sects, []))

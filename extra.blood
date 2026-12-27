@@ -1,0 +1,580 @@
+/// Page marks, captions, bookmarks, letters made from a list, comparing files, and choosing pages.
+namespace writer
+
+pub const W_WATER: u32 = 8300
+pub const W_LINE_NOS: u32 = 8301
+pub const W_LINES0: u32 = 8302
+pub const W_KEEP_NEXT: u32 = 8305
+pub const W_KEEP_LINES: u32 = 8306
+pub const W_COL_BREAK: u32 = 8307
+pub const W_SMALL: u32 = 8308
+pub const W_CAPS: u32 = 8309
+pub const W_WIDE: u32 = 8310
+pub const W_WIDE0: u32 = 8311
+pub const W_CAPTION: u32 = 8316
+pub const W_CAPTION0: u32 = 8317
+pub const W_FIGURES: u32 = 8319
+pub const W_PLACE: u32 = 8320
+pub const W_NO_PLACE: u32 = 8321
+pub const W_ABOUT: u32 = 8322
+pub const W_HARD_DASH: u32 = 8323
+pub const W_COMPARE: u32 = 8324
+pub const W_LETTERS: u32 = 8325
+pub const W_LETTERS_GO: u32 = 8326
+pub const W_LETTERS_LIST: u32 = 8327
+pub const W_LINES_OK: u32 = 8328
+pub const W_THIS_PAGE: u32 = 8329
+pub const W_PART: u32 = 8330
+pub const W_NAME0: u32 = 8331
+pub const W_GO0: u32 = 8361
+
+/// Space between letters to choose from, in twips.
+priv const WIDTHS: [i32; 4] = [0, 20, 60, -10]
+
+// ---- Captions --------------------------------------------------------------------------------
+
+/// The word a caption starts with, and where its number stands.
+pub fn caption_at(p: Para) -> Option<(u64, u64, str)> {
+    if p.f.head != 8 { return .None }
+    for w in ["Figure", "Table"] {
+        let i = w.len() + 1
+        if !p.matches(0, to16("$w "), true) { continue }
+        let e = i
+        while e < p.text.len() && p.text[e] >= '0' && p.text[e] <= '9' { e += 1 }
+        if e > i { return .Some((i, e, w.clone())) }
+    }
+    .None
+}
+
+/// Puts `with` in place of units `from` to `to`, in the look of the first one.
+priv fn Para.swap(mut p: Para, from: u64, to: u64, with: [u16]) {
+    if from >= to { return }
+    let id = p.st[from]
+    let _ = splice<u16>(mut p.text, from, to - from, with.to_vec())
+    let _ = splice<u16>(mut p.st, from, to - from, Vec.filled(with.len(), id))
+}
+
+/// Counts the captions anew, as part of the last step.
+pub fn Doc.number_captions(mut d: Doc) {
+    let count: [u32; 2] = [0, 0]
+    for p in 0..d.body() {
+        let .Some(c) = caption_at(d.paras[p]) else { continue }
+        let k: u64 = if c.2 == "Figure" { 0 } else { 1 }
+        count[k] += 1
+        let no = to16("${count[k]}")
+        if d.paras[p].text.view_of()[c.0..c.1].to_vec() == no { continue }
+        let sel = d.sel
+        for s in [0u32, 1] {
+            let at = if s == 0 { sel.a } else { sel.b }
+            if at.p != p || at.i < c.1 { continue }
+            at.i = at.i + no.len() - (c.1 - c.0)
+            if s == 0 { sel.a = at } else { sel.b = at }
+        }
+        d.open(p, 1, .Other)
+        d.paras[p].swap(c.0, c.1, no)
+        d.close(p, 1, 1, sel)
+        d.join_edit()
+    }
+}
+
+/// Starts a numbered caption under the caret's picture, line or table.
+pub fn Doc.add_caption(mut d: Doc, word: str) -> bool {
+    let p = d.sel.hi().p
+    let f = d.paras[p].f
+    if f.zone != BODY { return false }
+    let at = p + 1
+    if f.table != 0 { at = d.table_span(p).1 }
+    let id = d.style_id(head_look(8, d.styles[0]))
+    let t = to16("$word 1: ")
+    let n = t.len()
+    let align = if f.table != 0 { LEFT } else { f.align }
+    let one = Para { st: Vec.filled(n, id), text: move t, end: id, f: PFmt { head: 8, align, sect: f.sect } }
+    // An empty line becomes the caption itself.
+    let own = f.table == 0 && d.paras[p].text.len() == 0
+    let from = if own || f.table == 0 { p } else { at }
+    let count: u64 = if own || f.table == 0 { 1 } else { 0 }
+    d.open(from, count, .Other)
+    if own {
+        one.f.brk = f.brk
+        d.paras[p] = move one
+        at = p
+    } else {
+        if f.table == 0 { d.paras[p].f.keep |= 1 }
+        let _ = splice<Para>(mut d.paras, at, 0, [move one])
+    }
+    d.close(from, count, if own { 1 } else { count + 1 }, caret_at(Pos { p: at, i: n }))
+    d.number_captions()
+    true
+}
+
+// ---- Bookmarks -------------------------------------------------------------------------------
+
+/// Names the caret's paragraph, or takes its name away when `name` is empty. A name used before moves
+/// here.
+pub fn Doc.set_place(mut d: Doc, name: str) -> bool {
+    let at = d.sel.lo().p
+    if d.paras[at].f.zone != BODY { return false }
+    let no = d.word_no(name)
+    let sel = d.sel
+    let first = true
+    for p in 0..d.body() {
+        let to = if p == at { no } else if d.paras[p].f.place == no { 0 } else { d.paras[p].f.place }
+        if d.paras[p].f.place == to { continue }
+        d.open(p, 1, .Other)
+        d.paras[p].f.place = to
+        d.close(p, 1, 1, sel)
+        if !first { d.join_edit() }
+        first = false
+    }
+    true
+}
+
+/// The bookmarks in the order of the text: paragraph and name.
+pub fn Doc.places(d: Doc) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for p in 0..d.body() { if d.paras[p].f.place != 0 && out.len() < 38 { out.push((p, d.word(d.paras[p].f.place))) } }
+    out
+}
+
+// ---- Letters from a list ---------------------------------------------------------------------
+
+/// The rows of the first table in a file, as words.
+pub fn Doc.first_list(d: Doc) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let t: u32 = 0
+    for p in 0..d.body() {
+        let f = d.paras[p].f
+        if f.table == 0 || (t != 0 && f.table != t) { if t == 0 { continue } else { break } }
+        t = f.table
+        while out.len() <= f.row.to_u64() { out.push([]) }
+        let r = f.row.to_u64()
+        while out[r].len() <= f.col.to_u64() { out[r].push("") }
+        let s = from16(d.paras[p].text).trim().clone()
+        let k = f.col.to_u64()
+        out[r][k] = if out[r][k] == "" { s } else { "${out[r][k]} $s" }
+    }
+    out
+}
+
+/// Fills the places of a letter, written «Name», with a row's values.
+priv fn Para.fill(mut p: Para, heads: Vec<str>, row: Vec<str>) -> u64 {
+    let hits: u64 = 0
+    for k in 0..heads.len() {
+        if heads[k] == "" { continue }
+        let what = to16("«${heads[k]}»")
+        let with = to16(if k < row.len() { row[k] } else { "" })
+        let i: u64 = 0
+        while i + what.len() <= p.text.len() {
+            if !p.matches(i, what, false) {
+                i += 1
+                continue
+            }
+            p.end = p.st[i]
+            p.swap(i, i + what.len(), with)
+            i += with.len()
+            hits += 1
+        }
+    }
+    hits
+}
+
+/// Writes the text once for every row under the headings, each on a new page. Returns how many
+/// letters there are, or 0 when the text has no place for a value.
+pub fn Doc.make_letters(mut d: Doc, list: Vec<Vec<str>>) -> u64 {
+    if list.len() < 2 { return 0 }
+    let n = d.body()
+    let out: Vec<Para> = []
+    let (made, hits) = (0u64, 0u64)
+    for r in 1..list.len() {
+        if std.text.join(list[r], "") == "" { continue }
+        let shift = d.next_table
+        let top: u32 = shift
+        for p in 0..n {
+            let q = d.paras[p].clone()
+            hits += q.fill(list[0], list[r])
+            if made > 0 {
+                q.f.place = 0
+                // A footnote belongs to one place only.
+                q.drop_notes(d)
+                if q.f.table != 0 {
+                    q.f.table += shift
+                    top = std.num.max(top, q.f.table + 1)
+                }
+                if p == 0 {
+                    if q.f.table != 0 { out.push(Para.empty(PFmt { brk: 1, after: 0, sect: q.f.sect }, q.end)) } else { q.f.brk = 1 }
+                }
+            }
+            out.push(move q)
+        }
+        d.next_table = top
+        made += 1
+        if hits == 0 { return 0 }
+    }
+    if made > 0 { d.swap_paras(0, n, move out, caret_at(Pos {})) }
+    made
+}
+
+// ---- Comparing -------------------------------------------------------------------------------
+
+/// How `a` becomes `b`: 0 the same in both, 1 only in `a`, 2 only in `b`, with the place in each.
+pub fn differences(a: Vec<u64>, b: Vec<u64>) -> Vec<(u32, u64, u64)> {
+    let out: Vec<(u32, u64, u64)> = []
+    let (s, x, y) = (0u64, a.len(), b.len())
+    while s < x && s < y && a[s] == b[s] {
+        out.push((0, s, s))
+        s += 1
+    }
+    let tail: u64 = 0
+    while x > s && y > s && a[x - 1] == b[y - 1] {
+        x -= 1
+        y -= 1
+        tail += 1
+    }
+    let (n, m) = (x - s, y - s)
+    // The longest run of things in both, unless the files are too long to work it out.
+    let most: Vec<u32> = if n > 0 && m > 0 && n * m <= 16000000 { Vec.filled((n + 1) * (m + 1), 0) } else { [] }
+    if most.len() > 0 {
+        let i = n
+        while i > 0 {
+            i -= 1
+            let j = m
+            while j > 0 {
+                j -= 1
+                most[i * (m + 1) + j] = if a[s + i] == b[s + j] { most[(i + 1) * (m + 1) + j + 1] + 1 } else { std.num.max(most[(i + 1) * (m + 1) + j], most[i * (m + 1) + j + 1]) }
+            }
+        }
+    }
+    let (i, j) = (0u64, 0u64)
+    while i < n || j < m {
+        if i < n && j < m && most.len() > 0 && a[s + i] == b[s + j] {
+            out.push((0, s + i, s + j))
+            i += 1
+            j += 1
+        } else if i < n && (j == m || most.len() == 0 || most[(i + 1) * (m + 1) + j] >= most[i * (m + 1) + j + 1]) {
+            out.push((1, s + i, s + j))
+            i += 1
+        } else {
+            out.push((2, s + i, s + j))
+            j += 1
+        }
+    }
+    for k in 0..tail { out.push((0, x + k, y + k)) }
+    out
+}
+
+priv fn key_of(t: [u16]) -> u64 {
+    let h: u64 = 1469598103934665603
+    for c in t { h = ((h ^ c.to_u64()) & 0xFFFFFFFFFFF) * 1048583 }
+    h
+}
+
+/// Where each word, gap and sign of a paragraph ends, and a number for each.
+priv fn Para.bits(p: Para) -> (Vec<u64>, Vec<u64>) {
+    let ends: Vec<u64> = [0]
+    let keys: Vec<u64> = []
+    let n = p.text.len()
+    for i in 1..n + 1 {
+        if i < n && char_class(p.text[i]) == char_class(p.text[i - 1]) && char_class(p.text[i]) == 1 { continue }
+        keys.push(key_of(p.text.view_of()[ends[ends.len() - 1]..i]))
+        ends.push(i)
+    }
+    (move ends, move keys)
+}
+
+/// Marks what was written since `old`: new words green, words that are gone red and struck through.
+/// Returns how many places differ.
+pub fn Doc.show_changes(mut d: Doc, old: Doc) -> u64 {
+    let (n, m) = (old.body(), d.body())
+    let a: Vec<u64> = []
+    let b: Vec<u64> = []
+    for p in 0..n { a.push(key_of(old.paras[p].text)) }
+    for p in 0..m { b.push(key_of(d.paras[p].text)) }
+    let ops = differences(a, b)
+    let out: Vec<Para> = []
+    let hits: u64 = 0
+    let k: u64 = 0
+    while k < ops.len() {
+        if ops[k].0 == 0 {
+            out.push(d.paras[ops[k].2].clone())
+            k += 1
+            continue
+        }
+        // Lines that changed side by side are compared word by word.
+        let gone: Vec<u64> = []
+        let new: Vec<u64> = []
+        while k < ops.len() && ops[k].0 != 0 {
+            if ops[k].0 == 1 { gone.push(ops[k].1) } else { new.push(ops[k].2) }
+            k += 1
+        }
+        for i in 0..std.num.max(gone.len(), new.len()) {
+            if i < new.len() {
+                let q = d.paras[new[i]].clone()
+                if i < gone.len() { q = d.mixed(old.paras[gone[i]], q) } else { for j in 0..q.st.len() { q.st[j] = d.changed(q.st[j], false) } }
+                if q.text.len() > 0 { hits += 1 }
+                out.push(move q)
+            } else {
+                let t = old.paras[gone[i]].text.clone()
+                let q = Para.empty(PFmt {}, 0)
+                let id = d.changed(0, true)
+                for c in t { if c != OBJ {
+                    q.text.push(c)
+                    q.st.push(id)
+                } }
+                if q.text.len() == 0 { continue }
+                // Inside a table a line goes into the cell before it.
+                if out.len() > 0 && new.len() + k < d.paras.len() {
+                    let f = out[out.len() - 1].f
+                    if f.table != 0 && k < ops.len() && d.paras[ops[k].2].f.table == f.table { q.f = q.f.in_cell_of(f) }
+                }
+                hits += 1
+                out.push(move q)
+            }
+        }
+    }
+    if hits > 0 { d.swap_paras(0, m, move out, caret_at(Pos {})) }
+    hits
+}
+
+priv fn Doc.changed(mut d: Doc, id: u16, gone: bool) -> u16 {
+    let s = d.style(id)
+    if s.pic != 0 || s.note != 0 || s.field != 0 { return id }
+    d.style_id(if gone { Style { color: 0xC00000, flags: (s.flags & ~UNDERLINE) | STRIKE, ..s } } else { Style { color: 0x1B7F3B, flags: s.flags | UNDERLINE, ..s } })
+}
+
+/// `q` with the words of `was` that it lost, marked.
+priv fn Doc.mixed(mut d: Doc, was: Para, q: Para) -> Para {
+    let (e1, k1) = was.bits()
+    let (e2, k2) = q.bits()
+    let out = Para.empty(q.f, q.end)
+    for op in differences(k1, k2) {
+        if op.0 == 1 {
+            let near = d.changed(if out.st.len() > 0 { out.st[out.st.len() - 1] } else if q.st.len() > 0 { q.st[0] } else { q.end }, true)
+            for i in e1[op.1]..e1[op.1 + 1] { if was.text[i] != OBJ {
+                out.text.push(was.text[i])
+                out.st.push(if d.style(near).pic != 0 || d.style(near).note != 0 || d.style(near).field != 0 { q.end } else { near })
+            } }
+        } else {
+            for i in e2[op.2]..e2[op.2 + 1] {
+                out.text.push(q.text[i])
+                let id = if op.0 == 2 { d.changed(q.st[i], false) } else { q.st[i] }
+                out.st.push(id)
+            }
+        }
+    }
+    out
+}
+
+// ---- Commands --------------------------------------------------------------------------------
+
+/// Opens a dialog with text boxes for command `what`.
+priv fn App.ask_lines(mut a: App, what: u32, title: str, ok: str, says: Vec<str>, was: Vec<str>) needs { Win } {
+    a.ask_for(what, title, says, was)
+    a.dialog.buttons = [(W_LINES_OK, ok.clone()), (C_CANCEL, "Cancel")]
+}
+
+/// Asks which pages go into the PDF, before asking for its name.
+pub fn App.ask_pdf(mut a: App) needs { Win, Measure } {
+    a.settle()
+    a.ask_lines(C_PDF, "Export as PDF", "Choose a name…", ["Pages, such as 1-3, 5 (empty for the whole document)"], [])
+    a.dialog.buttons.push((W_THIS_PAGE, "This page"))
+    if !a.d.sel.is_empty() { a.dialog.buttons.push((W_PART, "Selected text")) }
+}
+
+/// The selected text laid out by itself, as a PDF file.
+pub fn App.part_pdf(mut a: App) -> Vec<u8> needs { Win, Measure } {
+    let ps = a.d.copy_sel()
+    // The rest steps aside while the pages are drawn.
+    let all = std.mem.replace(mut a.d.paras, [])
+    let sel = a.d.sel
+    for q in all { if q.f.zone == NOTE { ps.push(q.clone()) } }
+    if ps[0].f.brk != 0 { ps[0].f.brk = 0 }
+    a.d.paras = move ps
+    let end = a.d.body() - 1
+    if a.d.paras[end].f.table != 0 { let _ = splice<Para>(mut a.d.paras, end + 1, 0, [Para.empty(PFmt { sect: a.d.paras[end].f.sect }, 0)]) }
+    a.d.sel = Sel {}
+    a.l.reset(a.d)
+    let out = a.make_pdf([])
+    a.d.paras = move all
+    a.d.sel = sel
+    a.l.reset(a.d)
+    a.l.update(mut a.d)
+    out
+}
+
+priv fn App.say(mut a: App, s: str) needs { Win } {
+    a.note = s.clone()
+    a.repaint()
+}
+
+/// Chooses a file for command `what`.
+priv fn App.pick_file(mut a: App, what: u32, title: str) needs { All } {
+    a.insert_file = true
+    a.browse(title, false, false)
+    a.pick_for = what
+}
+
+/// The file chosen for one of the commands here.
+pub fn App.picked_file(mut a: App, what: u32, path: str) needs { All } {
+    let .Some(bytes) = a.fetch_file(path) else { return }
+    let .Some(got) = a.read_doc(path, bytes) else { return }
+    if what == W_COMPARE {
+        let n = a.d.show_changes(got.0)
+        if n == 0 {
+            a.say("The words are the same in both files")
+            return
+        }
+        // The marked text is a paper of its own; the file on disk stays as it is.
+        a.path = ""
+        a.edited()
+        a.say("$n ${if n == 1 { "place differs" } else { "places differ" }}: green was added since that file, red was taken out. Undo takes the marks off")
+        return
+    }
+    let list = got.0.first_list()
+    if list.len() < 2 {
+        a.warn("No list in this file", "Choose a CSV file, or a document with a table. The first row holds the names of the columns, and each row below it makes one letter.")
+        return
+    }
+    a.list = move list
+    a.letters_menu()
+}
+
+priv fn App.letters_menu(mut a: App) needs { Win, Measure } {
+    let (x, y) = a.menu_spot(W_LETTERS)
+    let m: Vec<(u32, u64, str)> = [(0, 0, "Click a name to put it at the caret")]
+    for i in 0..std.num.min(a.list[0].len(), 30) { if a.list[0][i] != "" { m.push((W_NAME0 + i.to_u32(), I_INSERT, "«${a.list[0][i]}»")) } }
+    let n = a.list.len() - 1
+    m.append_move([(0, 0, ""), (W_LETTERS_GO, I_LETTERS, "Make the letters ($n)"), (W_LETTERS_LIST, I_OPEN, "Take another list…")])
+    a.open_menu(x, y, 260, 0, move m)
+}
+
+priv fn App.lines_said(mut a: App) needs { All } {
+    let what = a.dialog.what
+    let t: Vec<str> = []
+    for i in 0..3u64 { t.push(from16(a.fields[F_A.to_u64() + i].t).trim().clone()) }
+    if what == C_PDF {
+        let pages = a.l.pages.to_u32()
+        a.pdf_pages = []
+        if t[0] != "" {
+            let .Some(l) = page_list(t[0], pages) else {
+                a.dialog.title = if pages == 1 { "There is only page 1" } else { "Pages go from 1 to $pages, such as 1-3, 5" }
+                a.type_into(F_A)
+                return
+            }
+            a.pdf_pages = move l
+        }
+        a.close_dialog()
+        a.pdf_part = false
+        a.pdf_out = true
+        a.ask_name("Export as PDF")
+        return
+    }
+    a.close_dialog()
+    match what {
+        W_WATER => a.set_page(Page { water: a.d.word_no(t[0]), ..a.here() })
+        W_ABOUT => a.set_page(Page { about: if t[0] == "" && t[1] == "" && t[2] == "" { 0 } else { a.d.word_no("${t[0]}\n${t[1]}\n${t[2]}") }, ..a.here() })
+        W_PLACE => {
+            let _ = a.d.set_place(t[0])
+            a.edited()
+        }
+        _ => {}
+    }
+}
+
+/// Runs the commands of this file. False when it is not one of them.
+pub fn App.extra_run(mut a: App, id: u32) -> bool needs { All } {
+    if id < W_WATER || id >= W_WATER + 100 { return false }
+    a.menu_open = false
+    let f = a.d.paras[a.d.sel.lo().p].f
+    let body = f.zone == BODY
+    match id {
+        W_LINES_OK => a.lines_said()
+        W_THIS_PAGE | W_PART => {
+            a.pdf_part = id == W_PART
+            a.pdf_pages = [a.leaf().to_u32()]
+            a.close_dialog()
+            a.pdf_out = true
+            a.ask_name("Export as PDF")
+        }
+        W_WATER => a.ask_lines(id, "Watermark", "Show it", ["Words across every page, such as DRAFT (empty for none)"], [a.d.word(a.d.page.water)])
+        W_ABOUT => {
+            let was = pieces(a.d.word(a.d.page.about), '\n')
+            a.ask_lines(id, "About this document", "Keep", ["Title", "Author", "Subject"], was)
+        }
+        W_LINE_NOS => {
+            let (x, y) = a.menu_spot(id)
+            a.open_menu(x, y, 240, 0, [(W_LINES0, 0, "No line numbers"), (W_LINES0 + 1, 0, "Count each page from 1"), (W_LINES0 + 2, 0, "Count the whole document")])
+        }
+        W_KEEP_NEXT => if body && f.head >= 1 && f.head <= 3 { a.say("A heading always stays with the text after it") } else { a.para_op(.Keep(1)) }
+        W_KEEP_LINES => a.para_op(.Keep(2))
+        W_COL_BREAK => {
+            let ok = a.d.page_break(2)
+            a.edited()
+            if !ok { a.say("A new column cannot start here") } else if a.here().cols < 2 { a.say("With one column on the page, a new column is a new page") }
+        }
+        W_SMALL => a.flag_key(SMALL)
+        W_CAPS => a.flag_key(CAPS)
+        W_WIDE => {
+            let (x, y) = a.menu_spot(id)
+            a.open_menu(x, y, 210, 0, [(W_WIDE0, 0, "Letters as usual"), (W_WIDE0 + 1, 0, "A little apart"), (W_WIDE0 + 2, 0, "Far apart"), (W_WIDE0 + 3, 0, "Closer together")])
+        }
+        W_CAPTION => {
+            let (x, y) = a.menu_spot(id)
+            a.open_menu(x, y, 200, 0, [(W_CAPTION0, I_PICTURE, "Figure 1: …"), (W_CAPTION0 + 1, I_TABLE, "Table 1: …")])
+        }
+        W_CAPTION0 | 8318 => {
+            let ok = a.d.add_caption(if id == W_CAPTION0 { "Figure" } else { "Table" })
+            a.edited()
+            if !ok { a.say("Captions go into the text itself") }
+        }
+        W_FIGURES => a.make_contents(true)
+        W_PLACE => {
+            if !body {
+                a.say("Bookmarks go into the text itself")
+                return true
+            }
+            let had = a.d.word(f.place)
+            let name = if had != "" { had } else {
+                let t = from16(a.d.paras[a.d.sel.lo().p].text)
+                t[..t.floor_char_boundary(std.num.min(t.len(), 30))].trim().clone()
+            }
+            a.ask_lines(id, "Bookmark", "Keep", ["Name of this place, listed on the Find tab"], [name])
+            if had != "" { a.dialog.buttons.push((W_NO_PLACE, "Remove")) }
+        }
+        W_NO_PLACE => {
+            a.close_dialog()
+            let _ = a.d.set_place("")
+            a.edited()
+        }
+        W_HARD_DASH => {
+            a.d.type_text([0x2011])
+            a.edited()
+        }
+        W_COMPARE => a.pick_file(id, "Compare with an older file")
+        W_LETTERS => if a.list.len() < 2 { a.pick_file(id, "Choose the list: a CSV file or a table") } else { a.letters_menu() }
+        W_LETTERS_LIST => a.pick_file(W_LETTERS, "Choose the list: a CSV file or a table")
+        W_LETTERS_GO => {
+            let n = a.d.make_letters(a.list)
+            if n == 0 {
+                a.say("Put at least one name from the list into the letter first")
+                return true
+            }
+            a.path = ""
+            a.edited()
+            a.say("$n ${if n == 1 { "letter" } else { "letters" }} made. Undo brings the first one back")
+        }
+        _ => {
+            if id >= W_LINES0 && id < W_LINES0 + 3 { a.set_page(Page { lines: id - W_LINES0, ..a.here() }) }
+            if id >= W_WIDE0 && id < W_WIDE0 + 4 { a.style_op(.Wide(WIDTHS[(id - W_WIDE0).to_u64()])) }
+            if id >= W_NAME0 && id < W_NAME0 + 30 && a.list.len() > 0 {
+                let i = (id - W_NAME0).to_u64()
+                if i < a.list[0].len() { a.type_words("«${a.list[0][i]}»") }
+            }
+            if id >= W_GO0 {
+                let l = a.d.places()
+                let i = (id - W_GO0).to_u64()
+                if i < l.len() { a.jump_to(l[i].0) }
+            }
+        }
+    }
+    true
+}

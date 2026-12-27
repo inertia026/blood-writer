@@ -1,0 +1,204 @@
+/// Tests of page marks, captions, bookmarks, letters made from a list and comparing.
+namespace writer
+
+/// A document with everything new in it.
+priv fn marked() -> Doc {
+    let d = with_lines("Report\nThe first part\nsecond column\nkept\nlast words")
+    d.sel = caret_at(Pos {})
+    assert d.set_place("The start & more")
+    d.sel = caret_at(Pos { p: 4, i: 0 })
+    assert d.set_place("ending")
+    pick(mut d, 1, 1)
+    d.restyle(.On(SMALL))
+    d.restyle(.Wide(20))
+    pick(mut d, 3, 3)
+    d.restyle(.On(CAPS))
+    d.restyle(.Wide(-10))
+    d.reformat(.Keep(1))
+    d.reformat(.Keep(2))
+    d.sel = caret_at(Pos { p: 2, i: 0 })
+    assert d.page_break(2)
+    d.type_text([0x2011])
+    d.sel = caret_at(Pos { p: 0, i: 0 })
+    assert d.add_caption("Figure")
+    d.type_text(to16("a view"))
+    let page = d.page
+    page.lines = 2
+    page.cols = 2
+    page.water = d.word_no("TOP <SECRET> é")
+    page.about = d.word_no("A title\nMe & yoü\n")
+    d.set_page(0, page)
+    d
+}
+
+priv fn same_marks(a: Doc, b: Doc) {
+    same_text(a, b)
+    for p in 0..a.body() {
+        let (x, y) = (a.paras[p].f, b.paras[p].f)
+        assert x.keep == y.keep && x.brk == y.brk && x.head == y.head
+        assert mark_name(a.word(x.place)) == mark_name(b.word(y.place))
+        for i in 0..a.paras[p].st.len() {
+            let (s, t) = (a.style(a.paras[p].st[i]), b.style(b.paras[p].st[i]))
+            assert s.flags == t.flags && s.wide == t.wide
+        }
+    }
+    assert a.page.lines == b.page.lines && a.word(a.page.water) == b.word(b.page.water) && a.word(a.page.about) == b.word(b.page.about)
+}
+
+priv fn same_text(a: Doc, b: Doc) { assert lines_of(a) == lines_of(b) }
+
+test "page marks, captions, bookmarks and letter looks survive DOCX and RTF" {
+    let d = marked()
+    assert lines_of(d) == "Report|Figure 1: a view|The first part|\u{2011}second column|kept|last words"
+    let e = try { read_docx(write_docx(d))? } catch { _ => Doc.blank() }
+    same_marks(d, e)
+    assert !e.lossy && e.paras.len() == d.paras.len()
+    same_marks(d, try { read_docx(write_docx(e))? } catch { _ => Doc.blank() })
+    let f = try { read_rtf(write_rtf(d, d.paras))? } catch { _ => Doc.blank() }
+    same_marks(d, f)
+    // A header of its own, and a first page without one, keep the watermark too.
+    d.sel = caret_at(Pos { p: d.open_zone(HEADER, 0), i: 0 })
+    d.type_text(to16("top"))
+    let page = d.page
+    page.plain = true
+    d.set_page(0, page)
+    let g = try { read_docx(write_docx(d))? } catch { _ => Doc.blank() }
+    assert g.word(g.page.water) == "TOP <SECRET> é" && !g.lossy
+    let s = g.part_span(HEADER, 0)
+    assert s.1 == s.0 + 1 && from16(g.paras[s.0].text) == "top"
+    while d.undo_step() {}
+    assert d.page.water == 0 && d.page.about == 0 && lines_of(d) == ""
+}
+
+test "captions count themselves" {
+    let d = with_lines("one\ntwo\nthree")
+    d.sel = caret_at(Pos { p: 2, i: 0 })
+    assert d.add_caption("Figure")
+    d.sel = caret_at(Pos { p: 1, i: 0 })
+    assert d.add_caption("Table")
+    d.sel = caret_at(Pos { p: 0, i: 0 })
+    assert d.add_caption("Figure")
+    assert lines_of(d) == "one|Figure 1: |two|Table 1: |three|Figure 2: "
+    assert d.sel.b == Pos { p: 1, i: 10 }
+    assert d.undo_step()
+    assert lines_of(d) == "one|two|Table 1: |three|Figure 1: "
+    d.set_contents(true, [(4, to16("Figure 1"), 1)])
+    d.sel = caret_at(Pos {})
+    d.set_contents(false, [(1, to16("Heading"), 1)])
+    let shape: Vec<u32> = []
+    for p in 0..d.body() { shape.push(d.paras[p].f.toc) }
+    d.set_contents(true, [(4, to16("Figure 1"), 1), (4, to16("Table 1"), 2)])
+    let e = try { read_docx(write_docx(d))? } catch { _ => Doc.blank() }
+    let (four, one) = (0u32, 0u32)
+    for p in 0..e.body() {
+        assert e.paras[p].f.toc == d.paras[p].f.toc
+        if e.paras[p].f.toc == 4 { four += 1 }
+        if e.paras[p].f.toc == 1 { one += 1 }
+    }
+    assert four == 2 && one == 1
+}
+
+test "bookmarks move, go and stay with their words" {
+    let d = with_lines("one\ntwo\nthree")
+    d.sel = caret_at(Pos { p: 1, i: 2 })
+    assert d.set_place("here")
+    d.newline()
+    assert d.places().len() == 1 && d.places()[0].0 == 1
+    d.sel = caret_at(Pos { p: 1, i: 0 })
+    d.newline()
+    assert d.places().len() == 1 && d.places()[0].0 == 2
+    pick(mut d, 2, 2)
+    let _ = d.double_paras()
+    assert d.places().len() == 1
+    d.sel = caret_at(Pos { p: 0, i: 0 })
+    assert d.set_place("here")
+    assert d.places().len() == 1 && d.places()[0].0 == 0
+    assert d.undo_step()
+    assert d.places()[0].0 == 2
+    d.sel = caret_at(Pos { p: 2, i: 0 })
+    assert d.set_place("")
+    assert d.places().len() == 0
+}
+
+test "a list becomes letters" {
+    let list = with_lines("Name\tTown\nAnn\tLahore\n\t\nBob\t")
+    pick(mut list, 0, 3)
+    assert list.to_table()
+    let rows = list.first_list()
+    assert rows.len() == 4 && rows[1][1] == "Lahore"
+    let d = with_lines("Dear «Name»,\ncome to «town» «Other»")
+    assert d.make_letters(rows) == 2
+    assert lines_of(d) == "Dear Ann,|come to Lahore «Other»|Dear Bob,|come to  «Other»"
+    assert d.paras[2].f.brk == 1 && d.paras[0].f.brk == 0
+    assert d.undo_step()
+    assert lines_of(d) == "Dear «Name»,|come to «town» «Other»"
+    let e = with_lines("nothing here")
+    assert e.make_letters(rows) == 0
+}
+
+test "comparing marks what changed" {
+    let old = with_lines("same line\nthe cat sat here\ngone\nend")
+    let d = with_lines("same line\nthe dog sat here\nend\nnew at the end")
+    assert d.show_changes(old) == 3
+    assert lines_of(d) == "same line|the catdog sat here|gone|end|new at the end"
+    let s = d.style(d.paras[1].st[4])
+    assert s.flags & STRIKE != 0
+    assert d.style(d.paras[1].st[7]).flags & UNDERLINE != 0 && d.style(d.paras[1].st[0]).flags == 0
+    assert d.undo_step()
+    assert lines_of(d) == "same line|the dog sat here|end|new at the end"
+    let same = d.clone_paras()
+    assert d.show_changes(with_lines("same line\nthe dog sat here\nend\nnew at the end")) == 0
+    assert same == d.paras.len()
+}
+
+priv fn Doc.clone_paras(d: Doc) -> u64 { d.paras.len() }
+
+test "headings and kept lines move to the next page together" {
+    provide { Measure.Fixed } {
+        let d = with_lines(repeat("line\n", 200))
+        let l = Layout.new()
+        l.update(mut d)
+        let p: u64 = 1
+        while l.page_at(l.pl[p].lines[0].y) == 0 { p += 1 }
+        // The last line of page one as a heading goes over with what follows it.
+        d.sel = caret_at(Pos { p: p - 1, i: 0 })
+        d.reformat(.Keep(1))
+        l.update(mut d)
+        assert l.page_at(l.pl[p - 1].lines[0].y) == 1 && l.page_at(l.pl[p - 2].lines[0].y) == 0
+        assert d.undo_step()
+        d.insert_plain(to16(repeat("many words on several lines ", 20)))
+        l.update(mut d)
+        let n = l.pl[p - 1].lines.len()
+        assert n > 2 && l.page_at(l.pl[p - 1].lines[0].y) == 0 && l.page_at(l.pl[p - 1].lines[n - 1].y) == 1
+        d.reformat(.Keep(2))
+        l.update(mut d)
+        assert l.page_at(l.pl[p - 1].lines[0].y) == 1
+        // Everything kept with everything still fills the pages.
+        d.sel = Sel { a: Pos {}, b: d.end() }
+        d.reformat(.Keep(1))
+        l.update(mut d)
+        assert l.page_at(l.pl[0].lines[0].y) == 0 && l.pages < 12
+        d.page.cols = 2
+        d.sel = caret_at(Pos { p: 3, i: 0 })
+        assert d.page_break(2)
+        l.reset(d)
+        l.update(mut d)
+        assert l.pl[3].lines[0].y == l.pl[0].lines[0].y && l.pl[3].lines[0].cx > 0
+    }
+}
+
+test "capitals and letter spacing change the width" {
+    provide { Measure.Fixed } {
+        let (d, l) = laid("word")
+        let w = l.xs(d, 0, 0)[4]
+        d.sel = Sel { a: Pos {}, b: d.end() }
+        d.restyle(.Wide(20))
+        l.update(mut d)
+        assert l.xs(d, 0, 0)[4] == w + 80
+        d.restyle(.On(SMALL))
+        l.update(mut d)
+        assert l.xs(d, 0, 0)[4] < w + 80
+        d.restyle(.On(CAPS))
+        assert d.style(d.paras[0].st[0]).flags == CAPS
+    }
+}
