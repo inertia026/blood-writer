@@ -1,0 +1,910 @@
+/// Follows the drawing commands of a page.
+namespace writer
+
+/// What a page has or takes from the group it is in.
+pub fn Sheaf.handed(mut s: Sheaf, page: u64, key: str) -> u64 {
+    let x = page
+    for _ in 0..40u32 {
+        let v = s.get(x, key)
+        if v != 0 { return v }
+        x = s.get(x, "Parent")
+        if x == 0 { break }
+    }
+    0
+}
+
+/// The part of the page that shows: left, bottom, right, top.
+pub fn Sheaf.page_box(mut s: Sheaf, page: u64) -> (f64, f64, f64, f64) {
+    let m = s.numbers(s.handed(page, "MediaBox"))
+    let c = s.numbers(s.handed(page, "CropBox"))
+    if m.len() != 4 || m[0] == m[2] || m[1] == m[3] { m = [0.0, 0.0, 612.0, 792.0] }
+    let o = (std.f64.min(m[0], m[2]), std.f64.min(m[1], m[3]), std.f64.max(m[0], m[2]), std.f64.max(m[1], m[3]))
+    if c.len() == 4 {
+        let q = (std.f64.max(o.0, std.f64.min(c[0], c[2])), std.f64.max(o.1, std.f64.min(c[1], c[3])), std.f64.min(o.2, std.f64.max(c[0], c[2])), std.f64.min(o.3, std.f64.max(c[1], c[3])))
+        if q.2 - q.0 >= 1.0 && q.3 - q.1 >= 1.0 { o = q }
+    }
+    // Sizes no paper has come from damaged files.
+    if o.2 - o.0 > 20000.0 || o.3 - o.1 > 20000.0 || o.2 - o.0 < 1.0 || o.3 - o.1 < 1.0 { (0.0, 0.0, 612.0, 792.0) } else { o }
+}
+
+/// Quarter turns to the right the page is shown with.
+pub fn Sheaf.page_turn(mut s: Sheaf, page: u64) -> u32 {
+    let v = s.t.nodes[s.handed(page, "Rotate")].n
+    let q = std.f64.to_i32_sat(v / 90.0) % 4
+    (if q < 0 { q + 4 } else { q }).to_u32()
+}
+
+/// Takes places on a page to dots, with the top left corner of the shown page at 0, 0.
+pub fn page_shift(q: (f64, f64, f64, f64), turn: u32, k: f64) -> Shift {
+    match turn & 3 {
+        0 => Shift { a: k, b: 0.0, c: 0.0, d: -k, x: -q.0 * k, y: q.3 * k }
+        1 => Shift { a: 0.0, b: k, c: k, d: 0.0, x: -q.1 * k, y: -q.0 * k }
+        2 => Shift { a: -k, b: 0.0, c: 0.0, d: k, x: q.2 * k, y: -q.1 * k }
+        _ => Shift { a: 0.0, b: -k, c: -k, d: 0.0, x: q.3 * k, y: q.2 * k }
+    }
+}
+
+/// All drawing commands of a page.
+pub fn Sheaf.page_words(mut s: Sheaf, page: u64) -> Vec<u8> {
+    let o: Vec<u8> = []
+    for x in s.items(s.get(page, "Contents")) {
+        o.push_bytes(s.data(x))
+        o.push(10)
+    }
+    o
+}
+
+/// Draws a page on a white board of `w` by `h` dots.
+pub fn Easel.page(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, page: u64, to: Shift, w: i32, h: i32) needs { Measure } {
+    a.w = w
+    a.h = h
+    a.px = if a.blind { [] } else { Vec.filled(w.to_u64() * h.to_u64(), 0xFFFFFF) }
+    a.masks.truncate(1)
+    a.softs.truncate(1)
+    a.dashes.truncate(1)
+    a.soft_from = (0, 0.0, 0.0)
+    a.marks = []
+    a.things = []
+    a.shows = 0
+    a.doing = 0
+    a.steps = 0
+    a.hush = false
+    a.fixed = false
+    a.home = to.back()
+    if a.seen_dots > 40000000 {
+        a.seen = []
+        a.seen_dots = 0
+    }
+    let g = Brush { m: to, clip: Rect { l: 0, t: 0, r: w, b: h } }
+    let d = s.page_words(page)
+    let res = s.handed(page, "Resources")
+    a.run(mut s, mut fonts, d, res, g, 0)
+    a.hush = false
+    a.own_shows = a.shows
+    if a.noting { return }
+    // Notes and form fields have drawings of their own.
+    for n in s.items(s.get(page, "Annots")) {
+        let flags = count_of(s.num(n, "F"))
+        if flags & 2 != 0 || flags & 32 != 0 || s.text(s.get(n, "Subtype")) == "Popup" { continue }
+        let look = s.get(s.get(n, "AP"), "N")
+        if s.kind(look) == Sort.Dict {
+            let state = s.text(s.get(n, "AS"))
+            look = if state == "" { 0 } else { s.get(look, state) }
+        }
+        if s.kind(look) != Sort.Stream { continue }
+        let r = s.numbers(s.get(n, "Rect"))
+        let b = s.numbers(s.get(look, "BBox"))
+        if r.len() != 4 || b.len() != 4 { continue }
+        let m = shift_of(s.numbers(s.get(look, "Matrix")))
+        let (x0, y0, x1, y1) = (1000000000.0f64, 1000000000.0f64, -1000000000.0f64, -1000000000.0f64)
+        for c in [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])] {
+            let q = m.at(c.0, c.1)
+            x0 = std.f64.min(x0, q.0)
+            x1 = std.f64.max(x1, q.0)
+            y0 = std.f64.min(y0, q.1)
+            y1 = std.f64.max(y1, q.1)
+        }
+        if x1 <= x0 || y1 <= y0 { continue }
+        let (kx, ky) = (std.f64.abs(r[2] - r[0]) / (x1 - x0), std.f64.abs(r[3] - r[1]) / (y1 - y0))
+        let fit = Shift { a: kx, b: 0.0, c: 0.0, d: ky, x: std.f64.min(r[0], r[2]) - x0 * kx, y: std.f64.min(r[1], r[3]) - y0 * ky }
+        a.form(mut s, mut fonts, look, 0, Brush { m: fit.then(to), ..g }, 1)
+    }
+}
+
+/// Runs a form: a drawing kept apart from the page.
+priv fn Easel.form(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, x: u64, res: u64, g0: Brush, deep: u32) needs { Measure } {
+    if deep > 14 { return }
+    let g = g0
+    let own = s.get(x, "Resources")
+    let around = if own != 0 { own } else { res }
+    let group = s.get(x, "Group") != 0 && (g.ink_a < 1.0 || g.soft != 0 || g.blend != 0)
+    g.m = shift_of(s.numbers(s.get(x, "Matrix"))).then(g.m)
+    let b = s.numbers(s.get(x, "BBox"))
+    if b.len() == 4 {
+        let p = Path.new()
+        p.go(g.m, b[0], b[1])
+        p.line(g.m, b[2], b[1])
+        p.line(g.m, b[2], b[3])
+        p.line(g.m, b[0], b[3])
+        a.clip(mut g, p.lines(), if p.rect() is .Some(q) { .Some((q.0 - 0.5, q.1 - 0.5, q.2 + 0.5, q.3 + 0.5)) } else { .None }, false)
+    }
+    let d = s.data(x)
+    if !group || a.blind {
+        a.run(mut s, mut fonts, d, around, g, deep)
+        return
+    }
+    if g.blend != 0 {
+        let shows = a.shows
+        let m = g0.m_of(mut s, x)
+        let tile = a.apart(mut s, mut fonts, x, m, a.w, a.h, .None, deep)
+        // The letters still have to be noted, once.
+        a.shows = shows
+        a.blind = true
+        a.run(mut s, mut fonts, d, around, g, deep)
+        a.blind = false
+        let c = full_cover(g.clip)
+        a.paint(c.q, c.m, Paint { kind: 3, to: Shift.none(), v: [0.0, 0.0, a.w.to_f64(), a.h.to_f64()], list: [], tile: move tile, sum: [] }, g.ink_a, g)
+        return
+    }
+    // Drawn whole first, then let through as one.
+    let was = a.px.clone()
+    a.run(mut s, mut fonts, d, around, Brush { ink_a: 1.0, pen_a: 1.0, soft: 0, ..g }, deep)
+    let k = near(std.f64.clamp(g.ink_a, 0.0, 1.0) * 256.0).to_u32()
+    for i in 0..a.px.len() {
+        if a.px[i] == was[i] { continue }
+        let v = if g.soft != 0 { k * (a.softs[g.soft][i].to_u32() + 1) >> 8 } else { k }
+        a.px[i] = mix(was[i], a.px[i], v)
+    }
+}
+
+priv fn Brush.m_of(g: Brush, mut s: Sheaf, x: u64) -> Shift { shift_of(s.numbers(s.get(x, "Matrix"))).then(g.m) }
+
+/// What fills or lines are coloured with.
+priv fn Easel.colouring(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, g: Brush, pen: bool, res: u64, base: Shift, deep: u32) -> Option<Paint> needs { Measure } {
+    let (colour, x) = if pen { (g.pen, g.pen_tile) } else { (g.ink, g.ink_tile) }
+    if x == 0 || a.fixed { return .Some(Paint.plain(colour)) }
+    if a.blind { return .None }
+    if s.num(x, "PatternType") == 2.0 {
+        let q = s.get(x, "Shading")
+        let m = shift_of(s.numbers(s.get(x, "Matrix"))).then(base)
+        return a.shading(mut s, q, res, m)
+    }
+    a.tiled(mut s, mut fonts, x, base, colour, deep)
+}
+
+/// The place of a font among those opened.
+pub fn Easel.font_no(mut a: Easel, mut s: Sheaf, x: u64) -> u32 {
+    for i in 0..a.fonts.len() { if a.fonts[i].node == x { return i.to_u32() } }
+    a.fonts.push(s.script(x, a.letters))
+    a.fonts.len().to_u32() - 1
+}
+
+priv struct Script1 { tm: Shift, lm: Shift, cut: Vec<(f64, f64, f64, f64)>, cutting: bool }
+
+/// Lines of the outline of a letter, with 1 as its size, taken on by `to`.
+pub fn Easel.outline(mut a: Easel, mut fonts: Fonts, font: u32, code: u32, to: Shift) -> Vec<(f64, f64, f64, f64)> needs { Measure } {
+    let i = font.to_u64()
+    let n = Area.notes()
+    let sign = a.fonts[i].sign_of(code)
+    match a.fonts[i].how {
+        1 => if a.fonts[i].file is .Some(f) {
+            let g = a.fonts[i].glyph_no(code)
+            if g != 0 || (sign != 32 && sign != 160 && a.fonts[i].two) { f.trace(g, Shift { a: 1.0 / f.em, b: 0.0, c: 0.0, d: 1.0 / f.em, x: 0.0, y: 0.0 }.then(to), mut n, 0) }
+        }
+        2 => if a.fonts[i].shapes is .Some(f) {
+            let g = a.fonts[i].glyph_no(code)
+            if g != 0 || a.fonts[i].two { f.trace(g, f.m.then(to), mut n) }
+        }
+        _ => {
+            let (face, c) = a.system_letter(mut fonts, i, sign)
+            if c == 0 { return [] }
+            let (k, g) = fonts.pick(face, c)
+            if fonts.files[k].fixed { return [] }
+            let em = fonts.files[k].em
+            let own = a.fonts[i].width(code)
+            let sys = fonts.files[k].advance(g).to_f64() / em
+            let wide = if own > 0.0 && sys > 0.0 { std.f64.clamp(own / sys, 0.5, 1.1) } else { 1.0 }
+            if wide > 0.97 && wide < 1.03 { wide = 1.0 }
+            fonts.files[k].trace(g, Shift { a: wide / em, b: 0.0, c: if fonts.faces[face].fake & ITALIC != 0 { 0.2 / em } else { 0.0 }, d: 1.0 / em, x: 0.0, y: 0.0 }.then(to), mut n, 0)
+        }
+    }
+    n.lines
+}
+
+/// The font of this computer that stands in for font `i`, and the letter to take from it.
+pub fn Easel.system_letter(mut a: Easel, mut fonts: Fonts, i: u64, sign: u32) -> (u64, u32) needs { Measure } {
+    let face = match a.fonts[i].face {
+        .Some(f) => f
+        .None => {
+            let f = fonts.face(a.fonts[i].family(), a.fonts[i].flags & (BOLD | ITALIC))
+            a.fonts[i].face = .Some(f)
+            f
+        }
+    }
+    let c = sign
+    if sign >= 0x80000000 {
+        let l = scalars(a.fonts[i].long[(sign - 0x80000000).to_u64()])
+        c = if l.len() > 0 { l[0] } else { 0 }
+    }
+    (face, if c <= 32 || c == 160 || c == 0xAD { 0 } else { c })
+}
+
+/// How far a code moves on, as a part of the size.
+pub fn Easel.step(mut a: Easel, mut fonts: Fonts, font: u32, code: u32) -> f64 needs { Measure } {
+    let i = font.to_u64()
+    let w = a.fonts[i].width(code)
+    if w >= 0.0 { return w }
+    let (face, c) = a.system_letter(mut fonts, i, a.fonts[i].sign_of(code))
+    fonts.advance(face, if c == 0 { 32 } else { c })
+}
+
+priv fn Easel.write(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, b: [u8], g: Brush, mut w: Script1, ink: Option<Paint>, pen: Option<Paint>, first: u32, deep: u32) -> u32 needs { Measure } {
+    let i: u64 = 0
+    let k = first
+    let f = g.font.to_u64()
+    if f >= a.fonts.len() { return k }
+    while i < b.len() {
+        let (code, n) = a.fonts[f].next_code(b, i)
+        i += n
+        let wide = a.step(mut fonts, g.font, code)
+        let down = a.fonts[f].down
+        let more = g.gap + (if n == 1 && code == 32 { g.word_gap } else { 0.0 })
+        let to = w.tm.then(g.m)
+        let em = Shift { a: g.size * g.squeeze, b: 0.0, c: 0.0, d: g.size, x: if down { -wide / 2.0 * g.size } else { 0.0 }, y: g.rise - (if down { 0.88 * g.size } else { 0.0 }) }.then(to)
+        let (tx, ty) = if down { (0.0f64, -g.size + g.gap) } else { ((wide * g.size + more) * g.squeeze, 0.0f64) }
+        let sign = a.fonts[f].sign_of(code)
+        if !a.hush && a.marks.len() < 400000 {
+            let p = a.home.at(em.x, em.y)
+            let e = to.at(tx, ty + g.rise)
+            let q = a.home.at(e.0, e.1)
+            let u0 = em.at(0.0, 1.0)
+            let u = a.home.at(u0.0, u0.1)
+            let o0 = em.at(1.0, 0.0)
+            let along = a.home.at(o0.0, o0.1)
+            a.marks.push(Letter { x: p.0, y: p.1, ex: q.0, ey: q.1, ux: u.0 - p.0, uy: u.1 - p.1, ax: along.0 - p.0, ay: along.1 - p.1, sign, code, font: g.font, size: g.size, colour: g.ink, show: a.shows, k, unseen: g.mode == 3 })
+        }
+        k += 1
+        if a.fonts[f].how == 3 {
+            let x = if code < 256 { a.fonts[f].procs[code.to_u64()] } else { 0 }
+            if x != 0 && !a.blind && deep < 6 && g.mode != 3 {
+                let d = s.data(x)
+                let (fixed, shows, count) = (a.fixed, a.shows, a.marks.len())
+                let m = Shift { a: g.size * g.squeeze, b: 0.0, c: 0.0, d: g.size, x: 0.0, y: g.rise }.then(to)
+                let res = a.fonts[f].res
+                a.run(mut s, mut fonts, d, res, Brush { m: a.fonts[f].m.then(m), pen: g.ink, ..g }, deep + 1)
+                a.fixed = fixed
+                a.shows = shows
+                a.marks.truncate(count)
+            }
+        } else if !a.blind && g.mode != 3 {
+            let big = std.f64.max(std.f64.abs(em.a) + std.f64.abs(em.c), std.f64.abs(em.b) + std.f64.abs(em.d))
+            let plain = g.mode == 0 && big < 120.0
+            let (px, py) = (std.f64.floor(em.x), std.f64.floor(em.y))
+            if em.x < -3000.0 || em.y < -3000.0 || em.x > 60000.0 || em.y > 60000.0 { a.lost = true } else if plain {
+                // Letters come again and again, so each shape is drawn once for four places in a dot.
+                let (sx, sy) = (((em.x - px) * 4.0).to_u32(), ((em.y - py) * 4.0).to_u32())
+                let at = a.letter_shape(mut fonts, g.font, code, em, sx, sy)
+                let c = std.mem.replace(mut a.shapes[at], Cover { q: Rect {}, m: [] })
+                if c.m.len() > 0 { if ink is .Some(p) {
+                    let (dx, dy) = (px.to_i32(), py.to_i32())
+                    a.paint(Rect { l: c.q.l + dx, t: c.q.t + dy, r: c.q.r + dx, b: c.q.b + dy }, c.m, p, g.ink_a, g)
+                } }
+                a.shapes[at] = move c
+            } else {
+                let lines = a.outline(mut fonts, g.font, code, em)
+                let m = g.mode & 3
+                if m == 0 || m == 2 { if ink is .Some(p) {
+                    let c = cover(lines, false, big < 400.0, g.clip)
+                    a.paint(c.q, c.m, p, g.ink_a, g)
+                } }
+                if m == 1 || m == 2 { if pen is .Some(p) {
+                    let c = cover(outline_path(lines).stroked(g, []), false, false, g.clip)
+                    a.paint(c.q, c.m, p, g.pen_a, g)
+                } }
+                if g.mode >= 4 {
+                    w.cutting = true
+                    for l in lines { w.cut.push(l) }
+                }
+            }
+        }
+        w.tm = Shift { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: tx, y: ty }.then(w.tm)
+    }
+    k
+}
+
+/// Joins loose lines back into paths.
+priv fn outline_path(lines: [(f64, f64, f64, f64)]) -> Path {
+    let p = Path.new()
+    let end = (0.0f64, 0.0f64)
+    for l in lines {
+        if p.parts.len() == 0 || l.0 != end.0 || l.1 != end.1 {
+            p.close()
+            p.parts.push([(l.0, l.1)])
+            p.shut.push(false)
+        }
+        p.parts[p.parts.len() - 1].push((l.2, l.3))
+        end = (l.2, l.3)
+    }
+    p.close()
+    p
+}
+
+priv fn Easel.letter_shape(mut a: Easel, mut fonts: Fonts, font: u32, code: u32, em: Shift, sx: u32, sy: u32) -> u64 needs { Measure } {
+    if a.keys.len() == 0 || a.shapes.len() > 9000 {
+        a.keys = Vec.filled(32768, 0)
+        a.slots = Vec.filled(32768, 0)
+        a.shapes = []
+        a.sizes = []
+    }
+    let size: u64 = a.sizes.len()
+    for i in 0..a.sizes.len() {
+        let q = a.sizes[a.sizes.len() - 1 - i]
+        if std.f64.abs(q.0 - em.a) + std.f64.abs(q.1 - em.b) + std.f64.abs(q.2 - em.c) + std.f64.abs(q.3 - em.d) < 0.001 {
+            size = a.sizes.len() - 1 - i
+            break
+        }
+    }
+    if size == a.sizes.len() { a.sizes.push((em.a, em.b, em.c, em.d)) }
+    let key = (code.to_u64() & 0xFFFFFFF) << 36 | (font.to_u64() & 0x3FF) << 26 | (size & 0xFFFFF) << 5 | sx.to_u64() << 3 | sy.to_u64() << 1 | 1
+    let h = ((key ^ (key >> 23) ^ (key >> 41)) & 0xFFFFFFFF) * 2654435761
+    let at = (h >> 16) & 32767
+    while a.keys[at] != 0 {
+        if a.keys[at] == key { return a.slots[at].to_u64() }
+        at = (at + 1) & 32767
+    }
+    let lines = a.outline(mut fonts, font, code, Shift { x: sx.to_f64() / 4.0 + 0.125, y: sy.to_f64() / 4.0 + 0.125, ..em })
+    a.shapes.push(cover(lines, false, true, Rect { l: -2000, t: -2000, r: 2000, b: 2000 }))
+    a.keys[at] = key
+    a.slots[at] = a.shapes.len().to_u32() - 1
+    a.shapes.len() - 1
+}
+
+/// Settings kept by name in the resources.
+priv fn Easel.settings(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, x: u64, mut g: Brush, res: u64, deep: u32) needs { Measure } {
+    if s.get(x, "LW") != 0 { g.wide = s.num(x, "LW") }
+    if s.get(x, "LC") != 0 { g.cap = count_of(s.num(x, "LC")).to_u32() }
+    if s.get(x, "LJ") != 0 { g.join = count_of(s.num(x, "LJ")).to_u32() }
+    if s.get(x, "ML") != 0 { g.miter = s.num(x, "ML") }
+    if s.get(x, "ca") != 0 { g.ink_a = s.num(x, "ca") }
+    if s.get(x, "CA") != 0 { g.pen_a = s.num(x, "CA") }
+    let d = s.items(s.get(x, "D"))
+    if d.len() == 2 { a.dashed(s.numbers(d[0]), s.t.nodes[d[1]].n, mut g) }
+    let f = s.items(s.get(x, "Font"))
+    if f.len() == 2 {
+        g.font = a.font_no(mut s, f[0])
+        g.size = s.t.nodes[f[1]].n
+    }
+    let b = s.items(s.get(x, "BM"))
+    if b.len() > 0 { g.blend = blend_of(s.text(b[0])) }
+    let m = s.get(x, "SMask")
+    if s.kind(m) == Sort.Name { g.soft = 0 }
+    if s.kind(m) != Sort.Dict || a.blind { return }
+    let from = (m, g.m.x * 1000.0 + g.m.a, g.m.y * 1000.0 + g.m.d)
+    if a.soft_from.0 == from.0 && a.soft_from.1 == from.1 && a.soft_from.2 == from.2 {
+        g.soft = a.softs.len() - 1
+        return
+    }
+    let q = s.get(m, "G")
+    if s.kind(q) != Sort.Stream || deep > 8 { return }
+    let n = a.px.len()
+    let o: Vec<u8> = Vec.with_capacity_u8(n)
+    let to = g.m_of(mut s, q)
+    if s.text(s.get(m, "S")) == "Alpha" { for v in a.apart(mut s, mut fonts, q, to, a.w, a.h, .None, deep + 1).px { o.push((v >> 24).to_u8()) } } else {
+        let back = s.numbers(s.get(m, "BC"))
+        let named = s.get(s.get(q, "Group"), "CS")
+        let space = a.paints.space(mut s, named, res, 0)
+        let ground: u32 = if back.len() > 0 { a.paints.colour(space, back) } else { 0 }
+        let was = std.mem.replace(mut a.px, Vec.filled(n, ground))
+        let (shows, marks) = (a.shows, a.marks.len())
+        a.form(mut s, mut fonts, q, res, Brush { m: g.m, clip: Rect { l: 0, t: 0, r: a.w, b: a.h } }, deep + 1)
+        a.shows = shows
+        a.marks.truncate(marks)
+        for v in std.mem.replace(mut a.px, move was) { o.push(((v >> 16 & 255) * 77 + (v >> 8 & 255) * 151 + (v & 255) * 28 >> 8).to_u8()) }
+    }
+    let curve = s.get(m, "TR")
+    if a.paints.sum(mut s, curve, 0) is .Some(t) {
+        let list: Vec<u8> = []
+        for i in 0..256u32 { 
+            let q = a.paints.work(t, [i.to_f64() / 255.0])
+            list.push(near(std.f64.clamp(q.pop() ?? 0.0, 0.0, 1.0) * 255.0).to_u8())
+        }
+        for i in 0..n { o[i] = list[o[i].to_u64()] }
+    }
+    a.softs.push(move o)
+    g.soft = a.softs.len() - 1
+    a.soft_from = from
+}
+
+priv fn Easel.dashed(mut a: Easel, v: [f64], at: f64, mut g: Brush) {
+    let total = 0.0f64
+    for d in v {
+        if d < 0.0 { return }
+        total += d
+    }
+    if v.len() == 0 || total <= 0.0 {
+        g.dash = 0
+        return
+    }
+    a.dashes.push(v.to_vec())
+    g.dash = a.dashes.len() - 1
+    g.dash_at = std.f64.max(at, 0.0)
+}
+
+/// Whether a layer is switched off.
+priv fn Easel.is_off(a: Easel, mut s: Sheaf, x: u64) -> bool {
+    if x == 0 || a.off.len() == 0 { return false }
+    for o in a.off { if o == x { return true } }
+    let list = s.items(s.get(x, "OCGs"))
+    if list.len() == 0 { return false }
+    for q in list {
+        let hidden = false
+        for o in a.off { if o == q { hidden = true } }
+        if !hidden { return false }
+    }
+    true
+}
+
+/// Finds out which layers are switched off.
+pub fn Easel.layers(mut a: Easel, mut s: Sheaf) {
+    let all = s.get(s.get(s.top, "Root"), "OCProperties")
+    let d = s.get(all, "D")
+    a.off = if s.text(s.get(d, "BaseState")) == "OFF" { s.items(s.get(all, "OCGs")) } else { s.items(s.get(d, "OFF")) }
+}
+
+pub fn Easel.run(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, d: [u8], res: u64, g0: Brush, deep: u32) needs { Measure } {
+    if deep > 14 { return }
+    let t = Tray.new()
+    let args: Vec<u64> = []
+    let kept: Vec<Brush> = []
+    let g = g0
+    let base = g0.m
+    let p = Path.new()
+    let cutter: u32 = 0
+    let w = Script1 { tm: Shift.none(), lm: Shift.none(), cut: [], cutting: false }
+    let layers: Vec<bool> = []
+    let hush = a.hush
+    let i: u64 = 0
+    // When the commands are written out again, they are gathered here.
+    let note = a.noting
+    let copy: Vec<u8> = []
+    let fresh = std.mem.replace(mut a.fresh, [])
+    let touched = false
+    let from: u64 = 0
+    loop {
+        let x = t.read(d, mut i, false, 0)
+        let kind = t.nodes[x].t
+        if kind == Sort.End { break }
+        if kind != Sort.Word {
+            if args.len() < 40 { args.push(x) }
+            continue
+        }
+        a.steps += 1
+        if a.steps > 4000000 { break }
+        let n = args.len()
+        let v: Vec<f64> = []
+        for q in args { v.push(t.nodes[q].n) }
+        let op = std.text.from_utf8_lossy(t.bytes(x))
+        // Set when a command is written differently.
+        let said: Option<str> = .None
+        match op {
+            "q" => if kept.len() < 500 { kept.push(g) }
+            "Q" => if kept.len() > 0 { g = kept.pop() ?? g }
+            "cm" => if n >= 6 { g.m = shift_of(v).then(g.m) }
+            "w" => if n > 0 { g.wide = std.f64.abs(v[0]) }
+            "J" => if n > 0 { g.cap = count_of(v[0]).to_u32() }
+            "j" => if n > 0 { g.join = count_of(v[0]).to_u32() }
+            "M" => if n > 0 { g.miter = v[0] }
+            "d" => if n >= 2 {
+                let list: Vec<f64> = []
+                for k in t.nodes[args[0]].a..t.nodes[args[0]].b { list.push(t.nodes[t.kids[k]].n) }
+                if t.nodes[args[0]].t == Sort.List { a.dashed(list, v[1], mut g) }
+            }
+            "gs" => if n > 0 {
+                let q = s.get(s.get(res, "ExtGState"), t.name_at(args[0]))
+                if q != 0 { a.settings(mut s, mut fonts, q, mut g, res, deep) }
+            }
+            // Paths.
+            "m" => if n >= 2 { p.go(g.m, v[0], v[1]) }
+            "l" => if n >= 2 { p.line(g.m, v[0], v[1]) }
+            "c" => if n >= 6 { p.bend(g.m, v[0], v[1], v[2], v[3], v[4], v[5]) }
+            "v" => if n >= 4 { p.bend(g.m, p.at.0, p.at.1, v[0], v[1], v[2], v[3]) }
+            "y" => if n >= 4 { p.bend(g.m, v[0], v[1], v[2], v[3], v[2], v[3]) }
+            "h" => p.close()
+            "re" => if n >= 4 {
+                p.go(g.m, v[0], v[1])
+                p.line(g.m, v[0] + v[2], v[1])
+                p.line(g.m, v[0] + v[2], v[1] + v[3])
+                p.line(g.m, v[0], v[1] + v[3])
+                p.close()
+                p.at = (v[0], v[1])
+            }
+            "W" => cutter = 1
+            "W*" => cutter = 2
+            "n" | "f" | "F" | "f*" | "S" | "s" | "B" | "B*" | "b" | "b*" => {
+                if op == "s" || op == "b" || op == "b*" { p.close() }
+                let even = op == "f*" || op == "B*" || op == "b*"
+                if op != "n" && op != "S" && op != "s" && !a.blind && !a.hush && p.parts.len() > 0 {
+                    if a.colouring(mut s, mut fonts, g, false, res, base, deep) is .Some(ink) {
+                        let c = if p.rect() is .Some(q) { thick_rect(q, g.clip) } else { cover(p.lines(), even, false, g.clip) }
+                        a.paint(c.q, c.m, ink, g.ink_a, g)
+                    }
+                }
+                if op != "n" && op != "f" && op != "F" && op != "f*" && !a.blind && !a.hush && p.parts.len() > 0 {
+                    if a.colouring(mut s, mut fonts, g, true, res, base, deep) is .Some(pen) {
+                        let c = cover(p.stroked(g, a.dashes[g.dash]), false, false, g.clip)
+                        a.paint(c.q, c.m, pen, g.pen_a, g)
+                    }
+                }
+                if cutter != 0 && !a.blind {
+                    if p.parts.len() == 0 { g.clip = Rect { l: g.clip.l, t: g.clip.t, r: g.clip.l, b: g.clip.t } } else { a.clip(mut g, p.lines(), p.rect(), cutter == 2) }
+                }
+                cutter = 0
+                p = Path.new()
+            }
+            // Colours.
+            "g" | "G" | "rg" | "RG" | "k" | "K" | "cs" | "CS" | "sc" | "SC" | "scn" | "SCN" => if !a.fixed && n > 0 {
+                let pen = op.byte(0) < 'a'
+                let space = if pen { g.pen_space } else { g.ink_space }
+                let c = if pen { g.pen } else { g.ink }
+                let tile: u64 = 0
+                match op {
+                    "g" | "G" => space = 1
+                    "rg" | "RG" => space = 2
+                    "k" | "K" => space = 3
+                    "cs" | "CS" => {
+                        let name = s.t.word(.Name, t.name_at(args[0]))
+                        space = a.paints.space(mut s, name, res, 0)
+                        v = Vec.filled(std.num.max(a.paints.spaces[space].n, 1), if a.paints.spaces[space].kind == 6 { 1.0 } else { 0.0 })
+                        if a.paints.spaces[space].kind == 3 { v = [0.0, 0.0, 0.0, 1.0] }
+                    }
+                    _ => {}
+                }
+                if a.paints.spaces[space].kind == 7 {
+                    if t.nodes[args[n - 1]].t == Sort.Name {
+                        tile = s.get(s.get(res, "Pattern"), t.name_at(args[n - 1]))
+                        if n > 1 { c = a.paints.colour(a.paints.spaces[space].base, v) }
+                    }
+                } else { c = a.paints.colour(space, v) }
+                if pen {
+                    g.pen = c
+                    g.pen_space = space
+                    g.pen_tile = tile
+                } else {
+                    g.ink = c
+                    g.ink_space = space
+                    g.ink_tile = tile
+                }
+            }
+            "sh" => if n > 0 && !a.blind && !a.hush {
+                let q = s.get(s.get(res, "Shading"), t.name_at(args[0]))
+                if a.shading(mut s, q, res, g.m) is .Some(ink) {
+                    let c = full_cover(g.clip)
+                    a.paint(c.q, c.m, ink, g.ink_a, g)
+                }
+            }
+            // Text.
+            "BT" => {
+                w.tm = Shift.none()
+                w.lm = Shift.none()
+            }
+            "ET" => if w.cutting {
+                a.clip(mut g, w.cut, .None, false)
+                w.cut = []
+                w.cutting = false
+            }
+            "Tc" => if n > 0 { g.gap = v[0] }
+            "Tw" => if n > 0 { g.word_gap = v[0] }
+            "Tz" => if n > 0 { g.squeeze = v[0] / 100.0 }
+            "TL" => if n > 0 { g.lead = v[0] }
+            "Ts" => if n > 0 { g.rise = v[0] }
+            "Tr" => if n > 0 { g.mode = count_of(v[0]).to_u32() & 7 }
+            "Tf" => if n >= 2 {
+                g.size = v[1]
+                let f = s.get(s.get(res, "Font"), t.name_at(args[0]))
+                g.font = a.font_no(mut s, f)
+            }
+            "Td" | "TD" => if n >= 2 {
+                if op == "TD" { g.lead = -v[1] }
+                w.lm = Shift { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: v[0], y: v[1] }.then(w.lm)
+                w.tm = w.lm
+            }
+            "Tm" => if n >= 6 {
+                w.lm = shift_of(v)
+                w.tm = w.lm
+            }
+            "T*" | "Tj" | "TJ" | "'" | "\"" => {
+                if op == "\"" && n >= 3 {
+                    g.word_gap = v[0]
+                    g.gap = v[1]
+                }
+                if op != "Tj" && op != "TJ" {
+                    w.lm = Shift { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: -g.lead }.then(w.lm)
+                    w.tm = w.lm
+                }
+                if op != "T*" && n > 0 {
+                    if note && a.is_cut() { said = .Some(a.cut_text(mut fonts, t, args[n - 1], op, g)) }
+                    let last = args[n - 1]
+                    let ink: Option<Paint> = if g.mode == 1 || g.mode == 3 { .None } else { a.colouring(mut s, mut fonts, g, false, res, base, deep) }
+                    let pen: Option<Paint> = if g.mode & 3 == 1 || g.mode & 3 == 2 { a.colouring(mut s, mut fonts, g, true, res, base, deep) } else { .None }
+                    let k: u32 = 0
+                    if t.nodes[last].t == Sort.Str { k = a.write(mut s, mut fonts, t.bytes(last), g, mut w, ink, pen, k, deep) } else if t.nodes[last].t == Sort.List {
+                        for j in t.nodes[last].a..t.nodes[last].b {
+                            let q = t.kids[j]
+                            if t.nodes[q].t == Sort.Str { k = a.write(mut s, mut fonts, t.bytes(q), g, mut w, ink, pen, k, deep) } else {
+                                let move_by = -t.nodes[q].n / 1000.0 * g.size
+                                let down = g.font.to_u64() < a.fonts.len() && a.fonts[g.font.to_u64()].down
+                                w.tm = Shift { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: if down { 0.0 } else { move_by * g.squeeze }, y: if down { move_by } else { 0.0 } }.then(w.tm)
+                            }
+                        }
+                    }
+                    a.shows += 1
+                }
+            }
+            "d1" => a.fixed = true
+            // Pictures and forms.
+            "Do" => if n > 0 {
+                let q = s.get(s.get(res, "XObject"), t.name_at(args[0]))
+                let layer = s.get(q, "OC")
+                if q != 0 && !a.is_off(mut s, layer) {
+                    let name = t.name_at(args[0])
+                    let image = s.text(s.get(q, "Subtype")) == "Image"
+                    if image || name.starts_with("RI") {
+                        let no = a.doing
+                        a.doing += 1
+                        a.things.push(a.thing(mut s, q, no, image, g))
+                        if note { for v1 in a.moves { if v1.0 == no { said = .Some(if v1.1 is .Some(by) { a.moved_words(g, by, name) } else { " " }) } } }
+                    }
+                    if note && !image {
+                        a.changed = false
+                        a.form(mut s, mut fonts, q, res, g, deep + 1)
+                        if a.changed && said is .None {
+                            let made = std.mem.replace(mut a.made, [])
+                            let list = std.mem.replace(mut a.fresh, [])
+                            let id = s.remade(q, made, list, res)
+                            a.names += 1
+                            let k = a.names
+                            let label = if name.starts_with("RI") { "RIt$k" } else { "RFt$k" }
+                            said = .Some("/$label Do")
+                            fresh.push((label, id))
+                        }
+                        a.changed = false
+                    } else if image { a.show_image(mut s, mut fonts, q, g, res, base, deep, true) } else if s.kind(q) == Sort.Stream { a.form(mut s, mut fonts, q, res, g, deep + 1) }
+                }
+            }
+            "BI" => {
+                let (ds, dn, dk) = (s.d.len(), s.t.nodes.len(), s.t.kids.len())
+                let bag = s.t.bag.len()
+                let q = s.inline_image(d, mut i)
+                if q != 0 { a.show_image(mut s, mut fonts, q, g, res, base, deep, false) }
+                let _ = dk
+                s.d.truncate(ds)
+                if a.paints.known.len() == 0 || a.paints.known[a.paints.known.len() - 1].0 < dn {
+                    s.t.nodes.truncate(dn)
+                    s.t.kids.truncate(dk)
+                    s.t.bag.truncate(bag)
+                }
+            }
+            "BDC" | "BMC" => {
+                layers.push(a.hush)
+                if op == "BDC" && n >= 2 && t.is(args[0], "OC") && t.nodes[args[1]].t == Sort.Name {
+                    let layer = s.get(s.get(res, "Properties"), t.name_at(args[1]))
+                    if a.is_off(mut s, layer) { a.hush = true }
+                }
+            }
+            "EMC" => if layers.len() > 0 { a.hush = layers.pop() ?? false }
+            _ => {}
+        }
+        if note {
+            if said is .Some(w1) {
+                copy.push(10)
+                copy.push_str(w1)
+                touched = true
+            } else { copy.push_bytes(d[from..std.num.min(i, d.len())]) }
+            from = i
+        }
+        args = []
+        t.clear()
+    }
+    a.hush = hush
+    a.fresh = move fresh
+    if note {
+        a.changed = touched
+        a.made = move copy
+    }
+}
+
+priv fn Easel.is_cut(a: Easel) -> bool {
+    for c in a.cuts { if c.0 == a.shows { return true } }
+    false
+}
+
+/// Writes a text command again without the letters that are cut, leaving their room free.
+priv fn Easel.cut_text(mut a: Easel, mut fonts: Fonts, t: Tray, x: u64, op: str, g: Brush) -> str needs { Measure } {
+    let o = ""
+    if op == "'" { o = "T* " }
+    if op == "\"" {
+        let (p, q) = (cff_text(g.word_gap), cff_text(g.gap))
+        o = "$p Tw $q Tc T* "
+    }
+    let f = g.font.to_u64()
+    if f >= a.fonts.len() { return " " }
+    let k: u32 = 0
+    let room = 0.0f64
+    o.push("[")
+    let list: Vec<u64> = []
+    if t.nodes[x].t == Sort.List { for j in t.nodes[x].a..t.nodes[x].b { list.push(t.kids[j]) } } else { list.push(x) }
+    for q in list {
+        if t.nodes[q].t != Sort.Str {
+            room += t.nodes[q].n
+            continue
+        }
+        let b = t.bytes(q)
+        let i: u64 = 0
+        let open = false
+        while i < b.len() {
+            let (code, n) = a.fonts[f].next_code(b, i)
+            let gone = false
+            for c in a.cuts { if c.0 == a.shows && c.1 == k { gone = true } }
+            if gone {
+                if open { o.push(">") }
+                open = false
+                let more = g.gap + (if n == 1 && code == 32 { g.word_gap } else { 0.0 })
+                let wide = if a.fonts[f].down { 1.0 } else { a.step(mut fonts, g.font, code) }
+                room -= wide * 1000.0 + (if g.size != 0.0 { more / g.size * 1000.0 } else { 0.0 })
+            } else {
+                if room != 0.0 {
+                    let r = cff_text(room)
+                    o.push(" $r ")
+                    room = 0.0
+                }
+                if !open { o.push("<") }
+                open = true
+                for j in i..std.num.min(i + n, b.len()) { o.push(two_hex(b[j])) }
+            }
+            i += n
+            k += 1
+        }
+        if open { o.push(">") }
+    }
+    if room != 0.0 {
+        let r = cff_text(room)
+        o.push(" $r ")
+    }
+    o.push("] TJ")
+    o
+}
+
+/// The command for a thing taken to another place by `by`.
+priv fn Easel.moved_words(a: Easel, g: Brush, by: Shift, name: str) -> str {
+    let m = g.m.then(a.home)
+    let s = shift_text(m.then(by).then(m.back()))
+    "q $s cm /$name Do Q"
+}
+
+pub fn shift_text(m: Shift) -> str {
+    let (a, b, c, d, x, y) = (cff_text(m.a), cff_text(m.b), cff_text(m.c), cff_text(m.d), cff_text(m.x), cff_text(m.y))
+    "$a $b $c $d $x $y"
+}
+
+priv fn Easel.thing(a: Easel, mut s: Sheaf, x: u64, no: u32, picture: bool, g: Brush) -> Thing {
+    let m = g.m.then(a.home)
+    let b: Vec<f64> = [0.0, 0.0, 1.0, 1.0]
+    if !picture {
+        let q = s.numbers(s.get(x, "BBox"))
+        if q.len() == 4 { b = move q }
+        m = shift_of(s.numbers(s.get(x, "Matrix"))).then(m)
+    }
+    let o = Thing { no, picture, l: 1000000000.0, b: 1000000000.0, r: -1000000000.0, t: -1000000000.0 }
+    for c in [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])] {
+        let q = m.at(c.0, c.1)
+        o.l = std.f64.min(o.l, q.0)
+        o.r = std.f64.max(o.r, q.0)
+        o.b = std.f64.min(o.b, q.1)
+        o.t = std.f64.max(o.t, q.1)
+    }
+    o
+}
+
+/// The name written at a node.
+pub fn Tray.name_at(t: Tray, i: u64) -> str { std.text.from_utf8_lossy(t.bytes_or(i)) }
+priv fn Tray.bytes_or(t: Tray, i: u64) -> [u8] {
+    let k = t.nodes[i].t
+    if k == Sort.Name || k == Sort.Str || k == Sort.Word { t.bytes(i) } else { t.bag.view_of()[..0] }
+}
+
+/// A filled rectangle; thinner than a dot it still shows.
+priv fn thick_rect(q0: (f64, f64, f64, f64), limit: Rect) -> Cover {
+    let q = q0
+    if q.2 - q.0 < 1.0 && q.3 - q.1 > q.2 - q.0 {
+        let l = std.f64.floor(q.0)
+        q = (l, q.1, l + 1.0, q.3)
+    }
+    if q.3 - q.1 < 1.0 && q.2 - q.0 > q.3 - q.1 {
+        let t = std.f64.floor(q.1)
+        q = (q.0, t, q.2, t + 1.0)
+    }
+    cover([(q.0, q.1, q.2, q.1), (q.2, q.1, q.2, q.3), (q.2, q.3, q.0, q.3), (q.0, q.3, q.0, q.1)], false, true, limit)
+}
+
+priv fn Easel.show_image(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, x: u64, g: Brush, res: u64, base: Shift, deep: u32, keep: bool) needs { Measure } {
+    if a.blind || a.hush { return }
+    let stencil = s.t.yes(s.first_of(x, "ImageMask", "IM"))
+    if keep && !stencil {
+        for i in 0..a.seen.len() {
+            if a.seen[i].0 != x { continue }
+            let p = std.mem.replace(mut a.seen[i].1, Picture { px: [] })
+            a.put_picture(p, g)
+            a.seen[i].1 = move p
+            return
+        }
+    }
+    let .Some(p) = a.paints.image(mut s, x, res, g.ink, 0) else {
+        a.lost = true
+        return
+    }
+    if p.w == 1 && p.h == 1 && count_of(s.t.nodes[s.first_of(x, "Width", "W")].n) > 1 { a.lost = true }
+    if stencil && g.ink_tile != 0 && !a.fixed {
+        // A stencil over a pattern: the picture's shape decides what shows.
+        let shape = a.apart_picture(p, g)
+        if a.colouring(mut s, mut fonts, g, false, res, base, deep) is .Some(ink) { a.paint(g.clip, shape, ink, g.ink_a, g) }
+        return
+    }
+    a.put_picture(p, g)
+    if keep && !stencil {
+        a.seen_dots += p.px.len()
+        a.seen.push((x, move p))
+    }
+}
+
+/// How much each dot of the clip is covered by a picture's shape.
+priv fn Easel.apart_picture(mut a: Easel, p: Picture, g: Brush) -> Vec<u8> {
+    let was = std.mem.replace(mut a.px, Vec.filled(a.px.len(), 0))
+    let white = Picture { w: p.w, h: p.h, px: [] }
+    for v in p.px { white.px.push(v | 0xFFFFFF) }
+    a.put_picture(white, Brush { ink_a: 1.0, blend: 0, mask: 0, soft: 0, ..g })
+    let got = std.mem.replace(mut a.px, move was)
+    let o: Vec<u8> = []
+    for y in g.clip.t..g.clip.b { for x in g.clip.l..g.clip.r { o.push((got[(y * a.w + x).to_u64()] & 255).to_u8()) } }
+    o
+}
+
+/// Reads a picture written among the drawing commands, from after its first word.
+priv fn Sheaf.inline_image(mut s: Sheaf, d: [u8], mut i: u64) -> u64 {
+    let list: Vec<u64> = []
+    loop {
+        let x = s.t.read(d, mut i, false, 0)
+        let k = s.t.nodes[x].t
+        if k == Sort.End { return 0 }
+        if k == Sort.Word {
+            if s.t.is(x, "ID") { break }
+            continue
+        }
+        list.push(x)
+    }
+    i += 1
+    if list.len() % 2 == 1 { let _ = list.pop() ?? 0 }
+    let c = s.t.list(.Dict, list)
+    let from = std.num.min(i, d.len())
+    // The end is an "EI" on its own, not one inside the data.
+    let w = count_of(s.t.nodes[s.first_of(c, "Width", "W")].n)
+    let h = count_of(s.t.nodes[s.first_of(c, "Height", "H")].n)
+    if s.first_of(c, "Filter", "F") == 0 && w < 60000 && h < 60000 {
+        let bits = if s.t.yes(s.first_of(c, "ImageMask", "IM")) { 1 } else { count_of(s.t.nodes[s.first_of(c, "BitsPerComponent", "BPC")].n) }
+        let space = s.text(s.first_of(c, "ColorSpace", "CS"))
+        let n: u64 = if space == "RGB" || space == "DeviceRGB" { 3 } else if space == "CMYK" || space == "DeviceCMYK" { 4 } else { 1 }
+        i = std.num.min(i + (w * bits * n + 7) / 8 * h, d.len())
+    }
+    while i + 1 < d.len() {
+        if d[i] == 'E' && d[i + 1] == 'I' && (i == from || is_gap(d[i - 1])) && (i + 2 >= d.len() || is_gap(d[i + 2])) {
+            // What follows has to look like commands.
+            let fine = true
+            for k in i + 2..std.num.min(i + 12, d.len()) { if d[k] > 126 || (d[k] < 32 && !is_gap(d[k])) { fine = false } }
+            if fine { break }
+        }
+        i += 1
+    }
+    let a = s.d.len()
+    s.d.push_bytes(d[from..std.num.min(i, d.len())])
+    i = std.num.min(i + 2, d.len())
+    s.t.push(Node { t: .Stream, n: -1.0, a, b: s.d.len(), c })
+}

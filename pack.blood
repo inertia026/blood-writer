@@ -124,6 +124,18 @@ priv fn far_more(c: u64) -> u32 { if c < 4 { 0 } else { (c / 2 - 1).to_u32() } }
 /// Unpacks deflate data starting at `at`, stopping with an error beyond `most` bytes.
 pub fn unpack(d: [u8], at: u64, most: u64) -> Vec<u8> fails { BadPack } {
     let out: Vec<u8> = []
+    unpack_into(d, at, most, mut out)?
+    out
+}
+
+/// What can be unpacked of data that may be damaged or cut off.
+pub fn unpack_some(d: [u8], at: u64, most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    try { unpack_into(d, at, most, mut out)? } catch { BadPack {} => {} }
+    out
+}
+
+priv fn unpack_into(d: [u8], at: u64, most: u64, mut out: Vec<u8>) fails { BadPack } {
     let f = Feed { at }
     loop {
         // The reader runs a few bytes ahead at the very end, never more.
@@ -187,7 +199,6 @@ pub fn unpack(d: [u8], at: u64, most: u64) -> Vec<u8> fails { BadPack } {
         if last == 1 { break }
     }
     if f.at - (f.have / 8).to_u64() > d.len() { fail BadPack {} }
-    out
 }
 
 /// Unpacks data in a zlib wrapper, as PNG has it.

@@ -245,11 +245,20 @@ pub struct Area {
     w: i32
     h: i32
     acc: Vec<f32>
+    /// Only notes the lines, for shapes that are measured or drawn round first.
+    keep: bool = false
+    lines: Vec<(f64, f64, f64, f64)>
 }
 
-pub fn Area.new(w: i32, h: i32) -> Area { Area { w, h, acc: Vec.filled((w * h + 4).to_u64(), 0.0f32) } }
+pub fn Area.notes() -> Area { Area { w: 0, h: 0, acc: [], keep: true, lines: [] } }
+
+pub fn Area.new(w: i32, h: i32) -> Area { Area { w, h, acc: Vec.filled((w * h + 4).to_u64(), 0.0f32), lines: [] } }
 
 pub fn Area.line(mut m: Area, ax: f64, ay: f64, bx: f64, by: f64) {
+    if m.keep {
+        m.lines.push((ax, ay, bx, by))
+        return
+    }
     if ay == by { return }
     let dir = if ay < by { 1.0 } else { -1.0 }
     let (x0, y0, x1, y1) = if ay < by { (ax, ay, bx, by) } else { (bx, by, ax, ay) }

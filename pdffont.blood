@@ -1,0 +1,649 @@
+/// Fonts inside PDF files: outlines in the CFF and Type 1 forms, and what each code stands for.
+namespace writer
+
+/// Outlines written as small programs, one for each glyph. All places are in `d`.
+pub struct Shapes {
+    d: Vec<u8>
+    chars: Vec<(u64, u64)>
+    /// Shared parts: for the whole font, and for each group of glyphs.
+    all: Vec<(u64, u64)>
+    subs: Vec<Vec<(u64, u64)>>
+    group: Vec<u8>
+    names: Vec<str>
+    /// For fonts whose glyphs have numbers in place of names.
+    cids: Vec<u32>
+    /// The font's own codes.
+    code: Vec<u32>
+    /// Type 1 rather than CFF.
+    old: bool = false
+    m: Shift
+}
+
+/// Draws a glyph's lines into an area, closing each shape.
+priv struct Pen { s: Shift, x: f64 = 0.0, y: f64 = 0.0, sx: f64 = 0.0, sy: f64 = 0.0 }
+
+/// Places far off the picture would only cost time, and damaged fonts have them.
+priv fn tame(v: f64) -> f64 { if v > -30000.0 && v < 30000.0 { v } else { 0.0 } }
+
+priv fn Pen.line(mut p: Pen, mut m: Area, x: f64, y: f64) {
+    let (a, b) = (p.s.at(p.x, p.y), p.s.at(x, y))
+    m.line(tame(a.0), tame(a.1), tame(b.0), tame(b.1))
+    p.x = x
+    p.y = y
+}
+priv fn Pen.go(mut p: Pen, mut m: Area, x: f64, y: f64) {
+    p.shut(mut m)
+    p.x = x
+    p.y = y
+    p.sx = x
+    p.sy = y
+}
+priv fn Pen.shut(mut p: Pen, mut m: Area) { if p.x != p.sx || p.y != p.sy { p.line(mut m, p.sx, p.sy) } }
+/// A curve with both control points given as steps from the point before.
+priv fn Pen.bend(mut p: Pen, mut m: Area, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) {
+    let (x0, y0, x1, y1) = (p.x, p.y, p.x + a, p.y + b)
+    let (x2, y2) = (x1 + c, y1 + d)
+    let (x3, y3) = (x2 + e, y2 + f)
+    let big = std.f64.max(std.f64.abs(p.s.a) + std.f64.abs(p.s.c), std.f64.abs(p.s.b) + std.f64.abs(p.s.d))
+    let far = (std.f64.abs(a) + std.f64.abs(b) + std.f64.abs(c) + std.f64.abs(d) + std.f64.abs(e) + std.f64.abs(f)) * big
+    let n = std.num.clamp(std.f64.sqrt(std.f64.min(far, 4000.0)).to_i32() + 2, 3, 40)
+    for i in 1..n + 1 {
+        let t = i.to_f64() / n.to_f64()
+        let u = 1.0 - t
+        let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        p.line(mut m, k0 * x0 + k1 * x1 + k2 * x2 + k3 * x3, k0 * y0 + k1 * y1 + k2 * y2 + k3 * y3)
+    }
+}
+
+/// The parts of a CFF list starting at `at`, and where the list ends.
+priv fn cff_list(d: [u8], at: u64) -> (Vec<(u64, u64)>, u64) {
+    let out: Vec<(u64, u64)> = []
+    let n = get16(d, at).to_u64()
+    if n == 0 || at + 3 >= d.len() { return (move out, at + 2) }
+    let size = d[at + 2].to_u64()
+    let base = at + 3 + (n + 1) * size - 1
+    if size == 0 || size > 4 || base >= d.len() { return (move out, at + 2) }
+    let from = base + many_be(d, at + 3, size)
+    for i in 1..n + 1 {
+        let to = base + many_be(d, at + 3 + i * size, size)
+        if to < from || to > d.len() { return (move out, d.len()) }
+        out.push((from, to))
+        from = to
+    }
+    (move out, from)
+}
+
+/// The settings between `a` and `b`: each number with what stands before it.
+priv fn cff_words(d: [u8], a: u64, b: u64) -> Vec<(u32, Vec<f64>)> {
+    let out: Vec<(u32, Vec<f64>)> = []
+    let list: Vec<f64> = []
+    let i = a
+    while i < b {
+        let c = d[i].to_u32()
+        i += 1
+        if c <= 21 {
+            if c == 12 && i < b {
+                c = 1200 + d[i].to_u32()
+                i += 1
+            }
+            out.push((c, std.mem.replace(mut list, [])))
+        } else if c == 28 {
+            list.push(get16s(d, i).to_f64())
+            i += 2
+        } else if c == 29 {
+            list.push(((get16(d, i) << 16 | get16(d, i + 2)).cast_signed()).to_f64())
+            i += 4
+        } else if c == 30 {
+            let s = ""
+            let done = false
+            while i < b && !done {
+                for h in [d[i] >> 4, d[i] & 15] {
+                    if h == 15 {
+                        done = true
+                        break
+                    }
+                    s.push(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "E", "E-", "", "-"][h.to_u64()])
+                }
+                i += 1
+            }
+            list.push(cff_number(s))
+        } else if c >= 32 && c <= 246 { list.push(c.to_f64() - 139.0) } else if c >= 247 && c <= 254 {
+            let w = if i < b { d[i].to_f64() } else { 0.0 }
+            i += 1
+            list.push(if c < 251 { (c.to_f64() - 247.0) * 256.0 + w + 108.0 } else { -(c.to_f64() - 251.0) * 256.0 - w - 108.0 })
+        }
+    }
+    out
+}
+
+/// A number such as "-0.0012" or "1E-3".
+priv fn cff_number(s: str) -> f64 {
+    let (v, part, power, less, small, up) = (0.0f64, 0.0f64, 0i32, false, false, false)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '-' { if up { small = true } else { less = true } } else if c == '.' { part = 1.0 } else if c == 'E' || c == 'e' { up = true } else if c >= '0' && c <= '9' {
+            let k = (c - '0').to_f64()
+            if up { power = std.num.min(power, 100) * 10 + k.to_i32() } else if part > 0.0 {
+                part = part / 10.0
+                v += k * part
+            } else { v = v * 10.0 + k }
+        }
+    }
+    if power != 0 { v = v * std.f64.pow(10.0, (if small { -power } else { power }).to_f64()) }
+    if less { -v } else { v }
+}
+
+priv fn word_of(list: [(u32, Vec<f64>)], w: u32) -> Vec<f64> {
+    for x in list { if x.0 == w { return x.1.clone() } }
+    []
+}
+priv fn place_of(list: [(u32, Vec<f64>)], w: u32) -> u64 {
+    let v = word_of(list, w)
+    if v.len() > 0 { count_of(v[v.len() - 1]) } else { 0 }
+}
+
+priv fn cff_private(d: [u8], list: [(u32, Vec<f64>)]) -> Vec<(u64, u64)> {
+    let q = word_of(list, 18)
+    if q.len() < 2 { return [] }
+    let (n, at) = (count_of(q[0]), count_of(q[1]))
+    if at + n > d.len() { return [] }
+    let own = place_of(cff_words(d, at, at + n), 19)
+    if own == 0 { [] } else { cff_list(d, at + own).0 }
+}
+
+pub fn Shapes.cff(move data: Vec<u8>, l: Letters) -> Option<Shapes> {
+    let d = data.view_of()
+    if d.len() < 8 || d[0] != 1 { return .None }
+    let heads = cff_list(d, cff_list(d, d[2].to_u64()).1)
+    let texts = cff_list(d, heads.1)
+    let shared = cff_list(d, texts.1)
+    if heads.0.len() == 0 { return .None }
+    let top = cff_words(d, heads.0[0].0, heads.0[0].1)
+    let chars = cff_list(d, place_of(top, 17)).0
+    if chars.len() == 0 || place_of(top, 17) == 0 { return .None }
+    let n = chars.len()
+    // The number each glyph goes by: of its name, or its own.
+    let ids: Vec<u32> = [0]
+    let at = place_of(top, 15)
+    if at < 3 { for i in 1..n { ids.push(i.to_u32()) } } else {
+        let kind = if at < d.len() { d[at] } else { 0 }
+        at += 1
+        while ids.len() < n && at + 1 < d.len() {
+            let first = get16(d, at)
+            at += 2
+            if kind == 0 { ids.push(first) } else {
+                let left = if kind == 1 { get16(d, at) >> 8 } else { get16(d, at) }
+                at += if kind == 1 { 1 } else { 2 }
+                for k in 0..left + 1 { if ids.len() < n { ids.push(first + k) } }
+            }
+        }
+        while ids.len() < n { ids.push(0) }
+    }
+    let m = word_of(top, 1207)
+    let s = Shapes { d: [], chars: move chars, all: move shared.0, subs: [], group: [], names: [], cids: [], code: Vec.filled(256, 0), m: if m.len() == 6 { Shift { a: m[0], b: m[1], c: m[2], d: m[3], x: m[4], y: m[5] } } else { Shift { a: 0.001, b: 0.0, c: 0.0, d: 0.001, x: 0.0, y: 0.0 } } }
+    if word_of(top, 1230).len() > 0 {
+        s.cids = move ids
+        for q in cff_list(d, place_of(top, 1236)).0 {
+            let part = cff_words(d, q.0, q.1)
+            // Some fonts keep the scale here instead.
+            let k = word_of(part, 1207)
+            if k.len() == 6 && m.len() == 0 { s.m = Shift { a: k[0], b: k[1], c: k[2], d: k[3], x: k[4], y: k[5] } }
+            s.subs.push(cff_private(d, part))
+        }
+        let pick = place_of(top, 1237)
+        s.group = Vec.filled(n, 0)
+        if pick > 0 && pick < d.len() {
+            if d[pick] == 0 { for i in 0..n { if pick + 1 + i < d.len() { s.group[i] = d[pick + 1 + i] } } } else {
+                for k in 0..get16(d, pick + 1).to_u64() {
+                    let q = pick + 3 + k * 3
+                    if q + 4 >= d.len() { break }
+                    for g in get16(d, q).to_u64()..std.num.min(get16(d, q + 3).to_u64(), n) { s.group[g] = d[q + 2] }
+                }
+            }
+        }
+    } else {
+        s.subs.push(cff_private(d, top))
+        for i in ids {
+            let k = i.to_u64()
+            s.names.push(if k == 0 { ".notdef" } else if k <= 228 { l.names[k - 1].clone() } else if k >= 391 && k - 391 < texts.0.len() { std.text.from_utf8_lossy(d[texts.0[k - 391].0..texts.0[k - 391].1]) } else { "sid$k" })
+        }
+        let e = place_of(top, 16)
+        if e < 2 { for c in 0..256u32 {
+            let k = standard_letter(c)
+            if k > 0 { for g in 0..ids.len() { if ids[g] == k { s.code[c.to_u64()] = g.to_u32() } } }
+        } } else if e + 1 < d.len() {
+            let g: u32 = 1
+            let q = e + 2
+            for _ in 0..d[e + 1] {
+                if q + 1 >= d.len() { break }
+                if d[e] & 127 == 0 {
+                    s.code[d[q].to_u64()] = g
+                    g += 1
+                    q += 1
+                } else {
+                    for k in 0..d[q + 1].to_u32() + 1 {
+                        if d[q].to_u32() + k < 256 { s.code[(d[q].to_u32() + k).to_u64()] = g }
+                        g += 1
+                    }
+                    q += 2
+                }
+            }
+        }
+    }
+    s.d = move data
+    .Some(move s)
+}
+
+/// Undoes the simple lock on Type 1 programs.
+priv fn unlock_type1(b: [u8], key: u32, skip: u64) -> Vec<u8> {
+    let r = key
+    let o: Vec<u8> = []
+    for i in 0..b.len() {
+        let c = b[i].to_u32()
+        if i >= skip { o.push((c ^ r >> 8).to_u8()) }
+        r = ((c + r) * 52845 + 22719) & 0xFFFF
+    }
+    o
+}
+
+pub fn Shapes.type1(b: [u8], l: Letters) -> Option<Shapes> {
+    // Files from Windows are cut in marked pieces.
+    let file: Vec<u8> = []
+    if b.len() > 6 && b[0] == 128 {
+        let i: u64 = 0
+        while i + 6 <= b.len() && b[i] == 128 && b[i + 1] != 3 {
+            let n = b[i + 2].to_u64() | b[i + 3].to_u64() << 8 | b[i + 4].to_u64() << 16 | b[i + 5].to_u64() << 24
+            file.push_bytes(b[i + 6..std.num.min(i + 6 + n, b.len())])
+            i += 6 + n
+        }
+    } else { file = b.to_vec() }
+    let .Some(e) = find_from(file, 0, "eexec") else { return .None }
+    let i = e + 5
+    while i < file.len() && is_gap(file[i]) { i += 1 }
+    if i + 8 > file.len() { return .None }
+    let shut: Vec<u8> = file.view_of()[i..].to_vec()
+    let is_hex = true
+    for k in 0..4 { if hex_of(shut[k]) > 15 { is_hex = false } }
+    if is_hex {
+        let o: Vec<u8> = []
+        let half: u8 = 255
+        for c in shut {
+            let h = hex_of(c)
+            if h > 15 { continue }
+            if half > 15 { half = h } else {
+                o.push(half * 16 + h)
+                half = 255
+            }
+        }
+        shut = move o
+    }
+    let p = unlock_type1(shut, 55665, 4)
+    let s = Shapes { d: [], chars: [], all: [], subs: [[]], group: [], names: [], cids: [], code: Vec.filled(256, 0), old: true, m: Shift { a: 0.001, b: 0.0, c: 0.0, d: 0.001, x: 0.0, y: 0.0 } }
+    let t = Tray.new()
+    let extra: u64 = 4
+    if find_from(p, 0, "/lenIV") is .Some(q) {
+        let j = q + 6
+        let x = t.read(p, mut j, false, 0)
+        extra = count_of(t.nodes[x].n)
+    }
+    // "number length RD bytes" and "/name length RD bytes" up to the end.
+    let start = find_from(p, 0, "/CharStrings") ?? p.len()
+    let q = find_from(p, 0, "/Subrs") ?? start
+    let before: [u64; 3] = [0, 0, 0]
+    while q < p.len() {
+        if q > start && starts_at(p, q, "end") && s.chars.len() > 0 { break }
+        let x = t.read(p, mut q, false, 0)
+        if t.nodes[x].t == Sort.End { break }
+        if t.nodes[x].t == Sort.Word && (t.is(x, "RD") || t.is(x, "-|")) {
+            let n = count_of(t.nodes[before[2]].n)
+            let a = q + 1
+            if a + n > p.len() { break }
+            let plain = unlock_type1(p.view_of()[a..a + n], 4330, extra)
+            let at = s.d.len()
+            s.d.push_bytes(plain)
+            if t.nodes[before[1]].t == Sort.Name {
+                s.names.push(std.text.from_utf8_lossy(t.bytes(before[1])))
+                s.chars.push((at, s.d.len()))
+            } else {
+                let k = count_of(t.nodes[before[1]].n)
+                if k < 65536 {
+                    while s.subs[0].len() <= k { s.subs[0].push((0, 0)) }
+                    s.subs[0][k] = (at, s.d.len())
+                }
+            }
+            q = a + n
+        }
+        before = [before[1], before[2], x]
+        if t.nodes.len() > 200000 {
+            t.clear()
+            before = [0, 0, 0]
+        }
+    }
+    if s.chars.len() == 0 { return .None }
+    t.clear()
+    let head = file.view_of()[..e]
+    if find_from(head, 0, "/FontMatrix") is .Some(w) {
+        let j = w + 11
+        let x = t.read(head, mut j, false, 0)
+        let k = t.nodes[x]
+        if k.b - k.a == 6 {
+            let v: Vec<f64> = []
+            for i in k.a..k.b { v.push(t.nodes[t.kids[i]].n) }
+            if v[0] != 0.0 { s.m = Shift { a: v[0], b: v[1], c: v[2], d: v[3], x: v[4], y: v[5] } }
+        }
+    }
+    let w = find_from(head, 0, "/Encoding") ?? head.len()
+    let j = w + 9
+    let first = t.read(head, mut j, false, 0)
+    if t.is(first, "StandardEncoding") || w == head.len() {
+        for c in 0..256u32 {
+            let k = standard_letter(c)
+            if k > 0 { s.code[c.to_u64()] = s.named(l.names[(k - 1).to_u64()]) }
+        }
+    } else {
+        // "dup code /name put" for each.
+        let last = 0u64
+        for _ in 0..3000u32 {
+            let x = t.read(head, mut j, false, 0)
+            if t.nodes[x].t == Sort.End || t.is(x, "def") || t.is(x, "readonly") { break }
+            if t.nodes[x].t == Sort.Name && t.nodes[last].t == Sort.Num {
+                let c = count_of(t.nodes[last].n)
+                if c < 256 { s.code[c] = s.named(std.text.from_utf8_lossy(t.bytes(x))) }
+            }
+            last = x
+        }
+    }
+    .Some(move s)
+}
+
+pub fn Shapes.named(s: Shapes, name: str) -> u32 {
+    for i in 0..s.names.len() { if s.names[i] == name { return i.to_u32() } }
+    0
+}
+
+/// Draws glyph `g` with font units taken to the area by `to`.
+pub fn Shapes.trace(s: Shapes, g: u32, to: Shift, mut m: Area) {
+    let k = g.to_u64()
+    if k >= s.chars.len() { return }
+    let r = Runner { pen: Pen { s: to }, st: [], ps: [], bends: [] }
+    let group = if k < s.group.len() { s.group[k].to_u64() } else { 0 }
+    let _ = if s.old { s.run_old(s.chars[k], mut r, mut m, 0) } else { s.run(s.chars[k], group, mut r, mut m, 0) }
+    r.pen.shut(mut m)
+}
+
+priv struct Runner {
+    pen: Pen
+    st: Vec<f64>
+    /// How many hints there are, which tells how long a mask is.
+    hints: u64 = 0
+    steps: u32 = 0
+    ps: Vec<f64>
+    /// Points of a flat curve being collected, Type 1 only.
+    flat: bool = false
+    /// Where the flat curve began.
+    at_flat: f64 = 0.0
+    at_flat_y: f64 = 0.0
+    bends: Vec<(f64, f64)>
+}
+
+priv fn Runner.a(r: Runner, i: u64) -> f64 { if i < r.st.len() { r.st[i] } else { 0.0 } }
+
+/// Runs a CFF glyph program. False means the glyph is finished.
+priv fn Shapes.run(s: Shapes, where: (u64, u64), group: u64, mut r: Runner, mut m: Area, deep: u32) -> bool {
+    let d = s.d.view_of()
+    let (i, end) = where
+    if deep > 10 { return false }
+    while i < end {
+        let c = d[i].to_u32()
+        i += 1
+        r.steps += 1
+        if r.steps > 200000 || r.st.len() > 200 { return false }
+        if c >= 32 || c == 28 {
+            if c == 28 {
+                r.st.push(get16s(d, i).to_f64())
+                i += 2
+            } else if c < 247 { r.st.push(c.to_f64() - 139.0) } else if c < 255 {
+                let w = if i < end { d[i].to_f64() } else { 0.0 }
+                i += 1
+                r.st.push(if c < 251 { (c.to_f64() - 247.0) * 256.0 + w + 108.0 } else { -(c.to_f64() - 251.0) * 256.0 - w - 108.0 })
+            } else {
+                r.st.push(get16s(d, i).to_f64() + get16(d, i + 2).to_f64() / 65536.0)
+                i += 4
+            }
+            continue
+        }
+        let n = r.st.len()
+        match c {
+            1 | 3 | 18 | 23 => r.hints += n / 2
+            19 | 20 => {
+                r.hints += n / 2
+                i += (r.hints + 7) / 8
+            }
+            21 => if n >= 2 { r.pen.go(mut m, r.pen.x + r.st[n - 2], r.pen.y + r.st[n - 1]) }
+            22 => if n >= 1 { r.pen.go(mut m, r.pen.x + r.st[n - 1], r.pen.y) }
+            4 => if n >= 1 { r.pen.go(mut m, r.pen.x, r.pen.y + r.st[n - 1]) }
+            5 => for k in 0..n / 2 { r.pen.line(mut m, r.pen.x + r.st[k * 2], r.pen.y + r.st[k * 2 + 1]) }
+            6 | 7 => for k in 0..n { if (c == 6) == (k % 2 == 0) { r.pen.line(mut m, r.pen.x + r.st[k], r.pen.y) } else { r.pen.line(mut m, r.pen.x, r.pen.y + r.st[k]) } }
+            8 | 24 => {
+                for k in 0..n / 6 { r.pen.bend(mut m, r.a(k * 6), r.a(k * 6 + 1), r.a(k * 6 + 2), r.a(k * 6 + 3), r.a(k * 6 + 4), r.a(k * 6 + 5)) }
+                if c == 24 && n >= 2 { r.pen.line(mut m, r.pen.x + r.st[n - 2], r.pen.y + r.st[n - 1]) }
+            }
+            25 => {
+                let k: u64 = 0
+                while k + 8 <= n {
+                    r.pen.line(mut m, r.pen.x + r.st[k], r.pen.y + r.st[k + 1])
+                    k += 2
+                }
+                r.pen.bend(mut m, r.a(k), r.a(k + 1), r.a(k + 2), r.a(k + 3), r.a(k + 4), r.a(k + 5))
+            }
+            26 | 27 => {
+                let k = n % 4
+                let side = if k > 0 { r.st[0] } else { 0.0 }
+                if k > 1 { k = 1 }
+                while k + 4 <= n {
+                    if c == 26 { r.pen.bend(mut m, side, r.a(k), r.a(k + 1), r.a(k + 2), 0.0, r.a(k + 3)) } else { r.pen.bend(mut m, r.a(k), side, r.a(k + 1), r.a(k + 2), r.a(k + 3), 0.0) }
+                    side = 0.0
+                    k += 4
+                }
+            }
+            30 | 31 => {
+                let flat = c == 31
+                let k: u64 = 0
+                while k + 4 <= n {
+                    let last = if n - k == 5 { r.st[n - 1] } else { 0.0 }
+                    if flat { r.pen.bend(mut m, r.a(k), 0.0, r.a(k + 1), r.a(k + 2), last, r.a(k + 3)) } else { r.pen.bend(mut m, 0.0, r.a(k), r.a(k + 1), r.a(k + 2), r.a(k + 3), last) }
+                    flat = !flat
+                    k += 4
+                }
+            }
+            10 | 29 => {
+                let no = r.st.pop() ?? 0.0
+                let list = if c == 29 { s.all.view_of() } else if group < s.subs.len() { s.subs[group].view_of() } else { s.all.view_of()[..0] }
+                let at = no + (if list.len() < 1240 { 107.0 } else if list.len() < 33900 { 1131.0 } else { 32768.0 })
+                if at < 0.0 || at.to_u64() >= list.len() { return false }
+                if !s.run(list[at.to_u64()], group, mut r, mut m, deep + 1) { return false }
+                continue
+            }
+            11 => return true
+            14 => {
+                // Two glyphs put together, as old accents are.
+                if n >= 4 && s.names.len() > 0 {
+                    let (x, y) = (r.st[n - 4], r.st[n - 3])
+                    let (b, a) = (count_of(r.st[n - 2]), count_of(r.st[n - 1]))
+                    r.pen.shut(mut m)
+                    s.two_glyphs(b, a, x, y, r.pen.s, mut m, deep)
+                }
+                return false
+            }
+            12 => {
+                let e = if i < end { d[i] } else { 0 }
+                i += 1
+                match e {
+                    35 => {
+                        r.pen.bend(mut m, r.a(0), r.a(1), r.a(2), r.a(3), r.a(4), r.a(5))
+                        r.pen.bend(mut m, r.a(6), r.a(7), r.a(8), r.a(9), r.a(10), r.a(11))
+                    }
+                    34 => {
+                        r.pen.bend(mut m, r.a(0), 0.0, r.a(1), r.a(2), r.a(3), 0.0)
+                        r.pen.bend(mut m, r.a(4), 0.0, r.a(5), -r.a(2), r.a(6), 0.0)
+                    }
+                    36 => {
+                        r.pen.bend(mut m, r.a(0), r.a(1), r.a(2), r.a(3), r.a(4), 0.0)
+                        r.pen.bend(mut m, r.a(5), 0.0, r.a(6), r.a(7), r.a(8), -(r.a(1) + r.a(3) + r.a(7)))
+                    }
+                    37 => {
+                        let dx = r.a(0) + r.a(2) + r.a(4) + r.a(6) + r.a(8)
+                        let dy = r.a(1) + r.a(3) + r.a(5) + r.a(7) + r.a(9)
+                        let wide = std.f64.abs(dx) > std.f64.abs(dy)
+                        r.pen.bend(mut m, r.a(0), r.a(1), r.a(2), r.a(3), r.a(4), r.a(5))
+                        r.pen.bend(mut m, r.a(6), r.a(7), r.a(8), r.a(9), if wide { r.a(10) } else { -dx }, if wide { -dy } else { r.a(10) })
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        r.st = []
+    }
+    true
+}
+
+priv fn Shapes.two_glyphs(s: Shapes, b: u64, a: u64, x: f64, y: f64, to: Shift, mut m: Area, deep: u32) {
+    if deep > 5 || a > 255 || b > 255 { return }
+    let l = Letters.new()
+    let (nb, na) = (standard_letter(b.to_u32()), standard_letter(a.to_u32()))
+    if nb == 0 || na == 0 { return }
+    let (gb, ga) = (s.named(l.names[(nb - 1).to_u64()]), s.named(l.names[(na - 1).to_u64()]))
+    for q in [(gb, to), (ga, Shift { x: to.a * x + to.c * y + to.x, y: to.b * x + to.d * y + to.y, ..to })] {
+        if q.0 == 0 { continue }
+        let r = Runner { pen: Pen { s: q.1 }, st: [], ps: [], bends: [] }
+        let at = s.chars[q.0.to_u64()]
+        let _ = if s.old { s.run_old(at, mut r, mut m, deep + 6) } else { s.run(at, 0, mut r, mut m, deep + 6) }
+        r.pen.shut(mut m)
+    }
+}
+
+/// Runs a Type 1 glyph program. False means the glyph is finished.
+priv fn Shapes.run_old(s: Shapes, where: (u64, u64), mut r: Runner, mut m: Area, deep: u32) -> bool {
+    let d = s.d.view_of()
+    let (i, end) = where
+    if deep > 16 { return false }
+    while i < end {
+        let c = d[i].to_u32()
+        i += 1
+        r.steps += 1
+        if r.steps > 200000 || r.st.len() > 200 { return false }
+        if c >= 32 {
+            if c < 247 { r.st.push(c.to_f64() - 139.0) } else if c < 255 {
+                let w = if i < end { d[i].to_f64() } else { 0.0 }
+                i += 1
+                r.st.push(if c < 251 { (c.to_f64() - 247.0) * 256.0 + w + 108.0 } else { -(c.to_f64() - 251.0) * 256.0 - w - 108.0 })
+            } else {
+                r.st.push(((get16(d, i) << 16 | get16(d, i + 2)).cast_signed()).to_f64())
+                i += 4
+            }
+            continue
+        }
+        let n = r.st.len()
+        match c {
+            13 => {
+                r.pen.x = r.a(0)
+                r.pen.sx = r.a(0)
+            }
+            21 | 22 | 4 => {
+                let dx = if c == 4 { 0.0 } else if c == 22 { r.a(0) } else { r.a(0) }
+                let dy = if c == 4 { r.a(0) } else if c == 22 { 0.0 } else { r.a(1) }
+                if r.flat {
+                    r.pen.x += dx
+                    r.pen.y += dy
+                } else { r.pen.go(mut m, r.pen.x + dx, r.pen.y + dy) }
+            }
+            5 => r.pen.line(mut m, r.pen.x + r.a(0), r.pen.y + r.a(1))
+            6 => r.pen.line(mut m, r.pen.x + r.a(0), r.pen.y)
+            7 => r.pen.line(mut m, r.pen.x, r.pen.y + r.a(0))
+            8 => r.pen.bend(mut m, r.a(0), r.a(1), r.a(2), r.a(3), r.a(4), r.a(5))
+            30 => r.pen.bend(mut m, 0.0, r.a(0), r.a(1), r.a(2), r.a(3), 0.0)
+            31 => r.pen.bend(mut m, r.a(0), 0.0, r.a(1), r.a(2), 0.0, r.a(3))
+            9 => {
+                // Closing does not move the pen, which the next step starts from.
+                let (x, y) = (r.pen.x, r.pen.y)
+                r.pen.shut(mut m)
+                r.pen.x = x
+                r.pen.y = y
+                r.pen.sx = x
+                r.pen.sy = y
+            }
+            10 => {
+                let k = count_of(r.st.pop() ?? 0.0)
+                if k >= s.subs[0].len() { return false }
+                if !s.run_old(s.subs[0][k], mut r, mut m, deep + 1) { return false }
+                continue
+            }
+            11 => return true
+            14 => return false
+            12 => {
+                let e = if i < end { d[i] } else { 0 }
+                i += 1
+                match e {
+                    12 => {
+                        let b = r.st.pop() ?? 1.0
+                        let a = r.st.pop() ?? 0.0
+                        r.st.push(if b == 0.0 { 0.0 } else { a / b })
+                        continue
+                    }
+                    7 => {
+                        r.pen.x = r.a(0)
+                        r.pen.y = r.a(1)
+                        r.pen.sx = r.a(0)
+                        r.pen.sy = r.a(1)
+                    }
+                    6 => {
+                        let (left, x, y) = (r.a(0), r.a(1), r.a(2))
+                        let sx = r.pen.x
+                        r.pen.shut(mut m)
+                        s.two_glyphs(count_of(r.a(3)), count_of(r.a(4)), sx + x - left, y, r.pen.s, mut m, deep)
+                        return false
+                    }
+                    33 => {
+                        r.pen.x = r.a(0)
+                        r.pen.y = r.a(1)
+                    }
+                    16 => {
+                        let what = count_of(r.st.pop() ?? 0.0)
+                        let many = count_of(r.st.pop() ?? 0.0)
+                        r.ps = []
+                        for _ in 0..std.num.min(many, r.st.len()) { r.ps.push(r.st.pop() ?? 0.0) }
+                        if what == 1 {
+                            r.flat = true
+                            r.bends = []
+                        } else if what == 2 { r.bends.push((r.pen.x, r.pen.y)) } else if what == 0 {
+                            r.flat = false
+                            if r.bends.len() >= 7 {
+                                let b = r.bends.clone()
+                                // The pen is at the end already, so it goes back to the start first.
+                                r.pen.x = r.at_flat
+                                r.pen.y = r.at_flat_y
+                                r.pen.bend(mut m, b[1].0 - r.pen.x, b[1].1 - r.pen.y, b[2].0 - b[1].0, b[2].1 - b[1].1, b[3].0 - b[2].0, b[3].1 - b[2].1)
+                                r.pen.bend(mut m, b[4].0 - b[3].0, b[4].1 - b[3].1, b[5].0 - b[4].0, b[5].1 - b[4].1, b[6].0 - b[5].0, b[6].1 - b[5].1)
+                            }
+                            r.ps = [r.pen.y, r.pen.x]
+                        } else if what == 3 { r.ps = [3.0] }
+                        if what == 1 {
+                            r.at_flat = r.pen.x
+                            r.at_flat_y = r.pen.y
+                        }
+                        continue
+                    }
+                    17 => {
+                        r.st.push(r.ps.pop() ?? 0.0)
+                        continue
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        r.st = []
+    }
+    true
+}

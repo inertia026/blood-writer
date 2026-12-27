@@ -1,0 +1,690 @@
+/// An open PDF file as the app works with it: a list of pages that can be undone, text as lines, and
+/// things added to pages.
+namespace writer
+
+/// A page: its dictionary, and the object it came as. Every change makes a new dictionary, so older
+/// lists stay good for undoing.
+@derive(Copy)
+pub struct Slip { x: u64, from: u64 = 0 }
+
+pub struct Folio {
+    s: Sheaf
+    leaves: Vec<Slip>
+    /// Objects of the pages the file came with.
+    gone: Vec<u64>
+    back: Vec<Vec<Slip>>
+    ahead: Vec<Vec<Slip>>
+    /// Draws pages and reads their text.
+    a: Easel
+    /// Streams that open a page whose own commands are closed off already.
+    leads: Vec<u64>
+    names: u32 = 0
+    changes: u32 = 0
+}
+
+/// A letter of a line: which mark, or -1 for a gap that reads as a space; where it starts and ends
+/// along the line; and what it is.
+@derive(Copy)
+pub struct Glyph1 { mark: i32, a: f64, b: f64, sign: u32 }
+
+/// Letters standing in one line, placed as the page is shown, in points from its top left corner.
+pub struct TextRow {
+    letters: Vec<Glyph1>
+    /// Marks drawn a second time on the same spot.
+    extra: Vec<u32>
+    l: f64
+    t: f64
+    r: f64
+    b: f64
+    text: str
+    /// Start of the line, and one step along and up.
+    ox: f64
+    oy: f64
+    dx: f64
+    dy: f64
+    size: f64
+    first: u32
+    /// A note or a form field, or text that is not drawn; these are not edited.
+    fixed: bool
+}
+
+pub fn Folio.empty() -> Folio { Folio { s: Sheaf.new(), leaves: [], gone: [], back: [], ahead: [], a: Easel.new(), leads: [] } }
+
+/// Opens a file. `None` when it is not a PDF file; a locked one has `s.lock` set until it is unlocked.
+pub fn Folio.open(move d: Vec<u8>, word: str) -> Option<Folio> {
+    let .Some(s) = Sheaf.open(move d) else { return .None }
+    let f = Folio { s: move s, leaves: [], gone: [], back: [], ahead: [], a: Easel.new(), leads: [] }
+    if f.s.lock != 0 && !f.s.unlock("") && !f.s.unlock(word) { return .Some(move f) }
+    f.find_pages()
+    .Some(move f)
+}
+
+/// Whether the file still needs its password.
+pub fn Folio.shut(f: Folio) -> bool { f.s.lock != 0 && f.s.key.len() == 0 }
+
+priv fn Folio.find_pages(mut f: Folio) {
+    let list = f.s.leaves()
+    // Which object each page is, found in one pass.
+    let of: Vec<u64> = Vec.filled(f.s.t.nodes.len(), 0)
+    for i in 0..f.s.at.len() { if f.s.at[i].kind == 3 && f.s.at[i].a < of.len() { of[f.s.at[i].a] = i } }
+    for x in list {
+        f.leaves.push(Slip { x, from: of[x] })
+        f.gone.push(of[x])
+    }
+    f.a.layers(mut f.s)
+}
+
+// ---- Undo ------------------------------------------------------------------------------------
+
+/// Call before any change.
+pub fn Folio.keep(mut f: Folio) {
+    f.back.push(f.leaves.clone())
+    if f.back.len() > 300 { f.back = f.back.view_of()[100..].to_vec() }
+    f.ahead = []
+    f.changes += 1
+}
+
+pub fn Folio.undo(mut f: Folio, forward: bool) -> bool {
+    if forward {
+        if f.ahead.len() == 0 { return false }
+        f.back.push(f.leaves.clone())
+        f.leaves = f.ahead.pop() ?? []
+    } else {
+        if f.back.len() == 0 { return false }
+        f.ahead.push(f.leaves.clone())
+        f.leaves = f.back.pop() ?? []
+    }
+    f.changes += 1
+    true
+}
+
+// ---- Pages -----------------------------------------------------------------------------------
+
+/// Width and height of a page as it is shown, in points.
+pub fn Folio.size(mut f: Folio, i: u64) -> (f64, f64) {
+    let q = f.s.page_box(f.leaves[i].x)
+    if f.s.page_turn(f.leaves[i].x) % 2 == 1 { (q.3 - q.1, q.2 - q.0) } else { (q.2 - q.0, q.3 - q.1) }
+}
+
+/// Takes places on the page to places as shown, `k` dots a point.
+pub fn Folio.shown(mut f: Folio, i: u64, k: f64) -> Shift {
+    let q = f.s.page_box(f.leaves[i].x)
+    page_shift(q, f.s.page_turn(f.leaves[i].x), k)
+}
+
+/// Draws a page `w` by `h` dots.
+pub fn Folio.draw(mut f: Folio, mut fonts: Fonts, i: u64, w: i32, h: i32) -> Picture needs { Measure } {
+    let (pw, ph) = f.size(i)
+    let m = f.shown(i, 1.0).then(Shift { a: w.to_f64() / pw, b: 0.0, c: 0.0, d: h.to_f64() / ph, x: 0.0, y: 0.0 })
+    f.a.blind = false
+    f.a.noting = false
+    f.a.page(mut f.s, mut fonts, f.leaves[i].x, m, w, h)
+    Picture { w, h, px: std.mem.replace(mut f.a.px, []) }
+}
+
+/// Reads where the letters of a page are, without drawing.
+pub fn Folio.read(mut f: Folio, mut fonts: Fonts, i: u64) needs { Measure } {
+    let (w, h) = f.size(i)
+    f.a.blind = true
+    f.a.noting = false
+    let m = f.shown(i, 1.0)
+    f.a.page(mut f.s, mut fonts, f.leaves[i].x, m, w.to_i32() + 1, h.to_i32() + 1)
+    f.a.blind = false
+}
+
+/// A list with one more in it, before place `at`.
+priv fn put_in<T: std.Clone>(list: [T], at: u64, x: T) -> Vec<T> {
+    let o: Vec<T> = []
+    for i in 0..list.len() {
+        if i == at { o.push(x.clone()) }
+        o.push(list[i].clone())
+    }
+    if at >= list.len() { o.push(x.clone()) }
+    o
+}
+
+priv fn picked(list: [u32], i: u64) -> bool {
+    for k in list { if k.to_u64() == i { return true } }
+    false
+}
+
+/// Takes pages out. At least one stays.
+pub fn Folio.remove(mut f: Folio, list: [u32]) -> bool {
+    let left: Vec<Slip> = []
+    for i in 0..f.leaves.len() { if !picked(list, i) { left.push(f.leaves[i]) } }
+    if left.len() == 0 || left.len() == f.leaves.len() { return false }
+    f.keep()
+    f.leaves = move left
+    true
+}
+
+pub fn Folio.turn(mut f: Folio, list: [u32], quarters: u32) {
+    f.keep()
+    for i in 0..f.leaves.len() {
+        if !picked(list, i) { continue }
+        let v = (f.s.page_turn(f.leaves[i].x) + quarters) % 4 * 90
+        let x = f.s.loose(f.leaves[i].x)
+        f.s.put(x, "Rotate", f.s.t.number(v.to_f64()))
+        f.leaves[i].x = x
+    }
+}
+
+/// Moves pages so that they stand before page `to`, keeping their order.
+pub fn Folio.shift_pages(mut f: Folio, list: [u32], to: u64) -> u64 {
+    let (some, before, after): (Vec<Slip>, Vec<Slip>, Vec<Slip>) = ([], [], [])
+    for i in 0..f.leaves.len() { if picked(list, i) { some.push(f.leaves[i]) } else if i < to { before.push(f.leaves[i]) } else { after.push(f.leaves[i]) } }
+    let at = before.len()
+    let same = true
+    let k: u64 = 0
+    for q in [some.clone()] { for z in q { if f.leaves[at + k].x != z.x { same = false }
+        k += 1 } }
+    if same { return at }
+    f.keep()
+    for q in some { before.push(q) }
+    for q in after { before.push(q) }
+    f.leaves = move before
+    at
+}
+
+pub fn Folio.double(mut f: Folio, list: [u32]) {
+    f.keep()
+    let o: Vec<Slip> = []
+    let last = 0u64
+    for i in 0..f.leaves.len() { if picked(list, i) { last = i } }
+    for i in 0..f.leaves.len() {
+        o.push(f.leaves[i])
+        if i == last { for k in 0..f.leaves.len() { if picked(list, k) { o.push(Slip { x: f.leaves[k].x }) } } }
+    }
+    f.leaves = move o
+}
+
+/// Puts an empty page before page `at`.
+pub fn Folio.blank(mut f: Folio, at: u64, w: f64, h: f64) {
+    f.keep()
+    let (a, b) = (cff_text(w), cff_text(h))
+    let raw: Vec<u8> = []
+    raw.push_str("<</Type/Page/MediaBox[0 0 $a $b]/Resources<<>>>>")
+    let i: u64 = 0
+    let x = f.s.t.read(raw, mut i, true, 0)
+    f.leaves = put_in(f.leaves, at, Slip { x })
+}
+
+/// Brings in pages of another file, before page `at`. Says how many came.
+pub fn Folio.merge(mut f: Folio, mut o: Folio, picks: [u32], at: u64) -> u64 {
+    let map: Vec<u64> = []
+    let list: Vec<Slip> = []
+    for p in picks {
+        if p.to_u64() >= o.leaves.len() { continue }
+        let x = o.s.loose(o.leaves[p.to_u64()].x)
+        list.push(Slip { x: f.s.take(mut o.s, x, mut map) })
+    }
+    if list.len() == 0 { return 0 }
+    if f.leaves.len() > 0 { f.keep() }
+    let n = list.len()
+    for k in 0..n { f.leaves = put_in(f.leaves, at + k, list[k]) }
+    n
+}
+
+/// The file with only these pages, or all of them.
+pub fn Folio.save(mut f: Folio, list: Option<Vec<u32>>) -> Vec<u8> {
+    let pages: Vec<(u64, u64)> = []
+    if list is .Some(l) { for i in l { if i.to_u64() < f.leaves.len() { pages.push((f.leaves[i.to_u64()].x, f.leaves[i.to_u64()].from)) } } } else { for q in f.leaves { pages.push((q.x, q.from)) } }
+    f.s.write(pages, f.gone)
+}
+
+// ---- Adding ----------------------------------------------------------------------------------
+
+/// How many settings a run of commands leaves open, and how many it closes too often.
+priv fn balance(d: [u8]) -> (u32, u32) {
+    let t = Tray.new()
+    let (i, open, under) = (0u64, 0u32, 0u32)
+    loop {
+        let x = t.read(d, mut i, false, 0)
+        if t.nodes[x].t == Sort.End { break }
+        if t.is(x, "q") { open += 1 } else if t.is(x, "Q") { if open == 0 { under += 1 } else { open -= 1 } } else if t.is(x, "ID") {
+            // Skips over a picture among the commands.
+            while i + 2 < d.len() && !(is_gap(d[i]) && d[i + 1] == 'E' && d[i + 2] == 'I') { i += 1 }
+        }
+        if t.nodes.len() > 1000 { t.clear() }
+    }
+    (open, under)
+}
+
+/// Adds drawing commands at the end of page `i`, whose dictionary `x` is already its own.
+priv fn Folio.append(mut f: Folio, x: u64, words: str) {
+    let raw = f.s.raw(x, "Contents")
+    let list: Vec<u64> = []
+    if f.s.kind(f.s.real(raw)) == Sort.List {
+        let n = f.s.t.nodes[f.s.real(raw)]
+        for k in n.a..n.b { list.push(f.s.t.kids[k]) }
+    } else if raw != 0 { list.push(raw) }
+    let done = false
+    if list.len() > 0 { for l in f.leads { if l == f.s.t.nodes[list[0]].a && f.s.t.nodes[list[0]].t == Sort.Ref { done = true } } }
+    if !done {
+        let (open, under) = balance(f.s.page_words(x))
+        let (a, b): (Vec<u8>, Vec<u8>) = ([], [])
+        for _ in 0..under + 1 { a.push_str("q\n") }
+        b.push_str("\n")
+        for _ in 0..open + 1 { b.push_str("Q\n") }
+        let first = f.s.add_stream("", a)
+        f.leads.push(first)
+        list = put_in(list, 0, f.s.t.ref_to(first))
+        let last = f.s.add_stream("", b)
+        list.push(f.s.t.ref_to(last))
+    }
+    let more: Vec<u8> = []
+    more.push_str("q\n$words\nQ\n")
+    let id = f.s.add_stream("", more)
+    list.push(f.s.t.ref_to(id))
+    f.s.put(x, "Contents", f.s.t.list(.List, list))
+}
+
+/// Puts a form on a page as a thing of its own, placed by `m`.
+priv fn Folio.put_form(mut f: Folio, i: u64, id: u64, m: Shift) {
+    let x = f.s.loose(f.leaves[i].x)
+    f.names += 1
+    let k = f.names
+    let name = f.free_name(x, "XObject", "RI$k")
+    f.s.lend(x, "XObject", name, f.s.t.ref_to(id))
+    let s = shift_text(m)
+    f.append(x, "$s cm /$name Do")
+    f.leaves[i].x = x
+}
+
+/// `name`, or that with more behind it if the page has such a name already.
+priv fn Folio.free_name(mut f: Folio, x: u64, sort: str, name: str) -> str {
+    let n = name.clone()
+    while f.s.raw(f.s.get(f.s.get(x, "Resources"), sort), n) != 0 { n.push("x") }
+    n
+}
+
+/// Adds shapes written in PDF commands, in points from the top left of the shown page with `y` down.
+/// `l`, `t`, `r`, `b` are their bounds. `mode` is a way of mixing, such as "Multiply".
+pub fn Folio.shape(mut f: Folio, i: u64, words: str, l: f64, t: f64, r: f64, b: f64, mode: str, alpha: f64) {
+    f.keep()
+    let m = f.shown(i, 1.0).back()
+    let (x0, y0, x1, y1, k) = (cff_text(l), cff_text(t), cff_text(r), cff_text(b), cff_text(alpha))
+    let d: Vec<u8> = []
+    d.push_str("/G gs $words")
+    let id = f.s.add_stream("/Type/XObject/Subtype/Form/BBox[$x0 $y0 $x1 $y1]/Resources<</ExtGState<</G<</BM/$mode/ca $k/CA $k>>>>>>", d)
+    f.put_form(i, id, m)
+}
+
+/// Adds the first page of a ready made PDF file; only the part inside the bounds counts.
+pub fn Folio.stamp(mut f: Folio, i: u64, move made: Vec<u8>, m: Shift, l: f64, b: f64, r: f64, t: f64) -> bool {
+    let .Some(o) = Folio.open(move made, "") else { return false }
+    if o.leaves.len() == 0 { return false }
+    let map: Vec<u64> = []
+    let x = o.leaves[0].x
+    let have = o.s.handed(x, "Resources")
+    let res = f.s.take(mut o.s, have, mut map)
+    let words = o.s.page_words(x)
+    let (x0, y0, x1, y1) = (cff_text(l), cff_text(b), cff_text(r), cff_text(t))
+    let id = f.s.add_stream("/Type/XObject/Subtype/Form/BBox[$x0 $y0 $x1 $y1]", words)
+    f.s.put(f.s.load(id), "Resources", res)
+    f.keep()
+    f.put_form(i, id, m)
+    true
+}
+
+/// Leaves out letters, and moves or takes out things.
+pub fn Folio.rework(mut f: Folio, mut fonts: Fonts, i: u64, move cuts: Vec<(u32, u32)>, move moves: Vec<(u32, Option<Shift>)>) -> bool needs { Measure } {
+    f.a.cuts = move cuts
+    f.a.moves = move moves
+    f.a.blind = true
+    f.a.noting = true
+    f.a.names = f.names
+    let m = f.shown(i, 1.0)
+    f.a.page(mut f.s, mut fonts, f.leaves[i].x, m, 10, 10)
+    f.names = f.a.names
+    f.a.blind = false
+    f.a.noting = false
+    f.a.cuts = []
+    f.a.moves = []
+    if !f.a.changed { return false }
+    let x = f.s.loose(f.leaves[i].x)
+    for q in std.mem.replace(mut f.a.fresh, []) { f.s.lend(x, "XObject", q.0, f.s.t.ref_to(q.1)) }
+    let made = std.mem.replace(mut f.a.made, [])
+    let id = f.s.add_stream("", made)
+    f.s.put(x, "Contents", f.s.t.ref_to(id))
+    f.leaves[i].x = x
+    true
+}
+
+/// Moves a thing by a step on the shown page and makes it `kx` by `ky` as big, or takes it out.
+pub fn Folio.set_thing(mut f: Folio, mut fonts: Fonts, i: u64, no: u32, by: Option<Shift>) -> bool needs { Measure } {
+    let m = f.shown(i, 1.0)
+    let how: Option<Shift> = if by is .Some(b) { .Some(m.then(b).then(m.back())) } else { .None }
+    f.keep()
+    if f.rework(mut fonts, i, [], [(no, how)]) { return true }
+    let _ = f.back.pop() ?? []
+    false
+}
+
+/// The order two things stand in, by the first difference that is not nothing.
+priv fn rank3(a: f64, b: f64, c: f64) -> std.Ordering {
+    let d = if a != 0.0 { a } else if b != 0.0 { b } else { c }
+    if d < 0.0 { .Less } else if d > 0.0 { .Greater } else { .Equal }
+}
+
+// ---- Text ------------------------------------------------------------------------------------
+
+/// The lines of the page last drawn or read.
+pub fn Folio.rows(mut f: Folio, i: u64) -> Vec<TextRow> {
+    let m = f.shown(i, 1.0)
+    let all: Vec<Spot1> = []
+    for k in 0..f.a.marks.len() {
+        let q = f.a.marks[k]
+        let (p, e, a) = (m.at(q.x, q.y), m.at(q.ex, q.ey), m.at(q.x + q.ax, q.y + q.ay))
+        let u = m.at(q.x + q.ux, q.y + q.uy)
+        let long = std.f64.hypot(a.0 - p.0, a.1 - p.1)
+        let tall = std.f64.hypot(u.0 - p.0, u.1 - p.1)
+        if long < 0.01 || tall < 0.5 || tall > 5000.0 { continue }
+        let (dx, dy) = ((a.0 - p.0) / long, (a.1 - p.1) / long)
+        let way = near(std.f64.atan2(dy, dx) * 57.29577951308232 / 3.0)
+        let along = p.0 * dx + p.1 * dy
+        all.push(Spot1 { mark: k.to_i32(), way, v: p.1 * dx - p.0 * dy, a: along, b: along + std.f64.max((e.0 - p.0) * dx + (e.1 - p.1) * dy, 0.0), size: tall, dx, dy, fixed: q.show >= f.a.own_shows || q.unseen })
+    }
+    all.sort_by({ x, y => rank3(x.way.to_f64() - y.way.to_f64(), x.v - y.v, (x.mark - y.mark).to_f64()) })
+    let out: Vec<TextRow> = []
+    let i0: u64 = 0
+    while i0 < all.len() {
+        // A band of letters whose feet stand on nearly the same height.
+        let j = i0 + 1
+        let v = all[i0].v
+        while j < all.len() && all[j].way == all[i0].way && all[j].v - v < 0.3 * std.f64.min(all[j].size, all[i0].size) { j += 1 }
+        let band = all.view_of()[i0..j].to_vec()
+        band.sort_by({ x, y => rank3(x.a - y.a, (x.mark - y.mark).to_f64(), 0.0) })
+        let run: Vec<Spot1> = []
+        for q in band {
+            let far = run.len() > 0 && (q.a - run[run.len() - 1].b > 1.6 * std.f64.max(q.size, run[run.len() - 1].size) || q.fixed != run[run.len() - 1].fixed)
+            if far { f.add_row(std.mem.replace(mut run, []), mut out) }
+            run.push(q)
+        }
+        f.add_row(move run, mut out)
+        i0 = j
+    }
+    out.sort_by({ x, y => rank3(x.first.to_f64() - y.first.to_f64(), 0.0, 0.0) })
+    out
+}
+
+@derive(Copy)
+priv struct Spot1 { mark: i32, way: i32, v: f64, a: f64, b: f64, size: f64, dx: f64, dy: f64, fixed: bool }
+
+priv fn Folio.add_row(f: Folio, move run: Vec<Spot1>, mut out: Vec<TextRow>) {
+    if run.len() == 0 { return }
+    let q = run[0]
+    let o = TextRow { letters: [], extra: [], l: 1000000000.0, t: 1000000000.0, r: -1000000000.0, b: -1000000000.0, text: "", ox: q.a * q.dx - q.v * q.dy, oy: q.a * q.dy + q.v * q.dx, dx: q.dx, dy: q.dy, size: 0.0, first: 4000000000, fixed: q.fixed }
+    let seen = false
+    for p in run {
+        let m = f.a.marks[p.mark.to_u64()]
+        let n = o.letters.len()
+        o.first = std.num.min(o.first, p.mark.to_u32())
+        if n > 0 {
+            let w = o.letters[n - 1]
+            // The same letter twice on one spot is how some files make bold.
+            if w.sign == m.sign && p.a - w.a < 0.12 * p.size && w.b - w.a > 0.15 * p.size {
+                o.extra.push(p.mark.to_u32())
+                continue
+            }
+            if p.a - w.b > 0.17 * p.size && w.sign != 32 && m.sign != 32 && w.sign != 160 { o.letters.push(Glyph1 { mark: -1, a: w.b, b: p.a, sign: 32 }) }
+        }
+        o.letters.push(Glyph1 { mark: p.mark, a: p.a, b: p.b, sign: m.sign })
+        if m.sign != 32 && m.sign != 160 { seen = true }
+        o.size = std.f64.max(o.size, p.size)
+        for c in [(p.a, p.v - p.size * 0.8), (p.b, p.v + p.size * 0.22), (p.a, p.v + p.size * 0.22), (p.b, p.v - p.size * 0.8)] {
+            let (x, y) = (c.0 * q.dx - c.1 * q.dy, c.0 * q.dy + c.1 * q.dx)
+            o.l = std.f64.min(o.l, x)
+            o.r = std.f64.max(o.r, x)
+            o.t = std.f64.min(o.t, y)
+            o.b = std.f64.max(o.b, y)
+        }
+    }
+    if !seen { return }
+    for g in o.letters { f.say_letter(g, mut o.text) }
+    out.push(move o)
+}
+
+/// Adds the letter to a text; more than one where the font says so.
+pub fn Folio.say_letter(f: Folio, g: Glyph1, mut to: str) {
+    if g.sign >= 0x80000000 && g.mark >= 0 {
+        let long = f.a.fonts[f.a.marks[g.mark.to_u64()].font.to_u64()].long
+        let k = (g.sign - 0x80000000).to_u64()
+        if k < long.len() { to.push(long[k]) }
+    } else if g.sign == 0 { to.push("\u{FFFD}") } else if g.sign == 0xFB01 { to.push("fi") } else if g.sign == 0xFB02 { to.push("fl") } else if g.sign == 160 { to.push(" ") } else { let _ = to.push_scalar(g.sign) }
+}
+
+/// Which letters of a row stay at the front and at the end when its text becomes `to`: counts of
+/// letters, and the part of `to` between them.
+priv fn Folio.differs(f: Folio, r: TextRow, to: str) -> (u64, u64, str) {
+    let parts: Vec<str> = []
+    for g in r.letters {
+        let s = ""
+        f.say_letter(g, mut s)
+        parts.push(move s)
+    }
+    let (a, i) = (0u64, 0u64)
+    while a < parts.len() && to[i..].starts_with(parts[a]) && parts[a] != "" {
+        i += parts[a].len()
+        a += 1
+    }
+    let (z, j) = (0u64, to.len())
+    while z < parts.len() - a {
+        let s = parts[parts.len() - 1 - z].clone()
+        if s == "" || j - i < s.len() || !to[i..j].ends_with(s) { break }
+        j -= s.len()
+        z += 1
+    }
+    (a, z, to[i..j].clone())
+}
+
+/// Changes the text of a line. What stays the same keeps its letters; the rest is written in the same
+/// font where that has the letters, and in the nearest one of this computer where not.
+pub fn Folio.retype(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str) -> bool needs { Measure } {
+    if to == r.text || r.fixed { return false }
+    let (a, z, middle) = f.differs(r, to)
+    let n = r.letters.len()
+    let end = n - z
+    let cuts: Vec<(u32, u32)> = []
+    // At the end of a line nothing after it has to move.
+    for k in a..n { if r.letters[k].mark >= 0 {
+        let m = f.a.marks[r.letters[k].mark.to_u64()]
+        cuts.push((m.show, m.k))
+    } }
+    for e in r.extra {
+        let m = f.a.marks[e.to_u64()]
+        cuts.push((m.show, m.k))
+    }
+    // The letter whose looks the new text takes.
+    let like: Option<Letter> = .None
+    let k = a
+    while k > 0 && like is .None {
+        k -= 1
+        if r.letters[k].mark >= 0 { like = .Some(f.a.marks[r.letters[k].mark.to_u64()]) }
+    }
+    if like is .None { for g in r.letters { if g.mark >= 0 && like is .None { like = .Some(f.a.marks[g.mark.to_u64()]) } } }
+    let .Some(m) = like else { return false }
+    let along = std.f64.hypot(m.ax, m.ay)
+    let (dx, dy) = (m.ax / along, m.ay / along)
+    // Where the new text begins, on the page.
+    let base = f.shown(i, 1.0).back()
+    let (p0, p1) = (base.at(r.ox, r.oy), base.at(r.ox + r.dx, r.oy + r.dy))
+    let step = std.f64.hypot(p1.0 - p0.0, p1.1 - p0.1)
+    let begin = if a < n { r.letters[a].a } else { r.letters[n - 1].b }
+    let first = r.letters[0].a
+    let at = (begin - first) * step
+    let (x0, y0) = (p0.0 + dx * at, p0.1 + dy * at)
+    let words = ""
+    let used: Vec<u32> = []
+    let gone = 0.0f64
+    // Can the file's own font write it?
+    let codes: Vec<u32> = []
+    let own = true
+    for c in scalars(middle) {
+        let code = f.a.code_of(mut fonts, m.font, c)
+        if code is .Some(v) { codes.push(v) } else { own = false }
+    }
+    let overlay: Option<(Vec<u8>, f64)> = .None
+    if middle != "" && own {
+        words.push(f.a.piece(m, x0, y0, codes))
+        used.push(m.font)
+        for c in codes { gone += f.a.step(mut fonts, m.font, c) * along }
+    } else if middle != "" {
+        let size = std.f64.hypot(m.ux, m.uy)
+        let face = f.a.face_like(mut fonts, m.font)
+        let pdf = Pdf.new(4000.0, 2000.0)
+        let sizes = std.f64.max(size, 0.1)
+        for c in scalars(middle) {
+            let (file, g) = fonts.pick(face, c)
+            if !fonts.files[file].fixed && c > 32 { pdf.glyph(fonts.files, file, g, c, sizes, fonts.faces[face].fake, gone, 1000.0, m.colour) }
+            gone += fonts.advance(face, c) * size
+        }
+        pdf.end_page()
+        overlay = .Some((pdf.finish(fonts.files), size))
+    }
+    // The end of the line follows, moved as one.
+    if z > 0 {
+        let start = r.letters[end].a
+        let by = gone - (start - begin) * step
+        for k in end..n {
+            if r.letters[k].mark < 0 { continue }
+            let q = f.a.marks[r.letters[k].mark.to_u64()]
+            words.push(f.a.piece(q, q.x + dx * by, q.y + dy * by, [q.code]))
+            if !used.contains(q.font) { used.push(q.font) }
+        }
+    }
+    f.keep()
+    let marks = std.mem.replace(mut f.a.marks, [])
+    if cuts.len() > 0 && !f.rework(mut fonts, i, move cuts, []) {
+        f.a.marks = move marks
+        let _ = f.undo(false)
+        let _ = f.ahead.pop() ?? []
+        return false
+    }
+    if words != "" {
+        let x = f.s.loose(f.leaves[i].x)
+        for u in used {
+            let node = f.a.fonts[u.to_u64()].node
+            let no = f.s.no_of(node)
+            f.s.lend(x, "Font", "RIf$u", if no != 0 { f.s.t.ref_to(no) } else { node })
+        }
+        f.append(x, words)
+        f.leaves[i].x = x
+    }
+    if overlay is .Some(o) {
+        let count = f.back.len()
+        let up = std.f64.hypot(m.ux, m.uy)
+        let s = Shift { a: dx, b: dy, c: m.ux / up, d: m.uy / up, x: 0.0, y: 0.0 }
+        let foot = s.at(0.0, 1000.0)
+        let _ = f.stamp(i, o.0.clone(), Shift { x: x0 - foot.0, y: y0 - foot.1, ..s }, -1.0, 1000.0 - o.1 * 0.4, gone + o.1 * 0.5, 1000.0 + o.1 * 1.2)
+        f.back.truncate(count)
+    }
+    true
+}
+
+/// Commands that write codes with the looks of a letter, from a place on the page.
+priv fn Easel.piece(a: Easel, m: Letter, x: f64, y: f64, codes: [u32]) -> str {
+    let c = m.colour
+    let (r, g, b) = (cff_text((c >> 16 & 255).to_f64() / 255.0), cff_text((c >> 8 & 255).to_f64() / 255.0), cff_text((c & 255).to_f64() / 255.0))
+    let s = shift_text(Shift { a: m.ax, b: m.ay, c: m.ux, d: m.uy, x, y })
+    let text = ""
+    for v in codes {
+        if a.fonts[m.font.to_u64()].two && v >= 0 { text.push(two_hex((v >> 8 & 255).to_u8())) }
+        text.push(two_hex((v & 255).to_u8()))
+    }
+    let f = m.font
+    "BT /RIf$f 1 Tf $r $g $b rg $s Tm <$text> Tj ET\n"
+}
+
+/// The code for a letter in a font of the file, if the font can draw it.
+priv fn Easel.code_of(mut a: Easel, mut fonts: Fonts, font: u32, c: u32) -> Option<u32> needs { Measure } {
+    let k = font.to_u64()
+    // Fonts with codes of mixed length are left alone.
+    for q in a.fonts[k].spans { if q.0 != 2 { return .None } }
+    let .Some(code) = a.fonts[k].code_for(c) else { return .None }
+    if c == 32 || a.fonts[k].how == 0 || a.fonts[k].how == 3 { return .Some(code) }
+    if a.outline(mut fonts, font, code, Shift.none()).len() > 0 { .Some(code) } else { .None }
+}
+
+priv fn Easel.face_like(mut a: Easel, mut fonts: Fonts, font: u32) -> u64 needs { Measure } { a.system_letter(mut fonts, font.to_u64(), 'x').0 }
+
+/// Takes out all letters and pictures whose middle lies in a rectangle of the shown page, and paints
+/// the place in `colour`.
+pub fn Folio.wipe(mut f: Folio, mut fonts: Fonts, i: u64, l: f64, t: f64, r: f64, b: f64, colour: u32) needs { Measure } {
+    f.read(mut fonts, i)
+    let m = f.shown(i, 1.0)
+    let cuts: Vec<(u32, u32)> = []
+    for q in f.a.marks {
+        if q.show >= f.a.own_shows { continue }
+        let p = m.at((q.x + q.ex) / 2.0 + q.ux * 0.3, (q.y + q.ey) / 2.0 + q.uy * 0.3)
+        if p.0 >= l && p.0 <= r && p.1 >= t && p.1 <= b { cuts.push((q.show, q.k)) }
+    }
+    let moves: Vec<(u32, Option<Shift>)> = []
+    for q in f.a.things {
+        let (p, e) = (m.at(q.l, q.b), m.at(q.r, q.t))
+        if std.f64.min(p.0, e.0) >= l - 1.0 && std.f64.max(p.0, e.0) <= r + 1.0 && std.f64.min(p.1, e.1) >= t - 1.0 && std.f64.max(p.1, e.1) <= b + 1.0 { moves.push((q.no, .None)) }
+    }
+    let count = f.back.len()
+    f.keep()
+    if cuts.len() > 0 || moves.len() > 0 { let _ = f.rework(mut fonts, i, move cuts, move moves) }
+    let ink = ink_words(colour)
+    let (x, y, w, h) = (cff_text(l), cff_text(t), cff_text(r - l), cff_text(b - t))
+    f.shape(i, "$ink rg $x $y $w $h re f", l, t, r, b, "Normal", 1.0)
+    f.back.truncate(count + 1)
+}
+
+pub fn ink_words(c: u32) -> str {
+    let (r, g, b) = (cff_text((c >> 16 & 255).to_f64() / 255.0), cff_text((c >> 8 & 255).to_f64() / 255.0), cff_text((c & 255).to_f64() / 255.0))
+    "$r $g $b"
+}
+
+/// Writes lines of text on a page with a font of this computer; `x`, `y` is the top left corner.
+/// `spin` turns it, in degrees, around that corner.
+pub fn Folio.write_text(mut f: Folio, mut fonts: Fonts, i: u64, x: f64, y: f64, text: str, family: str, flags: u32, size: f64, colour: u32, spin: f64, alpha: f64) -> bool needs { Measure } {
+    let face = fonts.face(family, flags)
+    let (up, down) = fonts.vertical(face)
+    let line = (up + down) * size
+    let p = Pdf.new(20000.0, 10000.0)
+    let wide = 0.0f64
+    let n = 0.0f64
+    for part in pieces(text, '\n') {
+        let at = 10.0f64
+        for c in scalars(part) {
+            let (file, g) = fonts.pick(face, c)
+            if !fonts.files[file].fixed && c > 32 { p.glyph(fonts.files, file, g, c, size, fonts.faces[face].fake, at, 100.0 + n * line + up * size, colour) }
+            at += fonts.advance(face, if c < 32 { 32 } else { c }) * size
+        }
+        wide = std.f64.max(wide, at)
+        n += 1.0
+    }
+    p.end_page()
+    let made = p.finish(fonts.files)
+    let t = spin / 57.29577951308232
+    // From the maker's page, whose rows run up, to the shown page.
+    let m = Shift { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: -10.0, y: 9900.0 }.then(Shift { a: std.f64.cos(t), b: std.f64.sin(t), c: -std.f64.sin(t), d: std.f64.cos(t), x, y }).then(f.shown(i, 1.0).back())
+    if alpha >= 1.0 { return f.stamp(i, move made, m, 9.0, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) }
+    // See-through text is one form inside another that sets how much shows.
+    let was = f.leaves[i]
+    if !f.stamp(i, move made, Shift.none(), 9.0, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) { return false }
+    let k = f.names
+    let res = f.s.get(f.leaves[i].x, "Resources")
+    let inner = f.s.raw(f.s.get(res, "XObject"), "RI$k")
+    f.leaves[i] = was
+    let (b, r) = (cff_text(9900.0 - n * line - 1.0), cff_text(wide + 1.0))
+    let d: Vec<u8> = []
+    d.push_str("/G gs /T Do")
+    let v = cff_text(alpha)
+    let id = f.s.add_stream("/Type/XObject/Subtype/Form/BBox[9 $b $r 9901]/Resources<</ExtGState<</G<</ca $v/CA $v>>>>>>", d)
+    f.s.lend(f.s.load(id), "XObject", "T", inner)
+    f.put_form(i, id, m)
+    true
+}
+
+/// Puts a picture on a page. `kind` and `data` are as `Pdf.picture` takes them.
+pub fn Folio.put_picture(mut f: Folio, i: u64, kind: u32, data: [u8], pic: Picture, x: f64, y: f64, w: f64, h: f64) -> bool {
+    let p = Pdf.new(w, h)
+    p.picture(1, kind, data, pic, 0.0, 0.0, w, h)
+    p.end_page()
+    let m = Shift { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x, y: y + h }.then(f.shown(i, 1.0).back())
+    f.stamp(i, p.finish([]), m, 0.0, 0.0, w, h)
+}

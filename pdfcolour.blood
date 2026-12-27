@@ -1,0 +1,658 @@
+/// Colours, pictures and small sums that PDF files describe.
+namespace writer
+
+// ---- Functions -------------------------------------------------------------------------------
+
+pub struct Sum {
+    kind: u32 = 9
+    domain: Vec<f64>
+    range: Vec<f64>
+    /// Values at both ends and the bend between them; or the stops, and how parts are laid out.
+    c0: Vec<f64>
+    c1: Vec<f64>
+    n: f64 = 1.0
+    parts: Vec<u64>
+    size: Vec<u64>
+    grid: Vec<f32>
+    ops: Vec<(u32, f64)>
+}
+
+pub struct Space {
+    /// 1 grey, 2 red green blue, 3 inks, 4 Lab, 5 a list of colours, 6 tints, 7 patterns
+    kind: u32 = 1
+    n: u64 = 1
+    base: u64 = 0
+    sum: u64 = 0
+    list: Vec<u8>
+    white: Vec<f64>
+}
+
+/// What a file's colours are, kept so that each is worked out once.
+pub struct Paints {
+    sums: Vec<Sum>
+    spaces: Vec<Space>
+    known: Vec<(u64, u64)>
+}
+
+pub fn Paints.new() -> Paints {
+    Paints { sums: [], spaces: [Space { list: [], white: [] }, Space { list: [], white: [] }, Space { kind: 2, n: 3, list: [], white: [] }, Space { kind: 3, n: 4, list: [], white: [] }, Space { kind: 7, n: 0, list: [], white: [] }], known: [] }
+}
+
+priv const SUM_WORDS: str = "abs add and atan bitshift ceiling copy cos cvi cvr div dup eq exch exp false floor ge gt idiv index le ln log lt mod mul ne neg not or pop roll round sin sqrt sub true truncate xor if ifelse"
+
+/// Reads a function; `None` if it makes no sense.
+pub fn Paints.sum(mut p: Paints, mut s: Sheaf, x: u64, deep: u32) -> Option<u64> {
+    if deep > 8 || x == 0 || s.get(x, "FunctionType") == 0 { return .None }
+    let kind = count_of(s.num(x, "FunctionType"))
+    let f = Sum { kind: std.num.min(kind, 9).to_u32(), domain: s.numbers(s.get(x, "Domain")), range: s.numbers(s.get(x, "Range")), c0: [], c1: [], parts: [], size: [], grid: [], ops: [] }
+    if f.domain.len() < 2 { f.domain = [0.0, 1.0] }
+    match kind {
+        0 => {
+            for v in s.numbers(s.get(x, "Size")) { f.size.push(std.num.max(count_of(v), 1)) }
+            f.c0 = s.numbers(s.get(x, "Encode"))
+            f.c1 = s.numbers(s.get(x, "Decode"))
+            let outs = f.range.len() / 2
+            let total = outs
+            for v in f.size { total = std.num.min(total, 4000000) * std.num.min(v, 4000000) }
+            if outs == 0 || f.size.len() != f.domain.len() / 2 || total > 4000000 { return .None }
+            if f.c0.len() < f.size.len() * 2 {
+                f.c0 = []
+                for v in f.size {
+                    f.c0.push(0.0)
+                    f.c0.push((v - 1).to_f64())
+                }
+            }
+            if f.c1.len() < outs * 2 { f.c1 = f.range.clone() }
+            let bits = count_of(s.num(x, "BitsPerSample"))
+            if bits == 0 || bits > 32 { return .None }
+            let d = s.data(x)
+            let top = if bits == 32 { 4294967295.0 } else { ((1u64 << bits) - 1).to_f64() }
+            for i in 0..total { f.grid.push((bits_at(d, i * bits, bits).to_f64() / top).to_f32()) }
+        }
+        2 => {
+            f.c0 = s.numbers(s.get(x, "C0"))
+            f.c1 = s.numbers(s.get(x, "C1"))
+            if f.c0.len() == 0 { f.c0 = [0.0] }
+            if f.c1.len() == 0 { f.c1 = [1.0] }
+            if f.c1.len() < f.c0.len() { return .None }
+            f.n = s.num(x, "N")
+        }
+        3 => {
+            for q in s.items(s.get(x, "Functions")) {
+                let .Some(k) = p.sum(mut s, q, deep + 1) else { return .None }
+                f.parts.push(k)
+            }
+            f.c0 = s.numbers(s.get(x, "Bounds"))
+            f.c1 = s.numbers(s.get(x, "Encode"))
+            if f.parts.len() == 0 || f.c0.len() + 1 < f.parts.len() || f.c1.len() < f.parts.len() * 2 { return .None }
+        }
+        4 => {
+            let words = pieces(SUM_WORDS, ' ')
+            let d = s.data(x)
+            let word = ""
+            let open: Vec<u64> = []
+            for i in 0..d.len() + 1 {
+                let c = if i < d.len() { d[i] } else { 32 }
+                if !is_gap(c) && c != '{' && c != '}' {
+                    if c < 128 { word.push_byte(c) }
+                    continue
+                }
+                if word != "" {
+                    let k = 0u32
+                    for w in 0..words.len() { if words[w] == word { k = w.to_u32() + 1 } }
+                    f.ops.push((k, if k == 0 { cff_number(word) } else { 0.0 }))
+                    word = ""
+                }
+                if c == '{' {
+                    open.push(f.ops.len())
+                    f.ops.push((100, 0.0))
+                } else if c == '}' {
+                    if open.len() == 0 { return .None }
+                    let a = open.pop() ?? 0
+                    f.ops[a].1 = f.ops.len().to_f64()
+                    f.ops.push((101, 0.0))
+                }
+            }
+            if open.len() > 0 || f.range.len() < 2 { return .None }
+        }
+        _ => return .None
+    }
+    p.sums.push(move f)
+    .Some(p.sums.len() - 1)
+}
+
+/// `n` bits starting at bit `at`, highest first.
+pub fn bits_at(d: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    let i = at
+    let left = n
+    while left > 0 {
+        let b = if i / 8 < d.len() { d[i / 8].to_u64() } else { 0 }
+        let here = std.num.min(8 - i % 8, left)
+        v = (v << here) | ((b >> (8 - i % 8 - here)) & ((1u64 << here) - 1))
+        i += here
+        left -= here
+    }
+    v
+}
+
+priv fn spread(v: f64, a: f64, b: f64, c: f64, d: f64) -> f64 { if b == a { c } else { c + (v - a) * (d - c) / (b - a) } }
+priv fn between(v: f64, a: f64, b: f64) -> f64 { if v < a { a } else if v > b { b } else { v } }
+
+pub fn Paints.work(p: Paints, no: u64, input: [f64]) -> Vec<f64> {
+    let f = p.sums[no]
+    let x: Vec<f64> = []
+    for i in 0..input.len() { if i * 2 + 1 < f.domain.len() { x.push(between(input[i], f.domain[i * 2], f.domain[i * 2 + 1])) } }
+    let o: Vec<f64> = []
+    if x.len() == 0 { return o }
+    match f.kind {
+        0 => {
+            let outs = f.range.len() / 2
+            let (low, part): (Vec<u64>, Vec<f64>) = ([], [])
+            for i in 0..f.size.len() {
+                let v = if i < x.len() { x[i] } else { 0.0 }
+                let e = between(spread(v, f.domain[i * 2], f.domain[i * 2 + 1], f.c0[i * 2], f.c0[i * 2 + 1]), 0.0, (f.size[i] - 1).to_f64())
+                let k = std.num.min(e.to_u64(), if f.size[i] > 1 { f.size[i] - 2 } else { 0 })
+                low.push(k)
+                part.push(e - k.to_f64())
+            }
+            for j in 0..outs {
+                let sum = 0.0
+                for corner in 0..1u64 << low.len() {
+                    let (w, at, step) = (1.0f64, 0u64, 1u64)
+                    for i in 0..low.len() {
+                        let high = corner >> i & 1 == 1
+                        w = w * (if high { part[i] } else { 1.0 - part[i] })
+                        at += std.num.min(low[i] + (if high { 1 } else { 0 }), f.size[i] - 1) * step
+                        step = step * f.size[i]
+                    }
+                    if w > 0.0 { sum += w * f.grid[at * outs + j].to_f64() }
+                }
+                o.push(f.c1[j * 2] + sum * (f.c1[j * 2 + 1] - f.c1[j * 2]))
+            }
+        }
+        2 => {
+            let k = if f.n == 1.0 { x[0] } else if x[0] <= 0.0 { if f.n == 0.0 { 1.0 } else { 0.0 } } else { std.f64.pow(x[0], f.n) }
+            for j in 0..f.c0.len() { o.push(f.c0[j] + k * (f.c1[j] - f.c0[j])) }
+        }
+        3 => {
+            let k: u64 = 0
+            while k + 1 < f.parts.len() && x[0] >= f.c0[k] { k += 1 }
+            let a = if k == 0 { f.domain[0] } else { f.c0[k - 1] }
+            let b = if k + 1 == f.parts.len() { f.domain[1] } else { f.c0[k] }
+            o = p.work(f.parts[k], [spread(x[0], a, b, f.c1[k * 2], f.c1[k * 2 + 1])])
+        }
+        4 => o = run_sum(f.ops, move x, f.range.len() / 2)
+        _ => {}
+    }
+    for j in 0..o.len() { if j * 2 + 1 < f.range.len() { o[j] = between(o[j], f.range[j * 2], f.range[j * 2 + 1]) } }
+    o
+}
+
+priv fn run_sum(ops: [(u32, f64)], move st: Vec<f64>, outs: u64) -> Vec<f64> {
+    let back: Vec<u64> = []
+    let blocks: Vec<u64> = []
+    let i: u64 = 1
+    let turn = 180.0 / 3.14159265358979
+    for _ in 0..20000u32 {
+        if i >= ops.len() || st.len() > 200 { break }
+        let (k, v) = ops[i]
+        i += 1
+        if k == 0 {
+            st.push(v)
+            continue
+        }
+        if k == 100 {
+            blocks.push(i)
+            i = v.to_u64() + 1
+            continue
+        }
+        if k == 101 {
+            i = back.pop() ?? ops.len()
+            continue
+        }
+        if k == 41 || k == 42 {
+            let b = blocks.pop() ?? 0
+            let a = if k == 42 { blocks.pop() ?? 0 } else { b }
+            let yes = (st.pop() ?? 0.0) != 0.0
+            if yes || k == 42 {
+                back.push(i)
+                i = if yes { a } else { b }
+            }
+            continue
+        }
+        if k == 16 || k == 38 {
+            st.push(if k == 38 { 1.0 } else { 0.0 })
+            continue
+        }
+        let y = st.pop() ?? 0.0
+        match k {
+            1 => st.push(std.f64.abs(y))
+            6 => st.push(std.f64.ceil(y))
+            7 => {
+                let n = count_of(y)
+                if n > 0 && n <= st.len() { for q in st.len() - n..st.len() { st.push(st[q]) } }
+            }
+            8 => st.push(std.f64.cos(y / turn))
+            9 | 39 => st.push(std.f64.trunc(y))
+            10 => st.push(y)
+            12 => {
+                st.push(y)
+                st.push(y)
+            }
+            17 => st.push(std.f64.floor(y))
+            21 => {
+                let n = count_of(y)
+                if n < st.len() { st.push(st[st.len() - 1 - n]) }
+            }
+            23 => st.push(if y > 0.0 { std.f64.ln(y) } else { 0.0 })
+            24 => st.push(if y > 0.0 { std.f64.ln(y) / 2.302585092994046 } else { 0.0 })
+            29 => st.push(-y)
+            30 => st.push(if y == 0.0 { 1.0 } else { 0.0 })
+            32 => {}
+            33 => {
+                let n = count_of(st.pop() ?? 0.0)
+                if n > 1 && n <= st.len() {
+                    let base = st.len() - n
+                    let was: Vec<f64> = st.view_of()[base..].to_vec()
+                    let j = ((y % n.to_f64()) + n.to_f64()).to_u64() % n
+                    for q in 0..n { st[base + (q + j) % n] = was[q] }
+                }
+            }
+            34 => st.push(std.f64.floor(y + 0.5))
+            35 => st.push(std.f64.sin(y / turn))
+            36 => st.push(std.f64.sqrt(std.f64.max(y, 0.0)))
+            _ => {
+                let x = st.pop() ?? 0.0
+                let (a, b) = (std.f64.to_i32_sat(x), std.f64.to_i32_sat(y))
+                match k {
+                    2 => st.push(x + y)
+                    3 => st.push((a & b).to_f64())
+                    4 => {
+                        let d = std.f64.atan2(x, y) * turn
+                        st.push(if d < 0.0 { d + 360.0 } else { d })
+                    }
+                    5 => st.push(if b >= 0 && b < 31 { std.f64.floor(x * (1u32 << b.to_u32()).to_f64()) } else if b < 0 && b > -31 { std.f64.floor(x / (1u32 << (-b).to_u32()).to_f64()) } else { 0.0 })
+                    11 => st.push(if y == 0.0 { 0.0 } else { x / y })
+                    13 => st.push(if x == y { 1.0 } else { 0.0 })
+                    14 => {
+                        st.push(y)
+                        st.push(x)
+                    }
+                    15 => st.push(if x < 0.0 && y != std.f64.floor(y) { 0.0 } else { std.f64.pow(x, y) })
+                    18 => st.push(if x >= y { 1.0 } else { 0.0 })
+                    19 => st.push(if x > y { 1.0 } else { 0.0 })
+                    20 => st.push(if b == 0 { 0.0 } else { std.f64.trunc(x / y) })
+                    22 => st.push(if x <= y { 1.0 } else { 0.0 })
+                    25 => st.push(if x < y { 1.0 } else { 0.0 })
+                    26 => st.push(if b == 0 { 0.0 } else { x - std.f64.trunc(x / y) * y })
+                    27 => st.push(x * y)
+                    28 => st.push(if x != y { 1.0 } else { 0.0 })
+                    31 => st.push((a | b).to_f64())
+                    37 => st.push(x - y)
+                    40 => st.push((a ^ b).to_f64())
+                    _ => {}
+                }
+            }
+        }
+    }
+    while st.len() < outs { st.push(0.0) }
+    if st.len() > outs { st.view_of()[st.len() - outs..].to_vec() } else { st }
+}
+
+// ---- Colours ---------------------------------------------------------------------------------
+
+pub fn shade3(r: f64, g: f64, b: f64) -> u32 { near(between(r, 0.0, 1.0) * 255.0).to_u32() << 16 | near(between(g, 0.0, 1.0) * 255.0).to_u32() << 8 | near(between(b, 0.0, 1.0) * 255.0).to_u32() }
+
+/// Printing inks as they look on paper.
+pub fn from_inks(c0: f64, m0: f64, y0: f64, k0: f64) -> u32 {
+    let (c, m, y, k) = (between(c0, 0.0, 1.0), between(m0, 0.0, 1.0), between(y0, 0.0, 1.0), between(k0, 0.0, 1.0))
+    let r = 255.0 + c * (-4.387332384609988 * c + 54.48615194189176 * m + 18.82290502165302 * y + 212.25662451639585 * k - 285.2331026137004) + m * (1.7149763477362134 * m - 5.6096736904047315 * y - 17.873870861415444 * k - 5.497006427196366) + y * (-2.5217340131683033 * y - 21.248923337353073 * k + 17.5119270841813) + k * (-21.86122147463605 * k - 189.48180835922747)
+    let g = 255.0 + c * (8.841041422036149 * c + 60.118027045597366 * m + 6.871425592049007 * y + 31.159100130055922 * k - 79.2970844816548) + m * (-15.310361306967817 * m + 17.575251261109482 * y + 131.35250912493976 * k - 190.9453302588951) + y * (4.444339102852739 * y + 9.8632861493405 * k - 24.86741582555878) + k * (-20.737325471181034 * k - 187.80453709719578)
+    let b = 255.0 + c * (0.8842522430003296 * c + 8.078677503112928 * m + 30.89978309703729 * y - 0.23883238689178934 * k - 14.183576799673286) + m * (10.49593273432072 * m + 63.02378494754052 * y + 50.606957656360734 * k - 112.23884253719248) + y * (0.03296041114873217 * y + 115.60384449646641 * k - 193.58209356861505) + k * (-22.33816807309886 * k - 180.12613974708367)
+    shade3(r / 255.0, g / 255.0, b / 255.0)
+}
+
+/// The space a name or list describes, looked up in the resources `res` if need be.
+pub fn Paints.space(mut p: Paints, mut s: Sheaf, x0: u64, res: u64, deep: u32) -> u64 {
+    if deep > 6 || x0 == 0 { return 1 }
+    let x = x0
+    if s.kind(x) == Sort.Name {
+        match s.text(x) {
+            "DeviceGray" | "G" | "CalGray" => return 1
+            "DeviceRGB" | "RGB" | "CalRGB" => return 2
+            "DeviceCMYK" | "CMYK" => return 3
+            "Pattern" => return 4
+            _ => {
+                x = s.get(s.get(res, "ColorSpace"), s.text(x))
+                if x == 0 { return 1 }
+                if s.kind(x) == Sort.Name { return p.space(mut s, x, 0, deep + 1) }
+            }
+        }
+    }
+    for k in p.known { if k.0 == x { return k.1 } }
+    let q = s.items(x)
+    if q.len() == 0 { return 1 }
+    let made = match s.text(q[0]) {
+        "ICCBased" => {
+            let n = if q.len() > 1 { count_of(s.num(q[1], "N")) } else { 0 }
+            if n == 1 { 1 } else if n == 4 { 3 } else { 2 }
+        }
+        "Lab" => {
+            let more = if q.len() > 1 { q[1] } else { 0 }
+            let w = s.numbers(s.get(more, "WhitePoint"))
+            if w.len() < 3 { w = [0.95, 1.0, 1.09] }
+            let r = s.numbers(s.get(more, "Range"))
+            if r.len() != 4 { r = [-100.0, 100.0, -100.0, 100.0] }
+            for v in r { w.push(v) }
+            p.spaces.push(Space { kind: 4, n: 3, list: [], white: move w })
+            p.spaces.len() - 1
+        }
+        "Indexed" | "I" => {
+            if q.len() < 4 { return 1 }
+            let base = p.space(mut s, q[1], res, deep + 1)
+            let list = if s.kind(q[3]) == Sort.Stream { s.data(q[3]) } else { s.t.bytes(q[3]).to_vec() }
+            p.spaces.push(Space { kind: 5, base, list: move list, white: [] })
+            p.spaces.len() - 1
+        }
+        "Separation" | "DeviceN" => {
+            if q.len() < 4 { return 1 }
+            let base = p.space(mut s, q[2], res, deep + 1)
+            let .Some(sum) = p.sum(mut s, q[3], 0) else { return 1 }
+            let n = if s.kind(q[1]) == Sort.List { s.items(q[1]).len() } else { 1 }
+            // An ink called None leaves no mark.
+            p.spaces.push(Space { kind: 6, n, base, sum, list: [], white: if s.text(q[1]) == "None" { [1.0] } else { [] } })
+            p.spaces.len() - 1
+        }
+        "Pattern" => {
+            if q.len() < 2 { return 4 }
+            let base = p.space(mut s, q[1], res, deep + 1)
+            p.spaces.push(Space { kind: 7, n: p.spaces[base].n, base, list: [], white: [] })
+            p.spaces.len() - 1
+        }
+        _ => p.space(mut s, q[0], res, deep + 1)
+    }
+    p.known.push((x, made))
+    made
+}
+
+pub fn Paints.colour(p: Paints, no: u64, v: [f64]) -> u32 {
+    let q = p.spaces[no]
+    match q.kind {
+        1 => shade3(part_of(v, 0), part_of(v, 0), part_of(v, 0))
+        2 => shade3(part_of(v, 0), part_of(v, 1), part_of(v, 2))
+        3 => from_inks(part_of(v, 0), part_of(v, 1), part_of(v, 2), part_of(v, 3))
+        4 => {
+            let l = (part_of(v, 0) + 16.0) / 116.0
+            let x = lab_part(l + part_of(v, 1) / 500.0) * q.white[0]
+            let y = lab_part(l) * q.white[1]
+            let z = lab_part(l - part_of(v, 2) / 200.0) * q.white[2]
+            shade3(gamma(3.1339 * x - 1.6169 * y - 0.4906 * z), gamma(-0.9785 * x + 1.9160 * y + 0.0333 * z), gamma(0.0720 * x - 0.2290 * y + 1.4057 * z))
+        }
+        5 => {
+            let n = p.spaces[q.base].n
+            let i = count_of(part_of(v, 0)) * n
+            let w: Vec<f64> = []
+            for k in 0..n { w.push(p.stretch(q.base, k, if i + k < q.list.len() { q.list[i + k].to_f64() / 255.0 } else { 0.0 })) }
+            p.colour(q.base, w)
+        }
+        6 => p.colour(q.base, p.work(q.sum, v))
+        _ => 0
+    }
+}
+
+priv fn part_of(v: [f64], i: u64) -> f64 { if i < v.len() { v[i] } else { 0.0 } }
+
+/// Takes a part between 0 and 1 to what the space counts in.
+priv fn Paints.stretch(p: Paints, no: u64, k: u64, v: f64) -> f64 {
+    let q = p.spaces[no]
+    if q.kind != 4 { return v }
+    if k == 0 { v * 100.0 } else { q.white[1 + k * 2] + v * (q.white[2 + k * 2] - q.white[1 + k * 2]) }
+}
+
+priv fn lab_part(v: f64) -> f64 { if v >= 6.0 / 29.0 { v * v * v } else { 108.0 / 841.0 * (v - 4.0 / 29.0) } }
+priv fn gamma(v: f64) -> f64 { if v <= 0.0031308 { std.f64.max(v, 0.0) * 12.92 } else { 1.055 * std.f64.pow(v, 1.0 / 2.4) - 0.055 } }
+
+// ---- Pictures --------------------------------------------------------------------------------
+
+/// The most dots a picture may have.
+priv const MOST_DOTS: u64 = 60000000
+
+/// A picture object as pixels. `ink` colours pictures that are only a stencil.
+pub fn Paints.image(mut p: Paints, mut s: Sheaf, x: u64, res: u64, ink: u32, deep: u32) -> Option<Picture> {
+    let w = count_of(s.t.nodes[s.first_of(x, "Width", "W")].n)
+    let h = count_of(s.t.nodes[s.first_of(x, "Height", "H")].n)
+    if w == 0 || h == 0 || w > 60000 || h > 60000 || w * h > MOST_DOTS { return .None }
+    let bits = count_of(s.t.nodes[s.first_of(x, "BitsPerComponent", "BPC")].n)
+    let stencil = s.t.yes(s.first_of(x, "ImageMask", "IM"))
+    let swap = s.numbers(s.first_of(x, "Decode", "D"))
+    let (d, kind, way) = s.data_until(x)
+    let space: u64 = 1
+    let named = s.first_of(x, "ColorSpace", "CS")
+    if !stencil && named != 0 { space = p.space(mut s, named, res, 0) }
+    let out = Picture { w: w.to_i32(), h: h.to_i32(), px: [] }
+    if kind == "DCTDecode" || kind == "DCT" {
+        let .Some(q) = read_picture(d) else { return .None }
+        out = move q
+        let c = p.spaces[space].kind
+        if c == 5 || (c == 6 && p.spaces[space].n == 1) || (c == 1 && swap.len() >= 2 && swap[0] > swap[1]) {
+            // One ink: the grey of the photo says how much of it.
+            let list: Vec<u32> = []
+            for i in 0..256u32 { list.push(p.colour(space, [if c == 5 { i.to_f64() } else if swap.len() >= 2 && swap[0] > swap[1] { 1.0 - i.to_f64() / 255.0 } else { i.to_f64() / 255.0 }])) }
+            for i in 0..out.px.len() { out.px[i] = 0xFF000000 | list[(out.px[i] & 255).to_u64()] }
+        }
+    } else if kind == "JPXDecode" || kind == "JBIG2Decode" {
+        // Kinds this reader does not know show as an empty grey field.
+        out = Picture { w: 1, h: 1, px: [if stencil { 0 } else { 0xFFD8D8D8 }] }
+        return .Some(move out)
+    } else {
+        if kind == "CCITTFaxDecode" || kind == "CCF" {
+            d = read_fax(d, s.num(way, "K"), if s.get(way, "Columns") == 0 { 1728 } else { count_of(s.num(way, "Columns")) }, h, s.t.yes(s.get(way, "BlackIs1")), s.t.yes(s.get(way, "EncodedByteAlign")))
+            bits = 1
+        }
+        if stencil {
+            let on: u64 = if swap.len() > 0 && swap[0] == 1.0 { 1 } else { 0 }
+            let row = (w + 7) / 8
+            out.px = Vec.with_capacity(w * h)
+            for y in 0..h { for i in 0..w {
+                let at = y * row + i / 8
+                let b = if at < d.len() { (d[at] >> (7 - (i % 8).to_u32().to_u8())).to_u64() & 1 } else { 1 - on }
+                out.px.push(if b == on { 0xFF000000 | ink } else { ink })
+            } }
+            return .Some(move out)
+        }
+        if bits == 0 { bits = 8 }
+        if bits > 16 { return .None }
+        let n = std.num.max(p.spaces[space].n, 1)
+        if n > 32 { return .None }
+        let row = (w * n * bits + 7) / 8
+        let top = ((1u64 << bits) - 1).to_f64()
+        let c = p.spaces[space].kind
+        let (from, wide): (Vec<f64>, Vec<f64>) = ([], [])
+        for k in 0..n {
+            let (a, b) = if swap.len() >= n * 2 { (swap[k * 2], swap[k * 2 + 1]) } else if c == 5 { (0.0f64, top) } else { (p.stretch(space, k, 0.0), p.stretch(space, k, 1.0)) }
+            from.push(a)
+            wide.push(b - a)
+        }
+        let clear = s.get(x, "Mask")
+        let hide = if s.kind(clear) == Sort.List { s.numbers(clear) } else { [] }
+        out.px = Vec.with_capacity(w * h)
+        if n == 1 && bits <= 8 {
+            let list: Vec<u32> = []
+            for i in 0..1u64 << bits {
+                let v = p.colour(space, [from[0] + i.to_f64() / top * wide[0]])
+                list.push(if hide.len() >= 2 && i.to_f64() >= hide[0] && i.to_f64() <= hide[1] { v } else { 0xFF000000 | v })
+            }
+            for y in 0..h { for i in 0..w { out.px.push(if (y * row + i * bits / 8) < d.len() { list[bits_at(d, y * row * 8 + i * bits, bits)] } else { 0xFFFFFFFF }) } }
+        } else if c == 2 && bits == 8 && swap.len() == 0 && hide.len() == 0 {
+            for y in 0..h { for i in 0..w {
+                let at = y * row + i * 3
+                out.px.push(if at + 2 < d.len() { 0xFF000000 | d[at].to_u32() << 16 | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() } else { 0xFFFFFFFF })
+            } }
+        } else {
+            let (was, seen) = (Vec.filled(n, 99999999u64), 0u32)
+            let v: Vec<f64> = Vec.filled(n, 0.0)
+            for y in 0..h { for i in 0..w {
+                let (same, hidden) = (true, hide.len() >= n * 2)
+                for k in 0..n {
+                    let b = bits_at(d, y * row * 8 + (i * n + k) * bits, bits)
+                    if b != was[k] {
+                        same = false
+                        was[k] = b
+                        v[k] = from[k] + b.to_f64() / top * wide[k]
+                    }
+                    if hidden && (b.to_f64() < hide[k * 2] || b.to_f64() > hide[k * 2 + 1]) { hidden = false }
+                }
+                if !same { seen = p.colour(space, v) }
+                out.px.push(if hidden { seen } else { 0xFF000000 | seen })
+            } }
+        }
+    }
+    // A second picture may say how much of each dot shows.
+    let soft = s.get(x, "SMask")
+    let hard = s.get(x, "Mask")
+    if deep == 0 && (soft != 0 || s.kind(hard) == Sort.Stream) {
+        let .Some(m) = p.image(mut s, if soft != 0 { soft } else { hard }, 0, 0, 1) else { return .Some(move out) }
+        if m.w.to_u64() * m.h.to_u64() > out.w.to_u64() * out.h.to_u64() { out = out.sized(m.w, m.h) } else if m.w != out.w || m.h != out.h { m = m.sized(out.w, out.h) }
+        for i in 0..out.px.len() {
+            let a = if soft != 0 { m.px[i] & 255 } else { m.px[i] >> 24 }
+            out.px[i] = (out.px[i] & 0xFFFFFF) | a << 24
+        }
+    }
+    .Some(move out)
+}
+
+// ---- Fax pages -------------------------------------------------------------------------------
+
+/// Run lengths as fax machines write them: `length:code` for white and then for black.
+priv const FAX_WHITE: str = "00110101 000111 0111 1000 1011 1100 1110 1111 10011 10100 00111 01000 001000 000011 110100 110101 101010 101011 0100111 0001100 0001000 0010111 0000011 0000100 0101000 0101011 0010011 0100100 0011000 00000010 00000011 00011010 00011011 00010010 00010011 00010100 00010101 00010110 00010111 00101000 00101001 00101010 00101011 00101100 00101101 00000100 00000101 00001010 00001011 01010010 01010011 01010100 01010101 00100100 00100101 01011000 01011001 01011010 01011011 01001010 01001011 00110010 00110011 00110100 11011 10010 010111 0110111 00110110 00110111 01100100 01100101 01101000 01100111 011001100 011001101 011010010 011010011 011010100 011010101 011010110 011010111 011011000 011011001 011011010 011011011 010011000 010011001 010011010 011000 010011011"
+priv const FAX_BLACK: str = "0000110111 010 11 10 011 0011 0010 00011 000101 000100 0000100 0000101 0000111 00000100 00000111 000011000 0000010111 0000011000 0000001000 00001100111 00001101000 00001101100 00000110111 00000101000 00000010111 00000011000 000011001010 000011001011 000011001100 000011001101 000001101000 000001101001 000001101010 000001101011 000011010010 000011010011 000011010100 000011010101 000011010110 000011010111 000001101100 000001101101 000011011010 000011011011 000001010100 000001010101 000001010110 000001010111 000001100100 000001100101 000001010010 000001010011 000000100100 000000110111 000000111000 000000100111 000000101000 000001011000 000001011001 000000101011 000000101100 000001011010 000001100110 000001100111 0000001111 000011001000 000011001001 000001011011 000000110011 000000110100 000000110101 0000001101100 0000001101101 0000001001010 0000001001011 0000001001100 0000001001101 0000001110010 0000001110011 0000001110100 0000001110101 0000001110110 0000001110111 0000001010010 0000001010011 0000001010100 0000001010101 0000001011010 0000001011011 0000001100100 0000001100101"
+priv const FAX_LONG: str = "00000001000 00000001100 00000001101 000000010010 000000010011 000000010100 000000010101 000000010110 000000010111 000000011100 000000011101 000000011110 000000011111"
+
+/// For each 13 bits that may come next, the run and the bits it takes.
+priv fn fax_table(list: str) -> Vec<(u16, u8)> {
+    let t: Vec<(u16, u8)> = Vec.filled(8192, (0, 0))
+    for part in 0..2u32 {
+        let n: u32 = 0
+        for code in pieces(if part == 0 { list } else { FAX_LONG }, ' ') {
+            let v: u64 = 0
+            for i in 0..code.len() { v = v * 2 + (code.byte(i) - '0').to_u64() }
+            let run = if part == 1 { 1792 + n * 64 } else if n < 64 { n } else { (n - 63) * 64 }
+            let free = 13 - code.len()
+            for k in 0..1u64 << free { t[(v << free) + k] = (run.to_u16(), code.len().to_u8()) }
+            n += 1
+        }
+    }
+    t
+}
+
+/// Unpacks a fax page to one bit a dot, 0 black unless `black1`.
+priv fn read_fax(d: [u8], k: f64, w: u64, h: u64, black1: bool, whole_bytes: bool) -> Vec<u8> {
+    let row = (w + 7) / 8
+    let o: Vec<u8> = Vec.filled(row * h, if black1 { 0 } else { 255 })
+    if w == 0 || w > 60000 { return o }
+    let (white, black) = (fax_table(FAX_WHITE), fax_table(FAX_BLACK))
+    // Where colours change on the line above, and on this one.
+    let above: Vec<u64> = [w, w]
+    let i: u64 = 0
+    let end = d.len() * 8
+    let y: u64 = 0
+    while y < h && i < end {
+        if whole_bytes { i = (i + 7) / 8 * 8 }
+        // Marks between lines are passed over.
+        let flat = k == 0.0
+        let zeros: u64 = 0
+        while i + zeros < end && zeros < 60 && bits_at(d, i + zeros, 1) == 0 { zeros += 1 }
+        if zeros >= 11 {
+            i += zeros + 1
+            if k < 0.0 { break }
+            if k > 0.0 {
+                flat = bits_at(d, i, 1) == 1
+                i += 1
+            }
+            if bits_at(d, i, 12) == 1 { break }
+        } else if k > 0.0 {
+            flat = bits_at(d, i, 1) == 1
+            i += 1
+        }
+        let line: Vec<u64> = []
+        let at: u64 = 0
+        let dark = false
+        let begun = false
+        let bad = false
+        while at < w && !bad {
+            let mode: u64 = 9
+            if flat { mode = 2 } else {
+                let b = bits_at(d, i, 7)
+                let (m, n): (u64, u64) = if b >= 64 { (4, 1) } else if b >= 48 { (5, 3) } else if b >= 32 { (3, 3) } else if b >= 16 { (2, 3) } else if b >= 8 { (1, 4) } else if b >= 6 { (6, 6) } else if b >= 4 { (10, 6) } else if b == 3 { (7, 7) } else if b == 2 { (11, 7) } else { (9, 0) }
+                mode = m
+                i += n
+            }
+            if mode == 9 || i > end + 13 {
+                bad = true
+                break
+            }
+            if mode == 2 {
+                for _ in 0..2u32 {
+                    let run: u64 = 0
+                    loop {
+                        let e = if dark { black[bits_at(d, i, 13)] } else { white[bits_at(d, i, 13)] }
+                        if e.1 == 0 {
+                            bad = true
+                            break
+                        }
+                        i += e.1.to_u64()
+                        run += e.0.to_u64()
+                        if e.0 < 64 || run > w { break }
+                    }
+                    at = std.num.min(at + run, w)
+                    line.push(at)
+                    dark = !dark
+                    if flat && at >= w { break }
+                }
+                begun = true
+                continue
+            }
+            // The next change above, to the other colour.
+            let q: u64 = if dark { 1 } else { 0 }
+            while q < above.len() && (above[q] < at || (above[q] == at && begun)) { q += 2 }
+            let b1 = if q < above.len() { above[q] } else { w }
+            if mode == 1 {
+                at = if q + 1 < above.len() { above[q + 1] } else { w }
+                begun = true
+                continue
+            }
+            let to = b1.to_i64() + (match mode { 3 => -1, 4 => 0, 5 => 1, 6 => 2, 7 => 3, 10 => -2, _ => -3 })
+            if to < at.to_i64() {
+                bad = true
+                break
+            }
+            at = std.num.min(to.to_u64(), w)
+            line.push(at)
+            dark = !dark
+            begun = true
+        }
+        if bad && k < 0.0 && line.len() == 0 { break }
+        let q: u64 = 0
+        while q < line.len() {
+            let a = line[q]
+            let b = if q + 1 < line.len() { line[q + 1] } else { w }
+            for x in a..b {
+                let m = 128u8 >> (x % 8).to_u8()
+                let j = y * row + x / 8
+                o[j] = if black1 { o[j] | m } else { o[j] & ~m }
+            }
+            q += 2
+        }
+        above = move line
+        above.push(w)
+        above.push(w)
+        y += 1
+        if bad && k < 0.0 { break }
+        if bad {
+            // Look for the next line mark.
+            while i < end && bits_at(d, i, 12) != 1 { i += 1 }
+        }
+    }
+    o
+}

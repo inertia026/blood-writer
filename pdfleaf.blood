@@ -1,0 +1,343 @@
+/// The pages of a PDF file: finding them, changing them, and writing them out again.
+namespace writer
+
+/// Every page of the file, in order.
+pub fn Sheaf.leaves(mut s: Sheaf) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let been: Vec<u64> = []
+    let root = s.get(s.get(s.top, "Root"), "Pages")
+    let todo: Vec<u64> = [root]
+    while todo.len() > 0 && out.len() < 100000 {
+        let x = todo.pop() ?? 0
+        let kids = s.get(x, "Kids")
+        if s.kind(kids) == Sort.List {
+            let seen = false
+            for b in been { if b == x { seen = true } }
+            if seen { continue }
+            been.push(x)
+            let list = s.items(kids)
+            for i in 0..list.len() { todo.push(list[list.len() - 1 - i]) }
+        } else if s.kind(x) == Sort.Dict { out.push(x) }
+    }
+    if out.len() == 0 {
+        // The tree is lost; the pages may still be there.
+        for no in 0..s.at.len() {
+            let x = s.load(no)
+            if s.kind(x) == Sort.Dict && s.text(s.get(x, "Type")) == "Page" { out.push(x) }
+        }
+    }
+    out
+}
+
+/// A number as PDF files write it, with no more digits than it needs.
+pub fn cff_text(v: f64) -> str {
+    if v != v || v > 1000000000000.0 || v < -1000000000000.0 { return "0" }
+    let a = std.f64.abs(v)
+    // Small numbers get more places.
+    let places: u32 = if a >= 1000.0 { 3 } else if a >= 0.01 { 6 } else { 9 }
+    let k: u64 = 1
+    for _ in 0..places { k = k * 10 }
+    let n = (a * k.to_f64() + 0.5).to_u64()
+    let (whole, rest) = (n / k, n % k)
+    let o = if v < 0.0 && n > 0 { "-$whole" } else { "$whole" }
+    if rest > 0 {
+        let r = rest + k
+        let s = "$r"
+        let end = s.len()
+        while end > 1 && s.byte(end - 1) == '0' { end -= 1 }
+        let tail = s[1..end].clone()
+        o.push(".$tail")
+    }
+    o
+}
+
+pub fn two_hex(b: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    let o = ""
+    o.push_byte(digits.byte((b >> 4).to_u64()))
+    o.push_byte(digits.byte((b & 15).to_u64()))
+    o
+}
+
+// ---- Changing pages --------------------------------------------------------------------------
+
+/// The object that holds a node, 0 if none does.
+pub fn Sheaf.no_of(s: Sheaf, x: u64) -> u64 {
+    for i in 0..s.at.len() { if s.at[i].kind == 3 && s.at[i].a == x { return i } }
+    0
+}
+
+/// A copy of a dictionary that can be changed on its own.
+priv fn Sheaf.twin(mut s: Sheaf, x: u64) -> u64 {
+    let n = s.t.nodes[x]
+    if n.t == Sort.Stream { n = s.t.nodes[n.c] }
+    if n.t == Sort.Dict { s.t.push(n) } else { s.t.list(.Dict, []) }
+}
+
+/// A page as a dictionary of its own, with what it took from its group written into it.
+pub fn Sheaf.loose(mut s: Sheaf, page: u64) -> u64 {
+    let x = s.twin(page)
+    for key in ["Resources", "MediaBox", "CropBox", "Rotate"] {
+        if s.raw(page, key) == 0 {
+            let v = s.handed(page, key)
+            if v != 0 { s.put(x, key, v) }
+        }
+    }
+    s.put(x, "Parent", 0)
+    x
+}
+
+/// Adds something to the page's own list of things it uses.
+pub fn Sheaf.lend(mut s: Sheaf, x: u64, sort: str, name: str, v: u64) {
+    let res = s.twin(s.get(x, "Resources"))
+    let part = s.twin(s.get(res, sort))
+    s.put(part, name, v)
+    s.put(res, sort, part)
+    s.put(x, "Resources", res)
+}
+
+/// A form drawn by other commands than before.
+pub fn Sheaf.remade(mut s: Sheaf, x: u64, data: [u8], fresh: [(str, u64)], res: u64) -> u64 {
+    let id = s.add_stream("", data)
+    let made = s.at[id].a
+    let c = s.twin(x)
+    s.put(c, "Length", 0)
+    s.put(c, "DecodeParms", 0)
+    s.put(c, "Filter", s.t.word(.Name, "FlateDecode"))
+    if s.get(c, "Resources") == 0 && res != 0 { s.put(c, "Resources", res) }
+    for f in fresh { s.lend(c, "XObject", f.0, s.t.ref_to(f.1)) }
+    s.t.nodes[made].c = c
+    id
+}
+
+/// Copies a value, and all it leads to, from another file.
+pub fn Sheaf.take(mut s: Sheaf, mut o: Sheaf, x: u64, mut map: Vec<u64>) -> u64 {
+    let todo: Vec<(u64, u64)> = []
+    let out = s.take_one(mut o, x, mut map, mut todo, 0)
+    while todo.len() > 0 {
+        let (from, to) = todo.pop() ?? (0, 0)
+        let n = o.load(from)
+        let v = s.take_one(mut o, n, mut map, mut todo, 0)
+        s.at[to] = Spot { kind: 3, a: v }
+    }
+    out
+}
+
+priv fn Sheaf.take_one(mut s: Sheaf, mut o: Sheaf, x: u64, mut map: Vec<u64>, mut todo: Vec<(u64, u64)>, deep: u32) -> u64 {
+    if deep > 80 { return 0 }
+    let n = o.t.nodes[x]
+    match n.t {
+        .Null | .End | .Shut => 0
+        .Bool | .Num => s.t.push(n)
+        .Str | .Name | .Word => {
+            let a = s.t.bag.len()
+            s.t.bag.push_bytes(o.t.bytes(x))
+            s.t.push(Node { a, b: s.t.bag.len(), ..n })
+        }
+        .Ref => {
+            if n.a >= o.at.len() { return 0 }
+            while map.len() < o.at.len() { map.push(0) }
+            if map[n.a] == 0 {
+                // Other pages are not pulled in along with this one.
+                let kind = o.text(o.get(x, "Type"))
+                if kind == "Page" || kind == "Pages" || o.real(x) == 0 { return 0 }
+                map[n.a] = s.add(0)
+                todo.push((n.a, map[n.a]))
+            }
+            s.t.ref_to(map[n.a])
+        }
+        .List | .Dict => {
+            let list: Vec<u64> = []
+            for k in n.a..n.b { list.push(s.take_one(mut o, o.t.kids[k], mut map, mut todo, deep + 1)) }
+            s.t.list(n.t, list)
+        }
+        .Stream => {
+            let c = s.take_one(mut o, n.c, mut map, mut todo, deep + 1)
+            let a = s.d.len()
+            s.d.push_bytes(o.stored(x))
+            s.t.push(Node { t: .Stream, n: -1.0, a, b: s.d.len(), c })
+        }
+    }
+}
+
+// ---- Writing ---------------------------------------------------------------------------------
+
+priv struct Press { ids: Vec<u64>, order: Vec<u64>, next: u64 }
+
+priv fn Sheaf.say(s: Sheaf, x: u64, mut p: Press, mut o: Vec<u8>, skip: str, deep: u32) {
+    let n = s.t.nodes[x]
+    if deep > 100 { return o.push_str("null") }
+    match n.t {
+        .Bool => o.push_str(if n.n == 1.0 { "true" } else { "false" })
+        .Num => o.push_str(cff_text(n.n))
+        .Str => {
+            o.push('(')
+            for c in s.t.bytes(x) {
+                if c == '(' || c == ')' || c == 92 { o.push(92) }
+                if c == 13 { o.push_str("\\r") } else { o.push(c) }
+            }
+            o.push(')')
+        }
+        .Name => {
+            o.push('/')
+            for c in s.t.bytes(x) {
+                if c <= 32 || c > 126 || c == '#' || c == '/' || c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '%' {
+                    let h = two_hex(c)
+                    o.push_str("#$h")
+                } else { o.push(c) }
+            }
+        }
+        .Ref => {
+            if n.a >= p.ids.len() || p.ids[n.a] == 1 || s.at[n.a].kind == 0 { return o.push_str("null") }
+            if p.ids[n.a] == 0 {
+                p.ids[n.a] = p.next
+                p.next += 1
+                p.order.push(n.a)
+            }
+            let id = p.ids[n.a]
+            o.push_str("$id 0 R")
+        }
+        .List => {
+            o.push('[')
+            for k in n.a..n.b {
+                if k > n.a { o.push(32) }
+                s.say(s.t.kids[k], mut p, mut o, "", deep + 1)
+            }
+            o.push(']')
+        }
+        .Dict => {
+            o.push_str("<<")
+            let k = n.a
+            while k + 1 < n.b {
+                if skip == "" || !skip.contains(std.text.from_utf8_lossy(s.t.bytes(s.t.kids[k]))) || !s.skips(s.t.kids[k], skip) {
+                    s.say(s.t.kids[k], mut p, mut o, "", deep + 1)
+                    o.push(32)
+                    s.say(s.t.kids[k + 1], mut p, mut o, "", deep + 1)
+                }
+                k += 2
+            }
+            o.push_str(">>")
+        }
+        _ => o.push_str("null")
+    }
+}
+
+priv fn Sheaf.skips(s: Sheaf, x: u64, skip: str) -> bool {
+    for k in pieces(skip, ' ') { if s.t.is(x, k) { return true } }
+    false
+}
+
+/// Writes the file with these pages: `(page, the object it came as or 0)`. `gone` lists the objects of
+/// all pages the file had.
+pub fn Sheaf.write(mut s: Sheaf, pages: [(u64, u64)], gone: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("%PDF-1.7\n%")
+    out.push_bytes([0xE2, 0xE3, 0xCF, 0xD3, 10])
+    // 1 the root, 2 the list of pages, then the pages. In `ids` 1 marks what is left out.
+    let p = Press { ids: Vec.filled(s.at.len(), 0), order: [], next: 3 + pages.len() }
+    for g in gone { if g < p.ids.len() { p.ids[g] = 1 } }
+    for i in 0..pages.len() { if pages[i].1 != 0 && pages[i].1 < p.ids.len() && p.ids[pages[i].1] <= 1 { p.ids[pages[i].1] = 3 + i } }
+    let same = gone.len() == pages.len()
+    if same { for i in 0..gone.len() { if pages[i].1 != gone[i] { same = false } } }
+    // Ready objects: `(number, text)`; those without streams are packed together afterwards.
+    let small: Vec<(u64, Vec<u8>)> = []
+    let spots: Vec<(u64, u64)> = []
+    let root = s.get(s.top, "Root")
+    let o: Vec<u8> = []
+    s.say(root, mut p, mut o, if same { "Pages Perms Type" } else { "Pages Perms Type StructTreeRoot MarkInfo PageLabels" }, 0)
+    if o.len() < 4 { o = [60, 60, 62, 62] }
+    o.truncate(o.len() - 2)
+    o.push_str("/Type/Catalog/Pages 2 0 R>>")
+    small.push((1, move o))
+    let kids: Vec<u8> = []
+    kids.push_str("<</Type/Pages/Kids[")
+    for i in 0..pages.len() {
+        let id = 3 + i
+        kids.push_str("$id 0 R ")
+        let b: Vec<u8> = []
+        let whole = s.loose(pages[i].0)
+        s.say(whole, mut p, mut b, "Type Parent", 0)
+        b.truncate(b.len() - 2)
+        b.push_str("/Type/Page/Parent 2 0 R>>")
+        small.push((id, move b))
+    }
+    let count = pages.len()
+    kids.push_str("]/Count $count>>")
+    small.push((2, move kids))
+    let about: Vec<u8> = []
+    let info = s.raw(s.top, "Info")
+    if info != 0 && s.kind(s.real(info)) == Sort.Dict { s.say(info, mut p, mut about, "", 0) }
+    let k: u64 = 0
+    while k < p.order.len() {
+        let no = p.order[k]
+        let id = p.ids[no]
+        k += 1
+        let x = s.load(no)
+        let b: Vec<u8> = []
+        if s.kind(x) == Sort.Stream {
+            let data = s.stored(x)
+            s.say(s.t.nodes[x].c, mut p, mut b, "Length", 0)
+            b.truncate(b.len() - 2)
+            let n = data.len()
+            spots.push((id, out.len()))
+            out.push_str("$id 0 obj\n")
+            out.push_bytes(b)
+            out.push_str("/Length $n>>\nstream\n")
+            out.push_bytes(data)
+            out.push_str("\nendstream\nendobj\n")
+        } else {
+            s.say(x, mut p, mut b, "", 0)
+            small.push((id, move b))
+        }
+    }
+    // Packs of small objects.
+    let next = p.next
+    let where: Vec<(u32, u64, u32)> = Vec.filled(next + small.len() / 200 + 2, (0, 0, 0))
+    for q in spots { where[q.0] = (1, q.1, 0) }
+    let i: u64 = 0
+    while i < small.len() {
+        let id = next
+        next += 1
+        let (head, body): (Vec<u8>, Vec<u8>) = ([], [])
+        let n = std.num.min(small.len() - i, 200)
+        for j in 0..n {
+            let no = small[i + j].0
+            let at = body.len()
+            head.push_str("$no $at ")
+            body.push_bytes(small[i + j].1)
+            body.push(10)
+            where[no] = (2, id, j.to_u32())
+        }
+        let first = head.len()
+        head.push_bytes(body)
+        let z = pack_zlib(head)
+        let len = z.len()
+        where[id] = (1, out.len(), 0)
+        out.push_str("$id 0 obj\n<</Type/ObjStm/N $n/First $first/Filter/FlateDecode/Length $len>>\nstream\n")
+        out.push_bytes(z)
+        out.push_str("\nendstream\nendobj\n")
+        i += n
+    }
+    // The index, itself a stream.
+    let start = out.len()
+    where[next] = (1, start, 0)
+    let table: Vec<u8> = []
+    for j in 0..next + 1 {
+        let q = where[j]
+        table.push(q.0.to_u8())
+        table.push_u32_be(q.1.to_u32())
+        table.push((q.2 >> 8).to_u8())
+        table.push((q.2 & 255).to_u8())
+    }
+    let z = pack_zlib(table)
+    let (size, len) = (next + 1, z.len())
+    out.push_str("$next 0 obj\n<</Type/XRef/Size $size/W[1 4 2]/Root 1 0 R")
+    if about.len() > 0 {
+        out.push_str("/Info ")
+        out.push_bytes(about)
+    }
+    out.push_str("/Filter/FlateDecode/Length $len>>\nstream\n")
+    out.push_bytes(z)
+    out.push_str("\nendstream\nendobj\nstartxref\n$start\n%%EOF\n")
+    out
+}

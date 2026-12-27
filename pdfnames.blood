@@ -1,0 +1,64 @@
+/// Names of letters and the codes older fonts give them.
+namespace writer
+
+/// Letter names in the order CFF fonts number them from 1 to 228, then more, and what each stands for.
+priv const LETTER_NAMES: str = "space exclam quotedbl numbersign dollar percent ampersand quoteright parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore quoteleft a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde exclamdown cent sterling fraction yen florin section currency quotesingle quotedblleft guillemotleft guilsinglleft guilsinglright fi fl endash dagger daggerdbl periodcentered paragraph bullet quotesinglbase quotedblbase quotedblright guillemotright ellipsis perthousand questiondown grave acute circumflex tilde macron breve dotaccent dieresis ring cedilla hungarumlaut ogonek caron emdash AE ordfeminine Lslash Oslash OE ordmasculine ae dotlessi lslash oslash oe germandbls onesuperior logicalnot mu trademark Eth onehalf plusminus Thorn onequarter divide brokenbar degree thorn threequarters twosuperior registered minus eth multiply threesuperior copyright Aacute Acircumflex Adieresis Agrave Aring Atilde Ccedilla Eacute Ecircumflex Edieresis Egrave Iacute Icircumflex Idieresis Igrave Ntilde Oacute Ocircumflex Odieresis Ograve Otilde Scaron Uacute Ucircumflex Udieresis Ugrave Yacute Ydieresis Zcaron aacute acircumflex adieresis agrave aring atilde ccedilla eacute ecircumflex edieresis egrave iacute icircumflex idieresis igrave ntilde oacute ocircumflex odieresis ograve otilde scaron uacute ucircumflex udieresis ugrave yacute ydieresis zcaron Euro ff ffi ffl Gbreve gbreve Idotaccent Scedilla scedilla nbspace sfthyphen middot universal existential suchthat asteriskmath congruent Alpha Beta Chi Delta Epsilon Phi Gamma Eta Iota theta1 Kappa Lambda Mu Nu Omicron Pi Theta Rho Sigma Tau Upsilon sigma1 Omega Xi Psi Zeta therefore perpendicular alpha beta chi delta epsilon phi gamma eta iota phi1 kappa lambda nu omicron pi theta rho sigma tau upsilon omega1 omega xi psi zeta similar Upsilon1 minute lessequal infinity club diamond heart spade arrowboth arrowleft arrowup arrowright arrowdown second greaterequal proportional partialdiff notequal equivalence approxequal carriagereturn aleph Ifraktur Rfraktur weierstrass circlemultiply circleplus emptyset intersection union propersuperset reflexsuperset notsubset propersubset reflexsubset element notelement angle gradient product radical dotmath logicaland logicalor arrowdblboth arrowdblleft arrowdblup arrowdblright arrowdbldown lozenge angleleft summation angleright integral integraltp integralbt"
+priv const LETTER_SIGNS: str = " !\"#$$%&’()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_‘abcdefghijklmnopqrstuvwxyz{|}~¡¢£⁄¥ƒ§¤'“«‹›ﬁﬂ–†‡·¶•‚„”»…‰¿`´ˆ˜¯˘˙¨˚¸˝˛ˇ—ÆªŁØŒºæıłøœß¹¬µ™Ð½±Þ¼÷¦°þ¾²®−ð×³©ÁÂÄÀÅÃÇÉÊËÈÍÎÏÌÑÓÔÖÒÕŠÚÛÜÙÝŸŽáâäàåãçéêëèíîïìñóôöòõšúûüùýÿž€ﬀﬃﬄĞğİŞş\u{A0}\u{AD}·∀∃∋∗≅ΑΒΧ∆ΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ∴⊥αβχδεφγηιϕκλνοπθρστυϖωξψζ∼ϒ′≤∞♣♦♥♠↔←↑→↓″≥∝∂≠≡≈↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇∏√⋅∧∨⇔⇐⇑⇒⇓◊〈∑〉∫⌠⌡"
+priv const MAC_SIGNS: str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u{A0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{F8FF}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
+/// The Symbol font from code 32.
+priv const GREEK_SIGNS: str = " !∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧ∆ΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_?αβχδεφγηιϕκλµνοπθρστυϖωξψζ{|}∼?????????????????????????????????€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…??↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇???∏√⋅¬∧∨⇔⇐⇑⇒⇓◊〈???∑???????????〉∫⌠?⌡??????????"
+
+pub struct Letters { names: Vec<str>, signs: Vec<u32>, mac: Vec<u32>, greek: Vec<u32> }
+
+pub fn Letters.new() -> Letters { Letters { names: pieces(LETTER_NAMES, ' '), signs: scalars(LETTER_SIGNS), mac: scalars(MAC_SIGNS), greek: scalars(GREEK_SIGNS) } }
+
+/// The character a letter name stands for, 0 if it says nothing.
+pub fn Letters.sign(l: Letters, name: str) -> u32 {
+    if name.len() == 1 { return name.byte(0).to_u32() }
+    for i in 0..l.names.len() { if l.names[i] == name { return l.signs[i] } }
+    // "uni20AC", "u1F600", and names with an ending such as "a.sc".
+    let base = name.clone()
+    for i in 1..name.len() {
+        if name.byte(i) == '.' {
+            base = name[..i].clone()
+            break
+        }
+    }
+    if base.len() < name.len() { return l.sign(base) }
+    let from: u64 = if name.starts_with("uni") && name.len() >= 7 { 3 } else if name.starts_with("u") && name.len() >= 5 { 1 } else { 0 }
+    if from == 0 { return 0 }
+    let v: u32 = 0
+    for i in from..std.num.min(name.len(), 7) {
+        let c = name.byte(i)
+        let h = if c >= '0' && c <= '9' { c - '0' } else if c >= 'A' && c <= 'F' { c - 55 } else { return 0 }
+        v = v * 16 + h.to_u32()
+    }
+    v
+}
+
+/// The name for a character, empty if there is none here.
+pub fn Letters.name_of(l: Letters, c: u32) -> str {
+    for i in 0..l.signs.len() { if l.signs[i] == c { return l.names[i].clone() } }
+    ""
+}
+
+/// The number of the letter that stands at `c` in Adobe's standard order, 0 if none.
+pub fn standard_letter(c: u32) -> u32 {
+    if c >= 32 && c <= 126 { return c - 31 }
+    for r in [(161u32, 175u32, 96u32), (177, 180, 111), (182, 189, 115), (191, 191, 123), (193, 200, 124), (202, 203, 132), (205, 208, 134), (225, 225, 138), (227, 227, 139), (232, 235, 140), (241, 241, 144), (245, 245, 145), (248, 251, 146)] { if c >= r.0 && c <= r.1 { return c - r.0 + r.2 } }
+    0
+}
+
+/// What code `c` stands for: `kind` 0 standard, 1 Windows, 2 Mac, 3 Symbol, 4 Zapf Dingbats.
+pub fn Letters.code(l: Letters, kind: u32, c: u32) -> u32 {
+    match kind {
+        1 => if c < 32 { 0 } else { from1252(c.to_u8()) }
+        2 => if c < 32 { 0 } else if c < 128 { c } else { l.mac[(c - 128).to_u64()] }
+        3 => if c < 32 || c - 32 >= l.greek.len().to_u32() { 0 } else { l.greek[(c - 32).to_u64()] }
+        4 => match c { 32 => 32, 0x25 => 0x260E, 0x2A => 0x261B, 0x2B => 0x261E, 0x48 => 0x2605, 0x6C => 0x25CF, 0x6E => 0x25A0, 0x73 => 0x25B2, 0x74 => 0x25BC, 0x75 => 0x25C6, 0x77 => 0x25D7, _ => if c > 32 && c < 127 { 0x2701 + c - 0x21 } else if c > 160 && c < 255 { 0x2761 + c - 0xA1 } else { 0 } }
+        _ => {
+            let n = standard_letter(c)
+            if n == 0 { 0 } else { l.signs[(n - 1).to_u64()] }
+        }
+    }
+}

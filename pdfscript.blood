@@ -1,0 +1,414 @@
+/// What a font of a PDF file says about its codes: widths, glyphs, and the letters they stand for.
+namespace writer
+
+pub struct Script {
+    /// 0 drawn with a font of this computer, 1 TrueType, 2 CFF or Type 1, 3 little drawings.
+    how: u8 = 0
+    file: Option<FontFile> = .None
+    shapes: Option<Shapes> = .None
+    /// Codes of one byte: their widths, glyphs and letters.
+    wide: Vec<f64>
+    glyph: Vec<u32>
+    sign: Vec<u32>
+    /// Longer codes: `(first, last, value)` for each stretch.
+    two: bool = false
+    down: bool = false
+    /// Codes that are the letters themselves.
+    uni: bool = false
+    runs: Vec<(u32, u32, f64)>
+    usual: f64 = 1.0
+    spans: Vec<(u32, u32, u32)>
+    cids: Vec<(u32, u32, u32)>
+    c2g: Vec<u8>
+    /// Letters from the file's own table. Values from 0x80000000 count texts in `long`.
+    signs: Vec<(u32, u32, u32)>
+    long: Vec<str>
+    name: str = ""
+    flags: u32 = 0
+    /// The drawings of codes, their scale, and what they use.
+    procs: Vec<u64>
+    m: Shift
+    res: u64 = 0
+    node: u64 = 0
+    /// The font used when the file has none inside.
+    face: Option<u64> = .None
+}
+
+priv fn in_runs(list: [(u32, u32, u32)], c: u32) -> Option<u32> {
+    let (lo, hi) = (0u64, list.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if list[mid].1 < c { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < list.len() && list[lo].0 <= c { .Some(list[lo].2 + (c - list[lo].0)) } else { .None }
+}
+
+priv fn sort_runs(mut v: Vec<(u32, u32, u32)>) {
+    // Files nearly always have them in order, so only what is out of place moves.
+    for i in 1..v.len() {
+        let x = v[i]
+        let lo: u64 = 0
+        let hi = i
+        if v[i - 1].0 <= x.0 { continue }
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if v[mid].0 <= x.0 { lo = mid + 1 } else { hi = mid }
+        }
+        let k = i
+        while k > lo {
+            v[k] = v[k - 1]
+            k -= 1
+        }
+        v[lo] = x
+    }
+}
+
+/// A table from codes to letters or glyph numbers, as text in the file.
+priv fn Script.read_map(mut f: Script, d: [u8], signs: bool) {
+    let t = Tray.new()
+    let i: u64 = 0
+    let list: Vec<u64> = []
+    let out: Vec<(u32, u32, u32)> = []
+    loop {
+        let x = t.read(d, mut i, false, 0)
+        let k = t.nodes[x].t
+        if k == Sort.End || out.len() > 200000 { break }
+        if k != Sort.Word {
+            list.push(x)
+            continue
+        }
+        let step: u64 = if t.is(x, "endbfchar") || t.is(x, "endcidchar") { 2 } else if t.is(x, "endbfrange") || t.is(x, "endcidrange") { 3 } else { 0 }
+        if t.is(x, "endcodespacerange") {
+            for q in 0..list.len() / 2 {
+                let a = t.bytes(list[q * 2])
+                f.spans.push((std.num.min(a.len(), 4).to_u32(), small_be(a), small_be(t.bytes(list[q * 2 + 1]))))
+            }
+        } else if step > 0 {
+            for q in 0..list.len() / step {
+                let a = small_be(t.bytes(list[q * step]))
+                let b = if step == 3 { small_be(t.bytes(list[q * step + 1])) } else { a }
+                if b < a || b - a > 70000 { continue }
+                let v = t.nodes[list[q * step + step - 1]]
+                if v.t == Sort.Num { out.push((a, b, count_of(v.n).to_u32())) } else if v.t == Sort.Str && signs { out.push((a, b, f.letter(t.bytes(list[q * step + step - 1])))) } else if v.t == Sort.List && signs {
+                    let c = a
+                    for n in v.a..v.b {
+                        if c <= b { out.push((c, c, f.letter(t.bytes(t.kids[n])))) }
+                        c += 1
+                    }
+                }
+            }
+        }
+        list = []
+        if t.nodes.len() > 100000 { t.clear() }
+    }
+    sort_runs(mut out)
+    if signs { f.signs = move out } else { f.cids = move out }
+}
+
+priv fn small_be(b: [u8]) -> u32 { many_be(b, 0, std.num.min(b.len(), 4)).to_u32() }
+
+/// One letter, or the place of several in `long`.
+priv fn Script.letter(mut f: Script, b: [u8]) -> u32 {
+    if b.len() == 1 { return b[0].to_u32() }
+    if b.len() == 2 { return get16(b, 0) }
+    let units: Vec<u16> = []
+    for k in 0..b.len() / 2 { units.push(get16(b, k * 2).to_u16()) }
+    let s = from16(units)
+    let l = scalars(s)
+    if l.len() == 1 { return l[0] }
+    f.long.push(move s)
+    0x80000000 + f.long.len().to_u32() - 1
+}
+
+pub fn Sheaf.script(mut s: Sheaf, x: u64, l: Letters) -> Script {
+    let f = Script { wide: [], glyph: [], sign: [], runs: [], spans: [], cids: [], c2g: [], signs: [], long: [], procs: [], node: x, m: Shift { a: 0.001, b: 0.0, c: 0.0, d: 0.001, x: 0.0, y: 0.0 } }
+    let kind = s.text(s.get(x, "Subtype"))
+    let map = s.get(x, "ToUnicode")
+    if s.kind(map) == Sort.Stream {
+        f.read_map(s.data(map), true)
+        f.spans = []
+    }
+    f.name = s.text(s.get(x, "BaseFont"))
+    if f.name.len() > 7 && f.name.byte(6) == '+' { f.name = f.name[7..].clone() }
+    if kind == "Type0" {
+        s.long_codes(mut f, x)
+        return f
+    }
+    let about = s.get(x, "FontDescriptor")
+    f.style_from(count_of(s.num(about, "Flags")).to_u32())
+    let first = count_of(s.num(x, "FirstChar"))
+    let missing = s.num(about, "MissingWidth") / 1000.0
+    f.wide = Vec.filled(256, if s.get(x, "Widths") == 0 { -1.0 } else { missing })
+    let scale = 0.001
+    if kind == "Type3" {
+        let m = s.numbers(s.get(x, "FontMatrix"))
+        if m.len() == 6 { f.m = Shift { a: m[0], b: m[1], c: m[2], d: m[3], x: m[4], y: m[5] } }
+        scale = f.m.a
+    }
+    for w in s.numbers(s.get(x, "Widths")) {
+        if first < 256 { f.wide[first] = w * scale }
+        first += 1
+    }
+    // What each code means: a known list, then the changes the file makes to it.
+    let coding = s.get(x, "Encoding")
+    let base = if s.kind(coding) == Sort.Name { s.text(coding) } else { s.text(s.get(coding, "BaseEncoding")) }
+    let odd = f.name.starts_with("Symbol")
+    let zapf = f.name.starts_with("ZapfDingbats") || f.name.starts_with("Wingdings")
+    let bare = s.get(about, "FontFile") == 0 && s.get(about, "FontFile2") == 0 && s.get(about, "FontFile3") == 0
+    // These two have letters of their own whatever the file says.
+    if bare && (odd || zapf) { base = "" }
+    let list: u32 = match base { "WinAnsiEncoding" => 1, "MacRomanEncoding" => 2, _ => if odd { 3 } else if zapf { 4 } else if kind == "TrueType" { 1 } else { 0 } }
+    let own_list = base != ""
+    f.sign = []
+    for c in 0..256u32 { f.sign.push(l.code(list, c)) }
+    let names: Vec<str> = Vec.filled(256, "")
+    let at: u64 = 0
+    for q in s.items(s.get(coding, "Differences")) {
+        if s.kind(q) == Sort.Num { at = count_of(s.t.nodes[q].n) } else {
+            if at < 256 {
+                names[at] = s.text(q)
+                f.sign[at] = l.sign(names[at])
+            }
+            at += 1
+        }
+    }
+    if kind == "Type3" {
+        f.how = 3
+        f.res = s.get(x, "Resources")
+        let procs = s.get(x, "CharProcs")
+        for c in 0..256 { f.procs.push(if names[c] == "" { 0 } else { s.get(procs, names[c]) }) }
+        return f
+    }
+    f.glyph = Vec.filled(256, 0)
+    let plain = s.get(about, "FontFile2")
+    let packed = s.get(about, "FontFile3")
+    let old = s.get(about, "FontFile")
+    if plain != 0 || (packed != 0 && s.text(s.get(packed, "Subtype")) == "OpenType") {
+        let data = s.data(if plain != 0 { plain } else { packed })
+        if data.len() > 4 && data[0] == 'O' { f.open_otto(data, l) } else {
+            f.file = FontFile.open_part(move data)
+            if f.file is .Some(t) {
+                f.how = 1
+                let symbolic = !own_list && count_of(s.num(about, "Flags")) & 4 != 0
+                for c in 0..256u32 { f.glyph[c.to_u64()] = t.simple_glyph(c, f.sign[c.to_u64()], names[c.to_u64()], symbolic, l) }
+            }
+        }
+    } else if packed != 0 { f.shapes = Shapes.cff(s.data(packed), l) } else if old != 0 {
+        let data = s.data(old)
+        f.shapes = if data.len() > 4 && data[0] == 1 && data[1] == 0 { Shapes.cff(move data, l) } else { Shapes.type1(data, l) }
+    }
+    if f.shapes is .Some(q) {
+        f.how = 2
+        for c in 0..256u32 {
+            let i = c.to_u64()
+            let name = if names[i] != "" { names[i].clone() } else if own_list { l.name_of(f.sign[i]) } else { "" }
+            f.glyph[i] = if name != "" { q.named(name) } else { q.code[i] }
+            if f.glyph[i] == 0 && q.names.len() == 0 && c.to_u64() < q.chars.len() { f.glyph[i] = c }
+            // The font's own codes tell what its letters are.
+            if names[i] == "" && !own_list && f.glyph[i] != 0 && f.glyph[i].to_u64() < q.names.len() {
+                let v = l.sign(q.names[f.glyph[i].to_u64()])
+                if v != 0 { f.sign[i] = v }
+            }
+        }
+    }
+    f
+}
+
+/// An OpenType file around CFF outlines.
+priv fn Script.open_otto(mut f: Script, data: [u8], l: Letters) {
+    for t in 0..get16(data, 4).to_u64() {
+        let e = 12 + t * 16
+        let (at, n) = (get32(data, e + 8), get32(data, e + 12))
+        if get32(data, e) == 0x43464620 && at + n <= data.len() { f.shapes = Shapes.cff(data[at..at + n].to_vec(), l) }
+    }
+}
+
+/// Reads bold and italic off the name, and keeps what the file says about the kind of letters.
+priv fn Script.style_from(mut f: Script, flags: u32) {
+    let n = lower_ascii(f.name)
+    f.flags = (if n.contains("bold") || n.contains("black") || n.contains("heavy") || flags & 0x40000 != 0 { BOLD } else { 0 }) | (if n.contains("italic") || n.contains("oblique") || flags & 64 != 0 { ITALIC } else { 0 }) | (if flags & 1 != 0 || n.contains("mono") || n.contains("courier") || n.contains("consol") { 256 } else { 0 }) | (if flags & 2 != 0 || n.contains("times") || n.contains("serif") || n.contains("roman") || n.contains("garamond") || n.contains("georgia") { 512 } else { 0 })
+}
+
+priv fn lower_ascii(s: str) -> str {
+    let o = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' { o.push_byte(c + 32) } else if c < 128 { o.push_byte(c) }
+    }
+    o
+}
+
+/// The family on this computer that is nearest to a font the file only names.
+pub fn Script.family(f: Script) -> str {
+    let n = lower_ascii(f.name)
+    if n.starts_with("symbol") || n.starts_with("zapf") || n.starts_with("wingdings") { return "Segoe UI Symbol" }
+    if n.starts_with("helvetica") || n.starts_with("arial") { return "Arial" }
+    for k in [("times", "Times New Roman"), ("courier", "Courier New"), ("calibri", "Calibri"), ("cambria", "Cambria"), ("georgia", "Georgia"), ("verdana", "Verdana"), ("consolas", "Consolas"), ("tahoma", "Tahoma"), ("segoe", "Segoe UI"), ("trebuchet", "Trebuchet MS"), ("garamond", "Garamond"), ("candara", "Candara"), ("corbel", "Corbel"), ("constantia", "Constantia")] { if n.contains(k.0) { return k.1.clone() } }
+    if f.flags & 256 != 0 { "Courier New" } else if f.flags & 512 != 0 { "Times New Roman" } else { "Arial" }
+}
+
+/// The glyph a one-byte code means in a TrueType file.
+priv fn FontFile.simple_glyph(t: FontFile, c: u32, sign: u32, name: str, symbolic: bool, l: Letters) -> u32 {
+    let base = t.table(0x636D6170).0
+    let (uni, sym, mac) = ((0u64, 0u32), (0u64, 0u32), (0u64, 0u32))
+    if base != 0 {
+        for k in 0..std.num.min(get16(t.data, base + 2), 40).to_u64() {
+            let e = base + 4 + k * 8
+            let at = base + get32(t.data, e + 4)
+            let kind = get16(t.data, at)
+            match (get16(t.data, e), get16(t.data, e + 2)) {
+                (3, 1) | (0, _) | (3, 10) => { if uni.0 == 0 || kind == 4 { uni = (at, kind) } }
+                (3, 0) => sym = (at, kind)
+                (1, 0) => mac = (at, kind)
+                _ => {}
+            }
+        }
+    }
+    let g: u32 = 0
+    if !symbolic || (name != "" && uni.0 != 0) {
+        if uni.0 != 0 && sign != 0 { g = t.glyph_in(uni.0, uni.1, sign) }
+        if g == 0 && name != "" { g = t.glyph_by_name(name) }
+        if g == 0 && mac.0 != 0 && sign != 0 {
+            for k in 32..256u32 { if l.code(2, k) == sign { g = t.glyph_in(mac.0, mac.1, k) } }
+        }
+    }
+    if g == 0 && sym.0 != 0 { for k in [0u32, 0xF000, 0xF100, 0xF200] { if g == 0 { g = t.glyph_in(sym.0, sym.1, c + k) } } }
+    if g == 0 && mac.0 != 0 && (symbolic || uni.0 == 0) { g = t.glyph_in(mac.0, mac.1, c) }
+    if g == 0 && uni.0 != 0 && symbolic { g = t.glyph_in(uni.0, uni.1, if sign != 0 { sign } else { c }) }
+    // Without any table the codes are the glyphs.
+    if g == 0 && uni.0 == 0 && sym.0 == 0 && mac.0 == 0 && c.to_u64() < t.glyphs { g = c }
+    g
+}
+
+/// Looks a glyph up in the list of names some files have.
+priv fn FontFile.glyph_by_name(t: FontFile, name: str) -> u32 {
+    if name.len() > 1 && (name.byte(0) == 'g' || name.byte(0) == 'G') {
+        let n = whole(name[1..])
+        if n > 0 && n.to_u64() < t.glyphs { return n }
+    }
+    let q = t.table(0x706F7374)
+    if q.0 == 0 || get32(t.data, q.0) != 0x20000 { return 0 }
+    let n = get16(t.data, q.0 + 32).to_u64()
+    let at = q.0 + 34 + n * 2
+    let k: u32 = 0
+    let end = std.num.min(q.0 + q.1, t.data.len())
+    while at < end {
+        let len = t.data[at].to_u64()
+        if starts_at(t.data, at + 1, name) && len == name.len() {
+            for g in 0..n { if get16(t.data, q.0 + 34 + g * 2) == 258 + k { return g.to_u32() } }
+        }
+        at += len + 1
+        k += 1
+    }
+    0
+}
+
+/// Fonts whose codes may be longer than a byte.
+priv fn Sheaf.long_codes(mut s: Sheaf, mut f: Script, x: u64) {
+    f.two = true
+    let coding = s.get(x, "Encoding")
+    if s.kind(coding) == Sort.Stream {
+        f.read_map(s.data(coding), false)
+        f.down = s.num(coding, "WMode") == 1.0
+    } else {
+        f.down = s.text(coding).ends_with("-V")
+        f.uni = s.text(coding).contains("UCS2") || s.text(coding).contains("UTF16")
+    }
+    let parts = s.items(s.get(x, "DescendantFonts"))
+    if parts.len() == 0 { return }
+    let q = parts[0]
+    let about = s.get(q, "FontDescriptor")
+    f.style_from(count_of(s.num(about, "Flags")).to_u32())
+    f.usual = if s.get(q, "DW") == 0 { 1.0 } else { s.num(q, "DW") / 1000.0 }
+    let list = s.items(s.get(q, "W"))
+    let i: u64 = 0
+    while i + 1 < list.len() {
+        let a = count_of(s.t.nodes[list[i]].n).to_u32()
+        if s.kind(list[i + 1]) == Sort.List {
+            for w in s.numbers(list[i + 1]) {
+                f.runs.push((a, a, w / 1000.0))
+                a += 1
+            }
+            i += 2
+        } else {
+            if i + 2 >= list.len() { break }
+            f.runs.push((a, count_of(s.t.nodes[list[i + 1]].n).to_u32(), s.t.nodes[list[i + 2]].n / 1000.0))
+            i += 3
+        }
+    }
+    let to = s.get(q, "CIDToGIDMap")
+    if s.kind(to) == Sort.Stream { f.c2g = s.data(to) }
+    let plain = s.get(about, "FontFile2")
+    let packed = s.get(about, "FontFile3")
+    let l = Letters.new()
+    if plain != 0 || packed != 0 {
+        let data = s.data(if plain != 0 { plain } else { packed })
+        if data.len() > 4 && data[0] == 'O' { f.open_otto(data, l) } else if plain != 0 || (data.len() > 4 && data[0] == 0) {
+            f.file = FontFile.open_part(move data)
+            if f.file is .Some(_) { f.how = 1 }
+        } else { f.shapes = Shapes.cff(move data, l) }
+        if f.shapes is .Some(_) { f.how = 2 }
+    }
+}
+
+/// The next code in a text, and how many bytes it takes.
+pub fn Script.next_code(f: Script, b: [u8], i: u64) -> (u32, u64) {
+    if !f.two { return (b[i].to_u32(), 1) }
+    if f.spans.len() > 0 {
+        let v: u32 = 0
+        for n in 1..5u64 {
+            if i + n > b.len() { break }
+            v = v << 8 | b[i + n - 1].to_u32()
+            for q in f.spans { if q.0.to_u64() == n && v >= q.1 && v <= q.2 { return (v, n) } }
+        }
+    }
+    if i + 1 < b.len() { (b[i].to_u32() * 256 + b[i + 1].to_u32(), 2) } else { (b[i].to_u32(), 1) }
+}
+
+priv fn Script.cid(f: Script, c: u32) -> u32 { if f.cids.len() == 0 { c } else { in_runs(f.cids, c) ?? 0 } }
+
+/// How far a code moves the pen, as a part of the size. Below 0 when the file does not say.
+pub fn Script.width(f: Script, c: u32) -> f64 {
+    if !f.two { return f.wide[(c & 255).to_u64()] }
+    let k = f.cid(c)
+    let (lo, hi) = (0u64, f.runs.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if f.runs[mid].1 < k { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < f.runs.len() && f.runs[lo].0 <= k { return f.runs[lo].2 }
+    // Lists out of order are rare; look through them all.
+    for r in f.runs { if k >= r.0 && k <= r.1 { return r.2 } }
+    f.usual
+}
+
+pub fn Script.glyph_no(f: Script, c: u32) -> u32 {
+    if !f.two { return f.glyph[(c & 255).to_u64()] }
+    let k = f.cid(c)
+    if f.c2g.len() > 0 { return get16(f.c2g, k.to_u64() * 2) }
+    if f.shapes is .Some(q) {
+        if q.cids.len() > 0 {
+            // Mostly in order, so the likely place is tried first.
+            if k.to_u64() < q.cids.len() && q.cids[k.to_u64()] == k { return k }
+            for g in 0..q.cids.len() { if q.cids[g] == k { return g.to_u32() } }
+            return 0
+        }
+    }
+    k
+}
+
+/// The letter a code stands for; from 0x80000000 a text in `long`. 0 when nothing tells.
+pub fn Script.sign_of(f: Script, c: u32) -> u32 {
+    if in_runs(f.signs, c) is .Some(v) { if v != 0 { return v } }
+    if f.two { if f.uni { c } else { 0 } } else { f.sign[(c & 255).to_u64()] }
+}
+
+/// The code that gives a letter, for writing with the file's own font.
+pub fn Script.code_for(f: Script, sign: u32) -> Option<u32> {
+    if !f.two {
+        for c in 1..256u32 { if f.sign_of(c) == sign && (f.how == 0 || f.glyph_no(c) != 0 || sign == 32) { return .Some(c) } }
+        return .None
+    }
+    for r in f.signs { if sign >= r.2 && sign - r.2 <= r.1 - r.0 { return .Some(r.0 + (sign - r.2)) } }
+    .None
+}

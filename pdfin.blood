@@ -1,0 +1,1093 @@
+/// Reads PDF files: their values, packed streams, locked files, and files with a damaged index.
+namespace writer
+
+@derive(Copy, Eq)
+pub enum Sort { Null, End, Shut, Bool, Num, Str, Name, List, Dict, Ref, Stream, Word }
+
+/// One value of a PDF file. Texts are `a..b` in `bag`. Lists and dictionaries are `a..b` in `kids`, a
+/// dictionary as names and values in turn. A reference has its object's number in `a`. A stream's
+/// bytes are `a..b` of the file, its dictionary is node `c`, and `n` tells how it is locked.
+@derive(Copy)
+pub struct Node { t: Sort = .Null, n: f64 = 0.0, a: u64 = 0, b: u64 = 0, c: u64 = 0 }
+
+pub struct Tray { nodes: Vec<Node>, kids: Vec<u64>, bag: Vec<u8> }
+
+/// Nodes 0 and 1 are always "nothing" and "the end".
+pub fn Tray.new() -> Tray { Tray { nodes: [Node {}, Node { t: .End }], kids: [], bag: [] } }
+
+pub fn Tray.clear(mut t: Tray) {
+    t.nodes.truncate(2)
+    t.kids.truncate(0)
+    t.bag.truncate(0)
+}
+
+pub fn is_gap(c: u8) -> bool { c == 32 || (c >= 9 && c <= 13) || c == 0 }
+priv fn ends_word(c: u8) -> bool { c == '(' || c == ')' || c == '<' || c == '>' || c == '[' || c == ']' || c == '{' || c == '}' || c == '/' || c == '%' }
+priv fn is_figure(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn hex_of(c: u8) -> u8 { if is_figure(c) { c - '0' } else if c >= 'a' && c <= 'f' { c - 87 } else if c >= 'A' && c <= 'F' { c - 55 } else { 255 } }
+
+/// A number as a count or place, 0 when it makes no sense as one.
+pub fn count_of(v: f64) -> u64 { if v >= 1.0 && v < 1000000000000.0 { v.to_u64() } else { 0 } }
+
+pub fn Tray.push(mut t: Tray, n: Node) -> u64 {
+    t.nodes.push(n)
+    t.nodes.len() - 1
+}
+pub fn Tray.number(mut t: Tray, v: f64) -> u64 { t.push(Node { t: .Num, n: v }) }
+pub fn Tray.ref_to(mut t: Tray, no: u64) -> u64 { t.push(Node { t: .Ref, a: no }) }
+pub fn Tray.word(mut t: Tray, kind: Sort, text: str) -> u64 {
+    let a = t.bag.len()
+    t.bag.push_str(text)
+    t.push(Node { t: kind, a, b: t.bag.len() })
+}
+pub fn Tray.list(mut t: Tray, kind: Sort, items: [u64]) -> u64 {
+    let a = t.kids.len()
+    for i in items { t.kids.push(i) }
+    t.push(Node { t: kind, a, b: t.kids.len() })
+}
+
+pub fn Tray.is(t: Tray, i: u64, s: str) -> bool {
+    let n = t.nodes[i]
+    if (n.t != Sort.Name && n.t != Sort.Word) || n.b - n.a != s.len() { return false }
+    for k in 0..s.len() { if t.bag[n.a + k] != s.byte(k) { return false } }
+    true
+}
+
+/// Whether the value is "true".
+pub fn Tray.yes(t: Tray, i: u64) -> bool { t.nodes[i].t == Sort.Bool && t.nodes[i].n == 1.0 }
+
+pub fn Tray.bytes(t: Tray, i: u64) -> [u8] { t.bag.view_of()[t.nodes[i].a..t.nodes[i].b] }
+
+/// Reads the value at `i` and moves past it. References are only looked for when `refs` is set.
+pub fn Tray.read(mut t: Tray, d: [u8], mut i: u64, refs: bool, deep: u32) -> u64 {
+    loop {
+        while i < d.len() && is_gap(d[i]) { i += 1 }
+        if i >= d.len() || deep > 60 { return 1 }
+        if d[i] == '%' { while i < d.len() && d[i] != 10 && d[i] != 13 { i += 1 } } else if d[i] == ')' { i += 1 } else { break }
+    }
+    let c = d[i]
+    if c == '(' { return t.read_text(d, mut i) }
+    if c == '/' {
+        i += 1
+        let a = t.bag.len()
+        while i < d.len() && !is_gap(d[i]) && !ends_word(d[i]) {
+            if d[i] == '#' && i + 2 < d.len() && hex_of(d[i + 1]) < 16 && hex_of(d[i + 2]) < 16 {
+                t.bag.push(hex_of(d[i + 1]) * 16 + hex_of(d[i + 2]))
+                i += 3
+            } else {
+                t.bag.push(d[i])
+                i += 1
+            }
+        }
+        return t.push(Node { t: .Name, a, b: t.bag.len() })
+    }
+    if c == '<' && !(i + 1 < d.len() && d[i + 1] == '<') {
+        i += 1
+        let a = t.bag.len()
+        let half: u8 = 255
+        while i < d.len() && d[i] != '>' {
+            let h = hex_of(d[i])
+            i += 1
+            if h > 15 { continue }
+            if half > 15 { half = h } else {
+                t.bag.push(half * 16 + h)
+                half = 255
+            }
+        }
+        if half < 16 { t.bag.push(half * 16) }
+        i += 1
+        return t.push(Node { t: .Str, a, b: t.bag.len() })
+    }
+    if c == '[' || c == '<' {
+        i += if c == '[' { 1 } else { 2 }
+        let items: Vec<u64> = []
+        loop {
+            let x = t.read(d, mut i, refs, deep + 1)
+            let k = t.nodes[x].t
+            if k == Sort.End || k == Sort.Shut { break }
+            // A dictionary cut short must not swallow what follows it.
+            if k == Sort.Word && refs && (t.is(x, "endobj") || t.is(x, "stream")) { break }
+            if c == '<' && items.len() % 2 == 0 && k != Sort.Name { continue }
+            items.push(x)
+        }
+        if c == '<' && items.len() % 2 == 1 { items.push(0) }
+        return t.list(if c == '[' { .List } else { .Dict }, items)
+    }
+    if c == ']' || c == '>' {
+        i += if c == '>' && i + 1 < d.len() && d[i + 1] == '>' { 2 } else { 1 }
+        return t.push(Node { t: .Shut })
+    }
+    if c == '{' || c == '}' {
+        i += 1
+        return t.word(.Word, if c == '{' { "{" } else { "}" })
+    }
+    if is_figure(c) || c == '-' || c == '+' || c == '.' {
+        let less = false
+        while i < d.len() && (d[i] == '-' || d[i] == '+') {
+            if d[i] == '-' { less = true }
+            i += 1
+        }
+        let v = 0.0f64
+        let part = 0.0f64
+        while i < d.len() && (is_figure(d[i]) || (d[i] == '.' && part == 0.0)) {
+            if d[i] == '.' { part = 1.0 } else if part > 0.0 {
+                part = part / 10.0
+                v += (d[i] - '0').to_f64() * part
+            } else { v = v * 10.0 + (d[i] - '0').to_f64() }
+            i += 1
+        }
+        if refs && part == 0.0 && !less && v < 10000000.0 {
+            let j = i
+            while j < d.len() && is_gap(d[j]) { j += 1 }
+            let g = j
+            while j < d.len() && is_figure(d[j]) { j += 1 }
+            if j > g && j - g < 6 {
+                let e = j
+                while j < d.len() && is_gap(d[j]) { j += 1 }
+                if j > e && j < d.len() && d[j] == 'R' && (j + 1 >= d.len() || is_gap(d[j + 1]) || ends_word(d[j + 1])) {
+                    i = j + 1
+                    return t.push(Node { t: .Ref, a: v.to_u64() })
+                }
+            }
+        }
+        return t.number(if less { -v } else { v })
+    }
+    let a = t.bag.len()
+    while i < d.len() && !is_gap(d[i]) && !ends_word(d[i]) {
+        t.bag.push(d[i])
+        i += 1
+    }
+    let w = t.push(Node { t: .Word, a, b: t.bag.len() })
+    if t.is(w, "true") || t.is(w, "false") { t.nodes[w] = Node { t: .Bool, n: if t.is(w, "true") { 1.0 } else { 0.0 } } }
+    if t.is(w, "null") { t.nodes[w] = Node {} }
+    w
+}
+
+priv fn Tray.read_text(mut t: Tray, d: [u8], mut i: u64) -> u64 {
+    let a = t.bag.len()
+    let deep: u32 = 1
+    i += 1
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c == '(' { deep += 1 }
+        if c == ')' {
+            deep -= 1
+            if deep == 0 { break }
+        }
+        if c != 92 {
+            t.bag.push(c)
+            continue
+        }
+        if i >= d.len() { break }
+        let e = d[i]
+        i += 1
+        match e {
+            'n' => t.bag.push(10)
+            'r' => t.bag.push(13)
+            't' => t.bag.push(9)
+            'b' => t.bag.push(8)
+            'f' => t.bag.push(12)
+            13 => { if i < d.len() && d[i] == 10 { i += 1 } }
+            10 => {}
+            _ => {
+                if e >= '0' && e <= '7' {
+                    let v = (e - '0').to_u32()
+                    for _ in 0..2u32 {
+                        if i < d.len() && d[i] >= '0' && d[i] <= '7' {
+                            v = v * 8 + (d[i] - '0').to_u32()
+                            i += 1
+                        } else { break }
+                    }
+                    t.bag.push((v & 255).to_u8())
+                } else { t.bag.push(e) }
+            }
+        }
+    }
+    t.push(Node { t: .Str, a, b: t.bag.len() })
+}
+
+// ---- The file --------------------------------------------------------------------------------
+
+/// Where an object is: 1 at `a` in the file, 2 inside object `a`, 3 read already as node `a`, 4 being
+/// read, 0 nowhere.
+@derive(Copy)
+pub struct Spot { kind: u8 = 0, a: u64 = 0 }
+
+/// A PDF file. All streams stay in `d`, new ones after the file's own.
+pub struct Sheaf {
+    d: Vec<u8>
+    t: Tray
+    at: Vec<Spot>
+    /// The dictionary that leads to everything else.
+    top: u64 = 0
+    mended: bool = false
+    /// 0 open, 1 RC4, 2 and 3 AES with short and long keys, 9 locked with an unknown password.
+    lock: u32 = 0
+    key: Vec<u8>
+}
+
+/// No object number may be higher, so that a trap cannot fill the memory.
+priv const TOP_OBJECT: u64 = 8000000
+/// Unpacked streams may not be larger.
+priv const MOST_STREAM: u64 = 400000000
+
+priv fn find_from(d: [u8], from: u64, what: str) -> Option<u64> {
+    let n = what.len()
+    let first = what.byte(0)
+    let i = from
+    while i + n <= d.len() {
+        if d[i] == first {
+            let k: u64 = 1
+            while k < n && d[i + k] == what.byte(k) { k += 1 }
+            if k == n { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn starts_at(d: [u8], i: u64, what: str) -> bool {
+    if i + what.len() > d.len() { return false }
+    for k in 0..what.len() { if d[i + k] != what.byte(k) { return false } }
+    true
+}
+
+pub fn is_pdf(d: [u8]) -> bool { find_from(d[..std.num.min(d.len(), 1100)], 0, "%PDF-") is .Some(_) }
+
+/// An empty file for pages to be put into.
+pub fn Sheaf.new() -> Sheaf {
+    let s = Sheaf { d: [], t: Tray.new(), at: [Spot {}], key: [], mended: true }
+    s.top = s.t.list(.Dict, [])
+    s
+}
+
+/// Opens a file. `None` when nothing in it can be used.
+pub fn Sheaf.open(move d: Vec<u8>) -> Option<Sheaf> {
+    let .Some(head) = find_from(d.view_of()[..std.num.min(d.len(), 1100)], 0, "%PDF-") else { return .None }
+    let s = Sheaf { d: if head > 0 { d.view_of()[head..].to_vec() } else { move d }, t: Tray.new(), at: [], key: [] }
+    if !s.read_index() || !s.has_pages() { s.mend() }
+    if s.lock != 9 && !s.has_pages() { return .None }
+    .Some(move s)
+}
+
+priv fn Sheaf.has_pages(mut s: Sheaf) -> bool {
+    if s.lock == 9 { return true }
+    let root = s.get(s.top, "Root")
+    let pages = s.get(root, "Pages")
+    s.t.nodes[pages].t == Sort.Dict
+}
+
+pub fn Sheaf.set_spot(mut s: Sheaf, no: u64, p: Spot, over: bool) {
+    if no >= TOP_OBJECT { return }
+    while s.at.len() <= no { s.at.push(Spot {}) }
+    if over || s.at[no].kind == 0 { s.at[no] = p }
+}
+
+/// Follows the index from the end of the file. False when any part of it is missing.
+priv fn Sheaf.read_index(mut s: Sheaf) -> bool {
+    let n = s.d.len()
+    let from = if n > 3000 { n - 3000 } else { 0 }
+    let last: Option<u64> = .None
+    let q = from
+    loop {
+        let .Some(p) = find_from(s.d, q, "startxref") else { break }
+        last = .Some(p)
+        q = p + 9
+    }
+    let .Some(p) = last else { return false }
+    let i = p + 9
+    let x = s.t.read(s.d, mut i, false, 0)
+    let todo: Vec<u64> = [count_of(s.t.nodes[x].n)]
+    let seen: Vec<u64> = []
+    while todo.len() > 0 {
+        let at = todo.pop() ?? 0
+        if at == 0 || at >= n { return false }
+        if seen.contains(at) { continue }
+        seen.push(at)
+        if seen.len() > 2000 { return false }
+        let j = at
+        while j < n && is_gap(s.d[j]) { j += 1 }
+        let head = if starts_at(s.d, j, "xref") { s.read_table(j + 4) } else { s.read_index_stream(j) }
+        if head == 0 { return false }
+        if s.top == 0 { s.top = head }
+        let prev = count_of(s.num(head, "Prev"))
+        if prev > 0 { todo.push(prev) }
+        let more = count_of(s.num(head, "XRefStm"))
+        if more > 0 { todo.push(more) }
+    }
+    s.unlock("")
+    true
+}
+
+/// An index written as text. Returns the dictionary after it, 0 if it makes no sense.
+priv fn Sheaf.read_table(mut s: Sheaf, from: u64) -> u64 {
+    let i = from
+    loop {
+        let keep = (s.t.nodes.len(), s.t.bag.len())
+        let a = s.t.read(s.d, mut i, false, 0)
+        if s.t.is(a, "trailer") {
+            let x = s.t.read(s.d, mut i, true, 0)
+            return if s.t.nodes[x].t == Sort.Dict { x } else { 0 }
+        }
+        let b = s.t.read(s.d, mut i, false, 0)
+        if s.t.nodes[a].t != Sort.Num || s.t.nodes[b].t != Sort.Num { return 0 }
+        let first = count_of(s.t.nodes[a].n)
+        for k in 0..count_of(s.t.nodes[b].n) {
+            s.t.nodes.truncate(keep.0)
+            s.t.bag.truncate(keep.1)
+            let o = s.t.read(s.d, mut i, false, 0)
+            let _ = s.t.read(s.d, mut i, false, 0)
+            let w = s.t.read(s.d, mut i, false, 0)
+            if s.t.nodes[o].t != Sort.Num || s.t.nodes[w].t != Sort.Word { return 0 }
+            if s.t.is(w, "n") && s.t.nodes[o].n > 0.0 { s.set_spot(first + k, Spot { kind: 1, a: count_of(s.t.nodes[o].n) }, false) }
+        }
+    }
+}
+
+/// An index written as a stream.
+priv fn Sheaf.read_index_stream(mut s: Sheaf, at: u64) -> u64 {
+    let .Some(got) = s.object_at(at) else { return 0 }
+    if s.t.nodes[got.1].t != Sort.Stream { return 0 }
+    let head = s.t.nodes[got.1].c
+    let sizes = s.numbers(s.get(head, "W"))
+    if sizes.len() < 3 { return 0 }
+    let (w0, w1, w2) = (count_of(sizes[0]), count_of(sizes[1]), count_of(sizes[2]))
+    if w0 > 8 || w1 > 8 || w2 > 8 || w1 == 0 { return 0 }
+    let parts = s.numbers(s.get(head, "Index"))
+    if parts.len() < 2 { parts = [0.0, s.num(head, "Size")] }
+    let data = s.data(got.1)
+    let p: u64 = 0
+    for k in 0..parts.len() / 2 {
+        let first = count_of(parts[k * 2])
+        for n in 0..count_of(parts[k * 2 + 1]) {
+            if p + w0 + w1 + w2 > data.len() { break }
+            let kind = if w0 == 0 { 1 } else { many_be(data, p, w0) }
+            let a = many_be(data, p + w0, w1)
+            p += w0 + w1 + w2
+            if kind == 1 || kind == 2 { s.set_spot(first + n, Spot { kind: kind.to_u8(), a }, false) }
+        }
+    }
+    head
+}
+
+priv fn many_be(d: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..n { v = (v & 0xFFFFFFFFFFFFFF) << 8 | d[at + k].to_u64() }
+    v
+}
+
+/// Finds every object by looking through the whole file, for files whose index is wrong.
+priv fn Sheaf.mend(mut s: Sheaf) {
+    s.mended = true
+    s.at = []
+    s.lock = 0
+    let best: u64 = 0
+    let i: u64 = 0
+    let n = s.d.len()
+    let packs: Vec<u64> = []
+    while i < n {
+        let c = s.d[i]
+        if c == 't' && starts_at(s.d, i, "trailer") {
+            let j = i + 7
+            let x = s.t.read(s.d, mut j, true, 0)
+            if s.t.nodes[x].t == Sort.Dict && s.raw(x, "Root") != 0 { best = x }
+            i += 7
+            continue
+        }
+        if c != 'o' || !starts_at(s.d, i, "obj") || i < 4 || !is_gap(s.d[i - 1]) {
+            i += 1
+            continue
+        }
+        // Back over the two numbers in front.
+        let j = i
+        while j > 0 && is_gap(s.d[j - 1]) { j -= 1 }
+        let e = j
+        while j > 0 && is_figure(s.d[j - 1]) { j -= 1 }
+        if j == e || j == 0 || !is_gap(s.d[j - 1]) {
+            i += 3
+            continue
+        }
+        while j > 0 && is_gap(s.d[j - 1]) { j -= 1 }
+        let e2 = j
+        while j > 0 && e2 - j < 8 && is_figure(s.d[j - 1]) { j -= 1 }
+        if j < e2 {
+            let no: u64 = 0
+            for k in j..e2 { no = no * 10 + (s.d[k] - '0').to_u64() }
+            s.set_spot(no, Spot { kind: 1, a: j }, true)
+            // Streams that hold other objects, or an index, say so near their beginning.
+            let near_end = std.num.min(i + 400, n)
+            let near = s.d.view_of()[i..near_end]
+            if find_from(near, 0, "/ObjStm") is .Some(_) { packs.push(no) }
+            if find_from(near, 0, "/XRef") is .Some(_) && find_from(near, 0, "/Root") is .Some(_) {
+                if s.object_at(j) is .Some(got) { if s.t.nodes[got.1].t == Sort.Stream { best = s.t.nodes[got.1].c } }
+            }
+        }
+        i += 3
+    }
+    s.top = best
+    s.unlock("")
+    for p in packs { s.open_pack(p, true) }
+    if best == 0 || s.get(best, "Root") == 0 {
+        for no in 0..s.at.len() {
+            let x = s.load(no)
+            if s.t.nodes[x].t == Sort.Dict && s.t.is(s.get(x, "Type"), "Catalog") {
+                let (k, r) = (s.t.word(.Name, "Root"), s.t.ref_to(no))
+                s.top = s.t.list(.Dict, [k, r])
+            }
+        }
+    }
+}
+
+/// Reads "number generation obj value", with the stream after it if there is one.
+priv fn Sheaf.object_at(mut s: Sheaf, at: u64) -> Option<(u64, u64)> {
+    let i = at
+    let a = s.t.read(s.d, mut i, false, 0)
+    let b = s.t.read(s.d, mut i, false, 0)
+    let w = s.t.read(s.d, mut i, false, 0)
+    if s.t.nodes[a].t != Sort.Num || s.t.nodes[b].t != Sort.Num { return .None }
+    // Some files have no gap between "obj" and what follows.
+    if !s.t.is(w, "obj") { return .None }
+    let no = count_of(s.t.nodes[a].n)
+    let gen = count_of(s.t.nodes[b].n) & 0xFFFF
+    let from = s.t.nodes.len()
+    let x = s.t.read(s.d, mut i, true, 0)
+    if s.lock > 0 && s.lock < 9 {
+        for k in from..s.t.nodes.len() {
+            let q = s.t.nodes[k]
+            if q.t != Sort.Str { continue }
+            let plain = s.opened(s.t.bag.view_of()[q.a..q.b], no, gen)
+            let start = s.t.bag.len()
+            s.t.bag.push_bytes(plain)
+            s.t.nodes[k] = Node { a: start, b: s.t.bag.len(), ..q }
+        }
+    }
+    if s.t.nodes[x].t != Sort.Dict { return .Some((no, x)) }
+    while i < s.d.len() && is_gap(s.d[i]) { i += 1 }
+    if !starts_at(s.d, i, "stream") { return .Some((no, x)) }
+    i += 6
+    if i < s.d.len() && s.d[i] == 13 { i += 1 }
+    if i < s.d.len() && s.d[i] == 10 { i += 1 }
+    if i > s.d.len() { return .None }
+    let end = i + count_of(s.num(x, "Length"))
+    let ok = end <= s.d.len()
+    if ok {
+        let j = end
+        while j < s.d.len() && is_gap(s.d[j]) { j += 1 }
+        ok = starts_at(s.d, j, "endstream") || starts_at(s.d, j, "endobj")
+    }
+    if !ok {
+        end = find_from(s.d, i, "endstream") ?? s.d.len()
+        if end > i && s.d[end - 1] == 10 { end -= 1 }
+        if end > i && s.d[end - 1] == 13 { end -= 1 }
+    }
+    .Some((no, s.t.push(Node { t: .Stream, n: (no * 65536 + gen).to_f64(), a: i, b: end, c: x })))
+}
+
+/// Reads the objects packed in object `no`. `add` also takes those the index does not know.
+priv fn Sheaf.open_pack(mut s: Sheaf, no: u64, add: bool) {
+    let x = s.load(no)
+    if s.t.nodes[x].t != Sort.Stream { return }
+    let head = s.t.nodes[x].c
+    let first = count_of(s.num(head, "First"))
+    let many = std.num.min(count_of(s.num(head, "N")), 1000000)
+    let data = s.data(x)
+    let i: u64 = 0
+    for _ in 0..many {
+        let a = s.t.read(data, mut i, false, 0)
+        let b = s.t.read(data, mut i, false, 0)
+        if s.t.nodes[b].t != Sort.Num { break }
+        let id = count_of(s.t.nodes[a].n)
+        let j = first + count_of(s.t.nodes[b].n)
+        if j >= data.len() || id >= TOP_OBJECT { continue }
+        let here = id < s.at.len() && s.at[id].kind == 2 && s.at[id].a == no
+        if here || (add && (id >= s.at.len() || s.at[id].kind != 1)) {
+            let v = s.t.read(data, mut j, true, 0)
+            s.set_spot(id, Spot { kind: 3, a: v }, true)
+        }
+    }
+}
+
+/// The node of an object, 0 when there is none.
+pub fn Sheaf.load(mut s: Sheaf, no: u64) -> u64 {
+    if no >= s.at.len() { return 0 }
+    let p = s.at[no]
+    match p.kind {
+        3 => p.a
+        1 => {
+            s.at[no] = Spot { kind: 4 }
+            let got = s.object_at(p.a)
+            if got is .Some(g) && g.0 == no {
+                s.at[no] = Spot { kind: 3, a: g.1 }
+                return g.1
+            }
+            if s.mended {
+                s.at[no] = Spot {}
+                return 0
+            }
+            s.mend()
+            s.load(no)
+        }
+        2 => {
+            if p.a == no || p.a >= s.at.len() || s.at[p.a].kind == 2 { return 0 }
+            s.open_pack(p.a, false)
+            if s.at[no].kind == 3 { s.at[no].a } else {
+                s.at[no] = Spot {}
+                0
+            }
+        }
+        _ => 0
+    }
+}
+
+/// A new object holding node `x`; returns its number.
+pub fn Sheaf.add(mut s: Sheaf, x: u64) -> u64 {
+    s.at.push(Spot { kind: 3, a: x })
+    s.at.len() - 1
+}
+
+/// A new stream object with these bytes, packed, and with the words of `extra` in its dictionary.
+pub fn Sheaf.add_stream(mut s: Sheaf, extra: str, data: [u8]) -> u64 {
+    let raw = pack_zlib(data)
+    let a = s.d.len()
+    s.d.push_bytes(raw)
+    let i: u64 = 0
+    let head: Vec<u8> = []
+    head.push_str("<</Filter/FlateDecode $extra>>")
+    let c = s.t.read(head, mut i, true, 0)
+    let x = s.t.push(Node { t: .Stream, n: -1.0, a, b: s.d.len(), c })
+    s.add(x)
+}
+
+// ---- Asking ----------------------------------------------------------------------------------
+
+/// The value itself where `x` only points to it.
+pub fn Sheaf.real(mut s: Sheaf, x: u64) -> u64 {
+    let v = x
+    for _ in 0..12u32 {
+        if s.t.nodes[v].t != Sort.Ref { return v }
+        v = s.load(s.t.nodes[v].a)
+    }
+    0
+}
+
+/// What a dictionary says under `key`, as it is written.
+pub fn Sheaf.raw(s: Sheaf, x: u64, key: str) -> u64 {
+    let n = s.t.nodes[x]
+    if n.t == Sort.Stream { n = s.t.nodes[n.c] }
+    if n.t != Sort.Dict { return 0 }
+    let k = n.a
+    while k + 1 < n.b {
+        if s.t.is(s.t.kids[k], key) { return s.t.kids[k + 1] }
+        k += 2
+    }
+    0
+}
+
+pub fn Sheaf.get(mut s: Sheaf, x: u64, key: str) -> u64 { s.real(s.raw(s.real(x), key)) }
+pub fn Sheaf.num(mut s: Sheaf, x: u64, key: str) -> f64 { s.t.nodes[s.get(x, key)].n }
+pub fn Sheaf.kind(s: Sheaf, x: u64) -> Sort { s.t.nodes[x].t }
+pub fn Sheaf.text(s: Sheaf, x: u64) -> str {
+    let k = s.t.nodes[x].t
+    if k == Sort.Name || k == Sort.Word || k == Sort.Str { std.text.from_utf8_lossy(s.t.bytes(x)) } else { "" }
+}
+
+/// The values of a list, or the one value that stands where a list may be.
+pub fn Sheaf.items(mut s: Sheaf, x: u64) -> Vec<u64> {
+    let n = s.t.nodes[s.real(x)]
+    if n.t == Sort.Null { return [] }
+    if n.t != Sort.List { return [s.real(x)] }
+    let out: Vec<u64> = []
+    for k in n.a..n.b { out.push(s.real(s.t.kids[k])) }
+    out
+}
+
+pub fn Sheaf.numbers(mut s: Sheaf, x: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in s.items(x) { out.push(s.t.nodes[i].n) }
+    out
+}
+
+/// Sets `key` in dictionary `x` to node `v`; 0 takes it out.
+pub fn Sheaf.put(mut s: Sheaf, x: u64, key: str, v: u64) {
+    let at = if s.t.nodes[x].t == Sort.Stream { s.t.nodes[x].c } else { x }
+    let n = s.t.nodes[at]
+    if n.t != Sort.Dict { return }
+    let list: Vec<u64> = []
+    let k = n.a
+    while k + 1 < n.b {
+        if !s.t.is(s.t.kids[k], key) {
+            list.push(s.t.kids[k])
+            list.push(s.t.kids[k + 1])
+        }
+        k += 2
+    }
+    if v != 0 {
+        list.push(s.t.word(.Name, key))
+        list.push(v)
+    }
+    let a = s.t.kids.len()
+    for i in list { s.t.kids.push(i) }
+    s.t.nodes[at] = Node { t: .Dict, a, b: s.t.kids.len() }
+}
+
+// ---- Streams ---------------------------------------------------------------------------------
+
+/// A stream's bytes as stored, but unlocked.
+pub fn Sheaf.stored(s: Sheaf, x: u64) -> Vec<u8> {
+    let n = s.t.nodes[x]
+    if n.t != Sort.Stream { return [] }
+    let b = s.d.view_of()[n.a..n.b]
+    if s.lock == 0 || n.n < 0.0 { return b.to_vec() }
+    let id = n.n.to_u64()
+    s.opened(b, id / 65536, id % 65536)
+}
+
+/// A stream's bytes, unpacked.
+pub fn Sheaf.data(mut s: Sheaf, x: u64) -> Vec<u8> { s.data_until(x).0 }
+
+/// A stream's bytes, unpacked as far as a picture format: its name and settings come with them.
+pub fn Sheaf.data_until(mut s: Sheaf, x: u64) -> (Vec<u8>, str, u64) {
+    let b = s.stored(x)
+    let names = s.items(s.first_of(x, "Filter", "F"))
+    let ways = s.items(s.first_of(x, "DecodeParms", "DP"))
+    for k in 0..names.len() {
+        let way = if k < ways.len() { ways[k] } else { 0 }
+        match s.text(names[k]) {
+            "FlateDecode" | "Fl" => {
+                let from: u64 = if b.len() > 2 && b[0] & 15 == 8 && (b[0].to_u32() * 256 + b[1].to_u32()) % 31 == 0 { 2 } else { 0 }
+                b = unpack_some(b, from, MOST_STREAM)
+                b = s.foretold(move b, way)
+            }
+            "LZWDecode" | "LZW" => {
+                let early = s.get(way, "EarlyChange")
+                b = unpack_lzw(b, s.t.nodes[early].t != Sort.Num || s.t.nodes[early].n != 0.0)
+                b = s.foretold(move b, way)
+            }
+            "ASCII85Decode" | "A85" => b = from_85(b)
+            "ASCIIHexDecode" | "AHx" => {
+                let o: Vec<u8> = []
+                let half: u8 = 255
+                for c in b {
+                    if c == '>' { break }
+                    let h = hex_of(c)
+                    if h > 15 { continue }
+                    if half > 15 { half = h } else {
+                        o.push(half * 16 + h)
+                        half = 255
+                    }
+                }
+                if half < 16 { o.push(half * 16) }
+                b = move o
+            }
+            "RunLengthDecode" | "RL" => {
+                let o: Vec<u8> = []
+                let i: u64 = 0
+                while i < b.len() && b[i] != 128 && o.len() < MOST_STREAM {
+                    let n = b[i].to_u64()
+                    i += 1
+                    if n < 128 {
+                        for _ in 0..n + 1 {
+                            if i < b.len() { o.push(b[i]) }
+                            i += 1
+                        }
+                    } else if i < b.len() {
+                        for _ in 0..257 - n { o.push(b[i]) }
+                        i += 1
+                    }
+                }
+                b = move o
+            }
+            "Crypt" => {}
+            _ => return (move b, s.text(names[k]), way)
+        }
+    }
+    (move b, "", 0)
+}
+
+pub fn Sheaf.first_of(mut s: Sheaf, x: u64, long: str, short: str) -> u64 {
+    let v = s.get(x, long)
+    if v != 0 { v } else { s.get(x, short) }
+}
+
+/// Undoes the step that turned rows into differences before they were packed.
+priv fn Sheaf.foretold(mut s: Sheaf, move b: Vec<u8>, way: u64) -> Vec<u8> {
+    let kind = count_of(s.num(way, "Predictor"))
+    if kind < 2 { return b }
+    let colours = std.num.clamp(count_of(s.num(way, "Colors")), 1, 64)
+    let bits = count_of(s.num(way, "BitsPerComponent"))
+    if bits == 0 { bits = 8 }
+    if bits > 16 { return b }
+    let wide = count_of(s.num(way, "Columns"))
+    if wide == 0 { wide = 1 }
+    if wide > 10000000 { return b }
+    let step = std.num.max(colours * bits / 8, 1)
+    let row = (wide * colours * bits + 7) / 8
+    if kind == 2 {
+        if bits != 8 { return b }
+        for y in 0..b.len() / row { for k in step..row { b[y * row + k] = b[y * row + k].wrapping_add(b[y * row + k - step]) } }
+        return b
+    }
+    let o: Vec<u8> = Vec.with_capacity_u8(b.len())
+    let before: Vec<u8> = Vec.filled(row, 0)
+    let i: u64 = 0
+    while i < b.len() {
+        let how = b[i]
+        i += 1
+        let line: Vec<u8> = Vec.filled(row, 0)
+        for k in 0..row {
+            let v = if i + k < b.len() { b[i + k] } else { 0 }
+            let left = if k >= step { line[k - step] } else { 0 }
+            let up = before[k]
+            line[k] = match how {
+                1 => v.wrapping_add(left)
+                2 => v.wrapping_add(up)
+                3 => v.wrapping_add(((left.to_u32() + up.to_u32()) / 2).to_u8())
+                4 => {
+                    let corner = if k >= step { before[k - step] } else { 0 }
+                    let p = left.to_i32() + up.to_i32() - corner.to_i32()
+                    let (pa, pb, pc) = (size_of_gap(p - left.to_i32()), size_of_gap(p - up.to_i32()), size_of_gap(p - corner.to_i32()))
+                    v.wrapping_add(if pa <= pb && pa <= pc { left } else if pb <= pc { up } else { corner })
+                }
+                _ => v
+            }
+        }
+        o.push_bytes(line)
+        before = move line
+        i += row
+    }
+    o
+}
+
+priv fn size_of_gap(v: i32) -> i32 { if v < 0 { -v } else { v } }
+
+priv fn from_85(b: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let (v, n) = (0u64, 0u32)
+    for c in b {
+        if c == '~' { break }
+        if c == 'z' && n == 0 {
+            o.push_bytes([0, 0, 0, 0])
+            continue
+        }
+        if c < '!' || c > 'u' { continue }
+        v = v * 85 + (c - '!').to_u64()
+        n += 1
+        if n == 5 {
+            o.push_u32_be((v & 0xFFFFFFFF).to_u32())
+            v = 0
+            n = 0
+        }
+    }
+    if n > 1 {
+        for _ in n..5u32 { v = v * 85 + 84 }
+        for k in 0..n - 1 { o.push((v >> (24 - k * 8) & 255).to_u8()) }
+    }
+    o
+}
+
+priv fn unpack_lzw(b: [u8], early: bool) -> Vec<u8> {
+    let o: Vec<u8> = []
+    // Each entry repeats a stretch of what is out already.
+    let list: Vec<(u64, u64)> = []
+    let (acc, have, wide) = (0u64, 0u32, 9u32)
+    let last: (u64, u64) = (0, 0)
+    let any = false
+    for c in b {
+        acc = (acc << 8 | c.to_u64()) & 0xFFFFFF
+        have += 8
+        if have < wide { continue }
+        have -= wide
+        let code = acc >> have & ((1u64 << wide) - 1)
+        if code == 257 || o.len() > MOST_STREAM { break }
+        if code == 256 {
+            list = []
+            wide = 9
+            any = false
+            continue
+        }
+        let start = o.len()
+        if code < 256 { o.push(code.to_u8()) } else {
+            let k = code - 258
+            if !any || k > list.len() { break }
+            let q = if k < list.len() { list[k] } else { (last.0, last.1 + 1) }
+            for i in 0..q.1 { o.push(o[q.0 + i]) }
+        }
+        if any && list.len() < 3838 { list.push((last.0, last.1 + 1)) }
+        any = true
+        last = (start, o.len() - start)
+        let next = list.len() + 258 + (if early { 1 } else { 0 })
+        wide = if next >= 2048 { 12 } else if next >= 1024 { 11 } else if next >= 512 { 10 } else { 9 }
+    }
+    o
+}
+
+// ---- Locked files ----------------------------------------------------------------------------
+
+priv const PAD: [u8; 32] = [0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A]
+
+priv fn rc4(key: [u8], b: [u8]) -> Vec<u8> {
+    let s: Vec<u8> = []
+    for i in 0..256u32 { s.push(i.to_u8()) }
+    if key.len() == 0 { return b.to_vec() }
+    let j: u64 = 0
+    for i in 0..256 {
+        j = (j + s[i].to_u64() + key[i % key.len()].to_u64()) & 255
+        let k = s[i]
+        s[i] = s[j]
+        s[j] = k
+    }
+    let o: Vec<u8> = Vec.with_capacity_u8(b.len())
+    let i: u64 = 0
+    j = 0
+    for c in b {
+        i = (i + 1) & 255
+        j = (j + s[i].to_u64()) & 255
+        let k = s[i]
+        s[i] = s[j]
+        s[j] = k
+        o.push(c ^ s[(s[i].to_u64() + s[j].to_u64()) & 255])
+    }
+    o
+}
+
+priv struct Aes { round: Vec<u8>, box_: Vec<u8>, back: Vec<u8> }
+
+priv fn twice(v: u8) -> u8 { ((v.to_u32() << 1) ^ (if v > 127 { 0x11B } else { 0 }) & 255).to_u8() }
+priv fn times(a: u8, n: u8) -> u8 {
+    let (r, v, k) = (0u8, a, n)
+    while k > 0 {
+        if k & 1 != 0 { r ^= v }
+        v = twice(v)
+        k = k >> 1
+    }
+    r
+}
+
+priv fn Aes.new(key: [u8]) -> Aes {
+    let a = Aes { round: key.to_vec(), box_: Vec.filled(256, 0x63), back: Vec.filled(256, 0) }
+    // The table of swaps comes from counting through all values and their inverses together.
+    let (p, q) = (1u8, 1u8)
+    loop {
+        p = p ^ twice(p)
+        q ^= q << 1
+        q ^= q << 2
+        q ^= q << 4
+        if q > 127 { q ^= 9 }
+        let v = q.to_u32()
+        let x = v ^ (v << 1 | v >> 7) ^ (v << 2 | v >> 6) ^ (v << 3 | v >> 5) ^ (v << 4 | v >> 4)
+        a.box_[p.to_u64()] = ((x ^ 0x63) & 255).to_u8()
+        if p == 1 { break }
+    }
+    for i in 0..256 { a.back[a.box_[i].to_u64()] = i.to_u8() }
+    let n = key.len()
+    let more: u8 = 1
+    while a.round.len() < (n / 4 + 7) * 16 {
+        let at = a.round.len()
+        let w = [a.round[at - 4], a.round[at - 3], a.round[at - 2], a.round[at - 1]]
+        if at % n == 0 {
+            w = [a.box_[w[1].to_u64()] ^ more, a.box_[w[2].to_u64()], a.box_[w[3].to_u64()], a.box_[w[0].to_u64()]]
+            more = twice(more)
+        } else if n > 24 && at % n == 16 { for k in 0..4 { w[k] = a.box_[w[k].to_u64()] } }
+        for k in 0..4 { a.round.push(a.round[at - n + k] ^ w[k]) }
+    }
+    a
+}
+
+priv fn Aes.shut(a: Aes, mut b: [u8; 16]) {
+    let rounds = a.round.len() / 16 - 1
+    for k in 0..16 { b[k] ^= a.round[k] }
+    for r in 1..rounds + 1 {
+        let t = b
+        for k in 0..16 { t[k] = a.box_[b[(k + k % 4 * 4) % 16].to_u64()] }
+        if r < rounds {
+            for c in 0..4 {
+                let (w, x, y, z) = (t[c * 4], t[c * 4 + 1], t[c * 4 + 2], t[c * 4 + 3])
+                t[c * 4] = twice(w) ^ twice(x) ^ x ^ y ^ z
+                t[c * 4 + 1] = w ^ twice(x) ^ twice(y) ^ y ^ z
+                t[c * 4 + 2] = w ^ x ^ twice(y) ^ twice(z) ^ z
+                t[c * 4 + 3] = twice(w) ^ w ^ x ^ y ^ twice(z)
+            }
+        }
+        for k in 0..16 { b[k] = t[k] ^ a.round[r * 16 + k] }
+    }
+}
+
+/// Unlocks whole blocks, each mixed with the locked one before it.
+priv fn Aes.open(a: Aes, first: [u8], b: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity_u8(b.len())
+    let m9: Vec<u8> = []
+    let m11: Vec<u8> = []
+    let m13: Vec<u8> = []
+    let m14: Vec<u8> = []
+    for i in 0..256u32 {
+        m9.push(times(i.to_u8(), 9))
+        m11.push(times(i.to_u8(), 11))
+        m13.push(times(i.to_u8(), 13))
+        m14.push(times(i.to_u8(), 14))
+    }
+    let before = first.to_vec()
+    let rounds = a.round.len() / 16 - 1
+    for n in 0..b.len() / 16 {
+        let c = b[n * 16..n * 16 + 16]
+        let t = [0u8; 16]
+        for k in 0..16 { t[k] = c[k] ^ a.round[rounds * 16 + k] }
+        for r in 0..rounds {
+            let q = rounds - 1 - r
+            let u = t
+            for k in 0..16 { u[(k + k % 4 * 4) % 16] = a.back[t[k].to_u64()] }
+            for k in 0..16 { u[k] ^= a.round[q * 16 + k] }
+            if q > 0 {
+                for g in 0..4 {
+                    let (w, x, y, z) = (u[g * 4].to_u64(), u[g * 4 + 1].to_u64(), u[g * 4 + 2].to_u64(), u[g * 4 + 3].to_u64())
+                    t[g * 4] = m14[w] ^ m11[x] ^ m13[y] ^ m9[z]
+                    t[g * 4 + 1] = m9[w] ^ m14[x] ^ m11[y] ^ m13[z]
+                    t[g * 4 + 2] = m13[w] ^ m9[x] ^ m14[y] ^ m11[z]
+                    t[g * 4 + 3] = m11[w] ^ m13[x] ^ m9[y] ^ m14[z]
+                }
+            } else { t = u }
+        }
+        for k in 0..16 { o.push(t[k] ^ before[k]) }
+        before = c.to_vec()
+    }
+    o
+}
+
+/// What was locked as part of object `no`.
+priv fn Sheaf.opened(s: Sheaf, b: [u8], no: u64, gen: u64) -> Vec<u8> {
+    if s.lock == 0 || s.lock == 9 { return b.to_vec() }
+    let key = s.key.clone()
+    if s.lock < 3 {
+        for v in [no, no >> 8, no >> 16, gen, gen >> 8] { key.push((v & 255).to_u8()) }
+        if s.lock == 2 { key.push_str("sAlT") }
+        let h = std.crypto.md5(key)
+        key = h[..std.num.min(s.key.len() + 5, 16)].to_vec()
+    }
+    if s.lock == 1 { return rc4(key, b) }
+    if b.len() < 32 { return [] }
+    let o = Aes.new(key).open(b[..16], b[16..])
+    let spare = if o.len() > 0 { o[o.len() - 1].to_u64() } else { 0 }
+    if spare <= 16 && spare <= o.len() { o.truncate(o.len() - spare) }
+    o
+}
+
+/// The long hash of newer locked files.
+priv fn long_hash(word: [u8], salt: [u8], user: [u8], old: bool) -> Vec<u8> {
+    let first = word.to_vec()
+    first.push_bytes(salt)
+    first.push_bytes(user)
+    let k = std.crypto.sha256(first)[..].to_vec()
+    if old { return k }
+    let i: u32 = 0
+    loop {
+        let one = word.to_vec()
+        one.push_bytes(k)
+        one.push_bytes(user)
+        let a = Aes.new(k.view_of()[..16])
+        let before = [0u8; 16]
+        for n in 0..16 { before[n] = k[16 + n] }
+        let e: Vec<u8> = []
+        let all: Vec<u8> = Vec.with_capacity_u8(one.len() * 64)
+        for _ in 0..64u32 { all.push_bytes(one) }
+        for n in 0..all.len() / 16 {
+            for q in 0..16 { before[q] ^= all[n * 16 + q] }
+            a.shut(mut before)
+            e.push_bytes(before)
+        }
+        let sum: u32 = 0
+        for n in 0..16 { sum += e[n].to_u32() }
+        k = match sum % 3 { 0 => std.crypto.sha256(e)[..].to_vec(), 1 => std.crypto.sha384(e)[..].to_vec(), _ => std.crypto.sha512(e)[..].to_vec() }
+        i += 1
+        if i >= 64 && e[e.len() - 1].to_u32() <= i - 32 { break }
+    }
+    k.truncate(32)
+    k
+}
+
+priv fn same_bytes(a: [u8], b: [u8], n: u64) -> bool {
+    if a.len() < n || b.len() < n { return false }
+    for i in 0..n { if a[i] != b[i] { return false } }
+    true
+}
+
+/// Tries a password, the empty one at first. Files without a lock are always open.
+pub fn Sheaf.unlock(mut s: Sheaf, word: str) -> bool {
+    let e = s.get(s.top, "Encrypt")
+    if s.t.nodes[e].t != Sort.Dict { return true }
+    s.lock = 9
+    let (v, r) = (count_of(s.num(e, "V")), count_of(s.num(e, "R")))
+    let n = count_of(s.num(e, "Length")) / 8
+    let how: u32 = 1
+    if v >= 4 {
+        let way = s.get(s.get(e, "CF"), s.text(s.get(e, "StmF")))
+        how = match s.text(s.get(way, "CFM")) { "AESV2" => 2, "AESV3" => 3, "V2" => 1, _ => 0 }
+        n = 16
+    }
+    if v < 2 || n < 5 || n > 32 { n = 5 }
+    let o = s.t.bytes(s.get(e, "O")).to_vec()
+    let u = s.t.bytes(s.get(e, "U")).to_vec()
+    let w: Vec<u8> = []
+    w.push_str(word)
+    if r >= 5 {
+        if u.len() < 48 || o.len() < 48 { return false }
+        w.truncate(127)
+        for owner in [false, true] {
+            let q = if owner { o.view_of() } else { u.view_of() }
+            let with: [u8] = if owner { u.view_of()[..48] } else { u.view_of()[..0] }
+            if !same_bytes(long_hash(w, q[32..40], with, r == 5), q, 32) { continue }
+            let k = long_hash(w, q[40..48], with, r == 5)
+            let shut = s.t.bytes(s.get(e, if owner { "OE" } else { "UE" })).to_vec()
+            if shut.len() < 32 { return false }
+            s.key = Aes.new(k).open([0u8; 16], shut.view_of()[..32])
+            s.lock = how
+            return true
+        }
+        return false
+    }
+    let ids = s.items(s.get(s.top, "ID"))
+    let id: Vec<u8> = if ids.len() > 0 { s.t.bytes(ids[0]).to_vec() } else { [] }
+    if o.len() < 32 || u.len() < 16 { return false }
+    let meta = s.get(e, "EncryptMetadata")
+    let open_meta = s.t.nodes[meta].t == Sort.Bool && s.t.nodes[meta].n == 0.0
+    let p = s.num(e, "P")
+    let bits = (if p < 0.0 { (p + 4294967296.0).to_u64() } else { p.to_u64() }) & 0xFFFFFFFF
+    // The owner's password gives the user's.
+    let mine: Vec<u8> = w.clone()
+    mine.push_bytes(PAD)
+    mine.truncate(32)
+    let h = std.crypto.md5(mine)
+    if r >= 3 { for _ in 0..50u32 { h = std.crypto.md5(h[..n]) } }
+    let theirs = o.view_of()[..32].to_vec()
+    if r < 3 { theirs = rc4(h[..n], theirs) } else {
+        for k in 0..20u32 {
+            let x: Vec<u8> = []
+            for c in h[..n] { x.push(c ^ (19 - k).to_u8()) }
+            theirs = rc4(x, theirs)
+        }
+    }
+    for owner in [false, true] {
+        let all = if owner { theirs.clone() } else { mine.clone() }
+        all.push_bytes(o.view_of()[..32])
+        for k in 0..4u32 { all.push((bits >> (k * 8) & 255).to_u8()) }
+        all.push_bytes(id)
+        if r >= 4 && open_meta { all.push_bytes([255, 255, 255, 255]) }
+        let k = std.crypto.md5(all)
+        if r >= 3 { for _ in 0..50u32 { k = std.crypto.md5(k[..n]) } }
+        let trial: Vec<u8> = PAD[..].to_vec()
+        if r < 3 { trial = rc4(k[..n], trial) } else {
+            trial.push_bytes(id)
+            trial = std.crypto.md5(trial)[..].to_vec()
+            for j in 0..20u32 {
+                let x: Vec<u8> = []
+                for c in k[..n] { x.push(c ^ j.to_u8()) }
+                trial = rc4(x, trial)
+            }
+        }
+        if same_bytes(trial, u, if r < 3 { 32 } else { 16 }) {
+            s.key = k[..n].to_vec()
+            s.lock = how
+            return true
+        }
+    }
+    false
+}
