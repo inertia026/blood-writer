@@ -280,6 +280,9 @@ pub fn App.best_width(mut a: App, c: u32, r0: u32, r1: u32) -> u32 needs { Measu
     let most: f64 = 0.0
     let id = a.k.w.id()
     let left: u32 = 20000
+    // A heading with a filter button needs room for both.
+    let head = calc.NONE
+    if a.k.w.sheet().filter is .Some(f) { if c >= f.zone.c0 && c <= f.zone.c1 { head = f.zone.r0 } }
     for r in r0..std.num.min(r1 + 1, a.k.w.c.rows) {
         if left == 0 { break }
         let z = if a.k.w.sheet().merges.len() > 0 { a.k.w.sheet().block(r, c) } else { calc.zone_of(id, r, c) }
@@ -289,7 +292,7 @@ pub fn App.best_width(mut a: App, c: u32, r0: u32, r1: u32) -> u32 needs { Measu
         left -= 1
         let look = a.k.w.b.look(a.k.w.sheet().look_at(r, c))
         let face = a.sheet_face(look)
-        for t in pieces(a.k.w.shown(r, c), '\n') { most = std.f64.max(most, a.l.fonts.wide(face, look.size.to_f64() / 75.0, t) + 7.0 + look.indent.to_f64() * 9.0) }
+        for t in pieces(a.k.w.shown(r, c), '\n') { most = std.f64.max(most, a.l.fonts.wide(face, look.size.to_f64() / 75.0, t) + 7.0 + look.indent.to_f64() * 9.0 + (if r == head { 20.0 } else { 0.0 })) }
     }
     if most == 0.0 { 0 } else { std.num.clamp(most.to_u32() + 1, 8, 1800) }
 }

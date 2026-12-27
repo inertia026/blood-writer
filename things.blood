@@ -269,7 +269,9 @@ pub fn Work.add_chart(mut w: Work, kind: u8, stack: u8) fails { Refused } {
     let c = Chart { kind, stack, title_ex: move title, legend: if l.len() > 1 || kind == 3 || kind == 6 { if kind == 3 || kind == 6 { 1 } else { 2 } } else { 0 }, labels: kind == 3 || kind == 6, dots: kind != 2, series: move l }
     if c.title_ex is .Skip { c.title = "Chart title" }
     let all = w.sheet().floats.clone()
-    all.push(Float { seat: Seat { r: z.r0, c: std.num.min(z.c1 + 1, COLS - 9), x: 24, y: 6, w: 480, h: 290 }, chart: .Some(move c) })
+    // Beside the whole list, not over the part that was not selected.
+    let past = w.region(z.r0, z.c0).c1
+    all.push(Float { seat: Seat { r: z.r0, c: std.num.min(std.num.max(z.c1, past) + 1, COLS - 9), x: 24, y: 6, w: 480, h: 290 }, chart: .Some(move c) })
     w.set_floats(move all)
 }
 
