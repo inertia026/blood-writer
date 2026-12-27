@@ -19,6 +19,8 @@ pub struct Folio {
     /// Streams that open a page whose own commands are closed off already.
     leads: Vec<u64>
     names: u32 = 0
+    /// How the next added thing is called: RI, or RM for marks that lie over text.
+    tag: str = "RI"
     changes: u32 = 0
 }
 
@@ -198,6 +200,25 @@ pub fn Folio.double(mut f: Folio, list: [u32]) {
     f.leaves = move o
 }
 
+/// Shows only a part of these pages, given as shares of the page as it is shown.
+pub fn Folio.crop(mut f: Folio, list: [u32], l: f64, t: f64, r: f64, b: f64) {
+    f.keep()
+    for i in 0..f.leaves.len() {
+        if !picked(list, i) { continue }
+        let (w, h) = f.size(i)
+        let m = f.shown(i, 1.0).back()
+        let (p, q) = (m.at(l * w, t * h), m.at(r * w, b * h))
+        let x = f.s.loose(f.leaves[i].x)
+        let (x0, y0, x1, y1) = (cff_text(std.f64.min(p.0, q.0)), cff_text(std.f64.min(p.1, q.1)), cff_text(std.f64.max(p.0, q.0)), cff_text(std.f64.max(p.1, q.1)))
+        let raw: Vec<u8> = []
+        raw.push_str("[$x0 $y0 $x1 $y1]")
+        let k: u64 = 0
+        let box = f.s.t.read(raw, mut k, true, 0)
+        f.s.put(x, "CropBox", box)
+        f.leaves[i].x = x
+    }
+}
+
 /// Puts an empty page before page `at`.
 pub fn Folio.blank(mut f: Folio, at: u64, w: f64, h: f64) {
     f.keep()
@@ -284,7 +305,7 @@ priv fn Folio.put_form(mut f: Folio, i: u64, id: u64, m: Shift) {
     let x = f.s.loose(f.leaves[i].x)
     f.names += 1
     let k = f.names
-    let name = f.free_name(x, "XObject", "RI$k")
+    let name = f.free_name(x, "XObject", "${f.tag}$k")
     f.s.lend(x, "XObject", name, f.s.t.ref_to(id))
     let s = shift_text(m)
     f.append(x, "$s cm /$name Do")
@@ -606,7 +627,7 @@ priv fn Easel.code_of(mut a: Easel, mut fonts: Fonts, font: u32, c: u32) -> Opti
     if a.outline(mut fonts, font, code, Shift.none()).len() > 0 { .Some(code) } else { .None }
 }
 
-priv fn Easel.face_like(mut a: Easel, mut fonts: Fonts, font: u32) -> u64 needs { Measure } { a.system_letter(mut fonts, font.to_u64(), 'x').0 }
+pub fn Easel.face_like(mut a: Easel, mut fonts: Fonts, font: u32) -> u64 needs { Measure } { a.system_letter(mut fonts, font.to_u64(), 'x').0 }
 
 /// Takes out all letters and pictures whose middle lies in a rectangle of the shown page, and paints
 /// the place in `colour`.
@@ -668,7 +689,7 @@ pub fn Folio.write_text(mut f: Folio, mut fonts: Fonts, i: u64, x: f64, y: f64, 
     if !f.stamp(i, move made, Shift.none(), 9.0, 9900.0 - n * line - 1.0, wide + 1.0, 9901.0) { return false }
     let k = f.names
     let res = f.s.get(f.leaves[i].x, "Resources")
-    let inner = f.s.raw(f.s.get(res, "XObject"), "RI$k")
+    let inner = f.s.raw(f.s.get(res, "XObject"), "${f.tag}$k")
     f.leaves[i] = was
     let (b, r) = (cff_text(9900.0 - n * line - 1.0), cff_text(wide + 1.0))
     let d: Vec<u8> = []

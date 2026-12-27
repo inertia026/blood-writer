@@ -1,0 +1,258 @@
+/// The tabs, side panels and status line of the PDF side.
+namespace writer
+
+pub const P_SIDE: u32 = 8600
+pub const P_HAND0: u32 = 8601
+pub const P_TEXT_OK: u32 = 8620
+pub const P_TEXT_NO: u32 = 8621
+pub const P_LEFT: u32 = 8622
+pub const P_RIGHT: u32 = 8623
+pub const P_OVER: u32 = 8624
+pub const P_DROP: u32 = 8625
+pub const P_EARLIER: u32 = 8626
+pub const P_LATER: u32 = 8627
+pub const P_FIRST: u32 = 8628
+pub const P_LAST: u32 = 8629
+pub const P_DOUBLE: u32 = 8630
+pub const P_BLANK: u32 = 8631
+pub const P_BACKWARDS: u32 = 8632
+pub const P_ALL: u32 = 8633
+pub const P_ODD: u32 = 8634
+pub const P_EVEN: u32 = 8635
+pub const P_REST: u32 = 8636
+pub const P_RANGE: u32 = 8637
+pub const P_SAVE_PICKS: u32 = 8638
+pub const P_SPLIT: u32 = 8639
+pub const P_AS_PNG: u32 = 8640
+pub const P_AS_TXT: u32 = 8641
+pub const P_TO_WORD: u32 = 8642
+pub const P_ADD_END: u32 = 8643
+pub const P_ADD_START: u32 = 8644
+pub const P_ADD_HERE: u32 = 8645
+pub const P_PICTURE: u32 = 8646
+pub const P_WATER: u32 = 8647
+pub const P_DATE: u32 = 8648
+pub const P_TICK: u32 = 8649
+pub const P_CROSS: u32 = 8650
+pub const P_STAMP0: u32 = 8651
+pub const P_NUM0: u32 = 8660
+pub const P_NUM_OF: u32 = 8666
+pub const P_THING_OFF: u32 = 8667
+pub const P_BIGGER: u32 = 8668
+pub const P_SMALLER: u32 = 8669
+pub const P_THICK0: u32 = 8671
+pub const P_GRID: u32 = 8676
+pub const P_ABOUT: u32 = 8677
+pub const P_PASSWORD: u32 = 8678
+pub const P_BOLD: u32 = 8679
+pub const P_ITALIC: u32 = 8680
+pub const P_HEAD: u32 = 8681
+pub const P_FOOT: u32 = 8682
+pub const P_EDIT_LINE: u32 = 8683
+pub const P_EMPTY: u32 = 8684
+pub const P_INK0: u32 = 8700
+pub const P_MARK0: u32 = 8730
+
+/// Text boxes: which pages, and the one that opens on a page.
+pub const F_PICKS: u32 = 16
+pub const F_ONLY: u32 = 17
+pub const F_SPOT: u32 = 18
+
+pub const PDF_TABS: [(str, u64); 8] = [("File", I_FILE), ("Home", I_HOME), ("Pages", I_PAGES), ("Merge", I_MERGE), ("Insert", I_INSERT), ("Draw", I_BRUSH), ("View", I_VIEW), ("Find", I_FIND)]
+pub const STAMPS: [str; 6] = ["APPROVED", "PAID", "DRAFT", "COPY", "URGENT", "CONFIDENTIAL"]
+priv const CORNERS: [str; 6] = ["Top left", "Top", "Top right", "Bottom left", "Bottom", "Bottom right"]
+
+/// The kinds of file whose pages can be added to a PDF.
+pub fn page_kind(x: str) -> bool { x == "pdf" || picture_kind(x) || sheet_kind(x) || kind_of(x) < 9 || x == "doc" || x == "docm" || x == "dotx" }
+pub fn picture_kind(x: str) -> bool { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" }
+
+priv fn App.hands(a: App, mut s: Shelf, from: u64, to: u64) {
+    let list: Vec<(u32, u64, str)> = []
+    for i in from..to { list.push((P_HAND0 + i.to_u32(), HANDS[i].1, HANDS[i].2)) }
+    s.rows(list)
+}
+
+/// Font, size and looks for text that is added.
+priv fn App.letter_looks(a: App, mut s: Shelf) {
+    let w = s.w
+    let x = s.x
+    s.w = w - s.px(68)
+    s.grid(.Box, 1, 32, [(C_FONTS, 0, a.pf.family.clone())])
+    s.y -= s.px(38)
+    s.x += s.w + s.px(6)
+    s.w = s.px(62)
+    let n = near(a.pf.size)
+    s.grid(.Box, 1, 32, [(C_SIZES, 0, "$n")])
+    s.x = x
+    s.w = w
+    s.icons([(P_BOLD, I_BOLD, "Bold"), (P_ITALIC, I_ITALIC, "Italic")])
+}
+
+pub fn App.pane_panel(a: App, mut s: Shelf) {
+    let on = a.pf.on
+    if !on && a.tab != 1 && a.tab != 4 && a.tab != 7 {
+        s.grid(.Row, 1, 36, [(C_OPEN, I_OPEN, "Open a PDF first…")])
+        return
+    }
+    let n = a.pf.picks.len()
+    let some = if a.pf.grid && n > 1 { "$n chosen pages" } else { "This page" }
+    match a.tab {
+        1 => {
+            s.grid(.Row, 1, 36, [(C_OPEN, I_OPEN, "Open…"), (C_SAVE, I_SAVE, "Save"), (C_SAVE_AS, I_SAVEAS, "Save as…"), (C_PRINT, I_PRINT, "Print…"), (P_EMPTY, I_NEW, "New empty PDF")])
+            if on {
+                s.head("Save only some pages")
+                s.field(C_FIELD0 + F_ONLY, "Pages, such as 1-3, 5")
+                s.grid(.Row, 1, 32, [(P_SAVE_PICKS, I_PDF, "Save these pages as PDF…"), (P_SPLIT, I_SPLIT, "Save each page by itself…")])
+                s.head("Save as something else")
+                s.grid(.Row, 1, 32, [(P_AS_PNG, I_PICTURE, "Pages as pictures…"), (P_AS_TXT, I_TEXT, "The text…"), (P_TO_WORD, I_FILE, "Open the text in Word")])
+                s.head("This file")
+                s.grid(.Row, 1, 32, [(P_ABOUT, I_COUNT, "About this file")])
+            }
+            a.recent_list(mut s)
+        }
+        2 => {
+            a.hands(mut s, 0, 3)
+            s.icons([(C_COPY, I_COPY, "Copy  Ctrl+C"), (C_ALL, I_TEXT, "Select all text  Ctrl+A")])
+            s.head("Text to add")
+            a.letter_looks(mut s)
+            s.colours(P_INK0, INKS, "")
+            s.head("Mark the text")
+            a.hands(mut s, 3, 6)
+            s.colours(P_MARK0, PENS, "")
+            s.head(some)
+            s.rows([(P_LEFT, I_UNDO, "Turn left"), (P_RIGHT, I_REDO, "Turn right"), (P_DROP, I_CLOSE, "Delete page"), (P_BLANK, I_NEW, "Empty page")])
+        }
+        3 => {
+            s.grid(.Button, 2, 30, [(P_ALL, 0, "All pages"), (P_REST, 0, "The others"), (P_ODD, 0, "Odd pages"), (P_EVEN, 0, "Even pages")])
+            s.field(C_FIELD0 + F_PICKS, "Pages, such as 1-3, 5")
+            if a.note != "" { s.grid(.Say, 1, 24, [(0, 0, a.note.clone())]) }
+            s.head(some)
+            s.rows([(P_DROP, I_CLOSE, "Delete"), (P_DOUBLE, I_COPY, "Double"), (P_LEFT, I_UNDO, "Turn left"), (P_RIGHT, I_REDO, "Turn right"), (P_OVER, I_EVEN, "Turn over"), (P_BACKWARDS, I_SORT, "Backwards")])
+            s.head("Move")
+            s.rows([(P_EARLIER, I_UP, "Earlier"), (P_LATER, I_DOWN, "Later"), (P_FIRST, I_PREV, "To the start"), (P_LAST, I_NEXT, "To the end")])
+            s.head("Save the chosen pages")
+            s.grid(.Row, 1, 32, [(P_SAVE_PICKS, I_PDF, "As a new PDF…"), (P_SPLIT, I_SPLIT, "Each page by itself…"), (P_AS_PNG, I_PICTURE, "As pictures…")])
+            s.head("Add")
+            s.grid(.Row, 1, 32, [(P_BLANK, I_NEW, "Empty page after this one"), (P_ADD_HERE, I_MERGE, "Another file after this page…")])
+        }
+        4 => {
+            s.head("Add a file to this PDF")
+            s.grid(.Row, 1, 34, if on { [(P_ADD_END, I_ROWDOWN, "After the last page…"), (P_ADD_HERE, I_MERGE, "After this page…"), (P_ADD_START, I_ROWUP, "Before the first page…")] } else { [(P_ADD_END, I_OPEN, "Choose the first file…")] })
+            s.head("Only some of its pages")
+            s.field(C_FIELD0 + F_ONLY, "All pages, or such as 1-3, 5")
+            s.head("What can be added")
+            for t in ["PDF files, Word and Excel files,", "text files and pictures. Their", "pages are chosen after adding,", "so they can be moved or deleted."] {
+                s.grid(.Say, 1, 16, [(0, 0, t)])
+            }
+        }
+        5 => {
+            a.hands(mut s, 2, 3)
+            s.y -= s.px(38)
+            let (x, w) = (s.x, s.w)
+            s.x += (w + s.px(6)) / 2
+            s.w = (w - s.px(6)) / 2
+            s.grid(.Row, 1, 32, [(P_PICTURE, I_PICTURE, "Picture…")])
+            s.x = x
+            s.w = w
+            a.letter_looks(mut s)
+            s.colours(P_INK0, INKS, "")
+            s.rows([(P_DATE, I_DATE, "Date"), (P_TICK, I_CHECK, "Tick"), (P_CROSS, I_CLOSE, "Cross")])
+            s.head("Stamp")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..STAMPS.len() { list.push((P_STAMP0 + i.to_u32(), 0, STAMPS[i])) }
+            s.grid(.Button, 2, 30, list)
+            s.head("Page numbers on every page")
+            let list2: Vec<(u32, u64, str)> = []
+            for i in 0..CORNERS.len() { list2.push((P_NUM0 + i.to_u32(), 0, CORNERS[i])) }
+            s.grid(.Button, 3, 30, list2)
+            s.grid(.Row, 1, 32, [(P_NUM_OF, I_COUNT, "With the count, as in 1 of 9")])
+            s.head("Words on every page")
+            s.rows([(P_WATER, I_DROP, "Watermark…"), (P_HEAD, I_HEADER, "At the top…"), (P_FOOT, I_FOOTER, "At the foot…")])
+        }
+        6 => {
+            a.hands(mut s, 6, 13)
+            s.head("Colour")
+            s.colours(P_INK0, INKS, "")
+            s.head("Thickness")
+            s.grid(.Button, 5, 30, [(P_THICK0, 0, "1"), (P_THICK0 + 1, 0, "2"), (P_THICK0 + 2, 0, "4"), (P_THICK0 + 3, 0, "8"), (P_THICK0 + 4, 0, "14")])
+            if a.pf.thing is .Some(_) {
+                s.head("The chosen thing")
+                s.rows([(P_BIGGER, I_GROW, "Bigger"), (P_SMALLER, I_SHRINK, "Smaller"), (P_THING_OFF, I_CLOSE, "Delete")])
+            }
+        }
+        7 => {
+            s.grid(.Row, 1, 32, [(P_GRID, I_PAGES, "Show all pages small")])
+            s.head("Zoom")
+            s.rows([(C_ZOOM_FIT, I_FIT, "Fit width"), (C_ZOOM_PAGE, I_PORTRAIT, "Whole page"), (C_ZOOM_100, I_ZOOM, "100%"), (C_FOCUS, I_FOCUS, "Focus  F11")])
+            s.head("Theme")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..THEME_NAMES.len() { list.push((C_THEME0 + i.to_u32(), i, if i == 0 { "Red" } else { THEME_NAMES[i] })) }
+            s.grid(.Theme, 2, 58, list)
+            s.head("Background colour")
+            s.colours(C_DESK0, SOFTS, "As the theme")
+        }
+        _ => {
+            s.head("Find")
+            s.field(C_FIELD0 + F_FIND, "Words to find")
+            s.grid(.Button, 2, 32, [(C_PREV, 0, "Previous"), (C_NEXT, 0, "Next")])
+            s.head("Replace with")
+            s.field(C_FIELD0 + F_WITH, "New words")
+            s.grid(.Button, 2, 32, [(C_REPLACE, 0, "Replace"), (C_REPLACE_ALL, 0, "Replace all")])
+            s.grid(.Row, 1, 32, [(C_MATCH_CASE, I_CASE, "Match capitals"), (W_COUNT_HITS, I_COUNT, "Count them"), (W_MARK_HITS, I_MARKER, "Mark them all")])
+            if a.note != "" { s.grid(.Say, 1, 24, [(0, 0, a.note.clone())]) }
+            s.head("Go to page")
+            s.field(C_FIELD0 + F_PAGE, "Page number")
+            s.grid(.Button, 1, 32, [(C_GOTO, 0, "Go")])
+        }
+    }
+}
+
+/// The colours of highlights and lines over text.
+pub const PENS: [u32; 8] = [0xFFF176, 0xA5F3A1, 0x9BE7FF, 0xFFC1E3, 0xFFCC80, 0xD7C4FF, 0xE5484D, 0x1F3FA6]
+pub const THICKS: [u32; 5] = [1, 2, 4, 8, 14]
+
+/// Whether a control of the PDF side shows as switched on.
+pub fn App.pane_lit(a: App, id: u32) -> bool {
+    if id >= P_HAND0 && id < P_HAND0 + 13 { return a.pf.hand == HANDS[(id - P_HAND0).to_u64()].0 }
+    if id >= P_INK0 && id < P_INK0 + 24 { return a.pf.ink == INKS[(id - P_INK0).to_u64()] }
+    if id >= P_MARK0 && id < P_MARK0 + 8 { return a.pf.marker == PENS[(id - P_MARK0).to_u64()] }
+    if id >= P_THICK0 && id < P_THICK0 + 5 { return a.pf.thick == THICKS[(id - P_THICK0).to_u64()] }
+    if id > C_TAB0 && id < C_TAB0 + 9 { return a.tab == id - C_TAB0 }
+    if id >= C_THEME0 && id < C_THEME0 + 8 { return a.look_now() == (id - C_THEME0).to_u64() }
+    if id >= C_FILE0 { return a.file_at == (id - C_FILE0).to_i32() }
+    if id >= C_PRINTER0 && id < C_PRINTER0 + 6 { return a.printer == (id - C_PRINTER0).to_u64() }
+    if id >= C_DESK0 && id < C_DESK0 + 24 { return a.desk == SOFTS[(id - C_DESK0).to_u64()] }
+    match id {
+        P_BOLD => a.pf.flags & BOLD != 0
+        P_ITALIC => a.pf.flags & ITALIC != 0
+        P_NUM_OF => a.pf.of_all
+        P_GRID => a.pf.grid
+        C_MATCH_CASE => a.match_case
+        _ => false
+    }
+}
+
+/// The line at the foot of the window.
+pub fn App.pane_status(mut a: App) needs { Measure } {
+    let t = a.theme()
+    let q = Rect { l: a.left() + a.px(12), t: a.bottom(), r: a.w - a.px(230), b: a.h }
+    if !a.pf.on {
+        let more = a.note.clone()
+        a.label(q, 12, false, 0, "No file open      $more", t.dim)
+        return
+    }
+    let n = a.pf.f.leaves.len()
+    let page = std.num.min(a.pf.page + 1, n)
+    let more = if a.note != "" { a.note.clone() } else if a.pf.grid { "Click a page to choose it, with Ctrl or Shift for more. Drag to move, double-click to read" } else {
+        let say = ""
+        for h in HANDS { if h.0 == a.pf.hand { say = h.3.clone() } }
+        say
+    }
+    let some = if a.pf.grid {
+        let k = a.pf.picks.len()
+        "$k of $n pages chosen"
+    } else { "Page $page of $n" }
+    a.label(q, 12, false, 0, "$some      $more", t.dim)
+    let zoom = a.pf.zoom
+    a.label(Rect { l: a.w - a.px(64), r: a.w - a.px(8), ..q }, 12, false, 2, if a.pf.grid { "" } else { "$zoom%" }, t.dim)
+}

@@ -147,7 +147,7 @@ pub struct Easel {
 
 /// A picture, or something this program put on a page.
 @derive(Copy)
-pub struct Thing { no: u32, picture: bool, l: f64, b: f64, r: f64, t: f64 }
+pub struct Thing { no: u32, picture: bool, own: u32 = 0, l: f64, b: f64, r: f64, t: f64 }
 
 pub fn Easel.new() -> Easel {
     Easel { px: [], marks: [], fonts: [], paints: Paints.new(), letters: Letters.new(), dashes: [[]], masks: [Cover { q: Rect {}, m: [] }], softs: [[]], seen: [], home: Shift.none(), off: [], shapes: [], keys: [], slots: [], sizes: [], soft_from: (0, 0.0, 0.0), things: [], cuts: [], moves: [], made: [], fresh: [] }

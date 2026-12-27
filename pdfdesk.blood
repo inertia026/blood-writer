@@ -1,0 +1,1652 @@
+/// The PDF side at work: mouse, keys, commands, opening, saving and joining files.
+namespace writer
+
+// ---- Mouse -----------------------------------------------------------------------------------
+
+pub fn App.pane_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
+    if a.pf.quill is .Some(_) {
+        if a.quill_box().0.has(x, y) {
+            let k = a.quill_hit(x)
+            let i = F_SPOT.to_u64()
+            a.typing_in = .Some(F_SPOT)
+            if a.clicks == 2 {
+                a.fields[i].from = 0
+                a.fields[i].at = a.fields[i].t.len()
+            } else {
+                a.fields[i].at = k
+                if !shift { a.fields[i].from = k }
+                a.drag = .Field
+                let _ = Win.capture(a.hwnd)
+            }
+            a.wake_caret()
+            a.repaint()
+            return
+        }
+        a.end_quill(true)
+        // With the text tools the click opens the next box at once.
+        if a.pf.hand != Hand.Edit && a.pf.hand != Hand.Type { return }
+    }
+    let v = a.pane_box()
+    if !a.pf.on {
+        if a.welcome_box().has(x, y) { a.run(C_OPEN) }
+        a.repaint()
+        return
+    }
+    if x >= v.r && y >= v.t && y < v.b {
+        let th = a.pane_thumb()
+        if th.1 == 0 { return }
+        let _ = Win.capture(a.hwnd)
+        if y >= th.0 && y < th.0 + th.1 {
+            a.drag = .Scroll
+            a.grab = y - th.0
+            a.repaint()
+        } else { a.scroll_pane(a.pf.x, a.pf.y + (if y < th.0 { -1 } else { 1 }) * (v.h() - a.px(48))) }
+        return
+    }
+    if !v.has(x, y) { return }
+    let ctrl = Win.key(0x11) < 0
+    let under = a.page_under(x, y)
+    if a.pf.grid {
+        let .Some(i) = under else {
+            if !ctrl && !shift { a.pf.picks = [] }
+            a.repaint()
+            return
+        }
+        if a.clicks == 2 && !ctrl && !shift {
+            a.pf.page = i
+            a.open_tab(2)
+            a.show_grid(false)
+            a.go_page(i)
+            return
+        }
+        a.pick_page(i, ctrl, shift)
+        a.pf.act = .Pages
+        a.pf.at = i
+        a.pf.drop = .None
+        a.drag = .Paper
+        let _ = Win.capture(a.hwnd)
+        return
+    }
+    let .Some(i) = under else {
+        a.pf.thing = .None
+        a.pf.b = a.pf.a
+        a.repaint()
+        return
+    }
+    let p = a.on_page(i, x, y)
+    a.pf.at = i
+    a.pf.from = p
+    a.pf.to = p
+    a.note = ""
+    let _ = Win.capture(a.hwnd)
+    a.drag = .Paper
+    match a.pf.hand {
+        .Pick => a.pick_down(i, p, x, y, shift)
+        .Shine | .Under | .Through => {
+            let k = a.leaf_of(i)
+            // A page without text, such as a scan, is marked freely.
+            if a.pf.leaves[k].rows.len() == 0 { a.pf.act = .Draw } else {
+                a.pf.act = .Words
+                a.pf.a = a.nib_at(x, y)
+                a.pf.b = a.pf.a
+            }
+        }
+        .Edit => {
+            a.drag = .None
+            let _ = Win.release()
+            let k = a.leaf_of(i)
+            if a.pf.leaves[k].row_at(p.0, p.1, false) is .Some(r) { a.edit_row(i, r) } else {
+                a.note = if a.pf.leaves[k].rows.len() == 0 { "This page has no text to change; it may be a picture of a page" } else { "Click a line of text to change it" }
+            }
+            a.repaint()
+        }
+        .Type => {
+            a.drag = .None
+            let _ = Win.release()
+            a.new_quill(i, p.0, p.1 - a.pf.size * 0.6)
+        }
+        _ => {
+            a.pf.act = .Draw
+            a.pf.trail = [p]
+        }
+    }
+}
+
+/// A press with the selecting tool: things that were added come first, then text, then pictures.
+priv fn App.pick_down(mut a: App, i: u64, p: (f64, f64), x: i32, y: i32, shift: bool) needs { All } {
+    if a.chosen_thing() is .Some(q) && (a.pf.thing ?? (0u64, 0u32)).0 == i {
+        let b = a.in_window(i, q.l, q.t, q.r, q.b)
+        let g = a.px(9)
+        if x > b.r - g && x < b.r + g && y > b.b - g && y < b.b + g {
+            a.pf.act = .Size
+            return
+        }
+        if b.has(x, y) && a.clicks == 1 {
+            a.pf.act = .Shift
+            return
+        }
+    }
+    let k = a.leaf_of(i)
+    let row = a.pf.leaves[k].row_at(p.0, p.1, false)
+    let (pw, ph) = a.pf.f.size(i)
+    let hit = a.pf.leaves[k].thing_at(p.0, p.1, 1)
+    if hit is .Some(q) && (q.r - q.l) * (q.b - q.t) > 0.3 * pw * ph { hit = .None }
+    if hit is .None && row is .None {
+        hit = a.pf.leaves[k].thing_at(p.0, p.1, 2)
+        if hit is .None { hit = a.pf.leaves[k].thing_at(p.0, p.1, 1) }
+        if hit is .None { hit = a.pf.leaves[k].thing_at(p.0, p.1, 0) }
+    }
+    if a.clicks > 1 && row is .Some(_) { hit = .None }
+    a.pf.b = a.pf.a
+    if hit is .Some(q) {
+        a.pf.thing = .Some((i, q.no))
+        // A picture that is the whole page is not dragged off by accident.
+        a.pf.act = if (q.r - q.l) * (q.b - q.t) > 0.6 * pw * ph { .None } else { .Shift }
+        a.repaint()
+        return
+    }
+    a.pf.thing = .None
+    let n = a.nib_at(x, y)
+    if a.clicks >= 2 && row is .Some(r) {
+        let count = a.pf.leaves[k].rows[r].letters.len()
+        let (from, to) = (0u64, count)
+        if a.clicks == 2 {
+            from = std.num.min(n.at, count - 1)
+            to = from
+            let gap = { s: str => s == " " || s == "" }
+            while from > 0 && !gap(a.pf.leaves[k].parts[r][from - 1]) { from -= 1 }
+            while to < count && !gap(a.pf.leaves[k].parts[r][to]) { to += 1 }
+        }
+        a.pf.a = Nib { page: i, row: r, at: from }
+        a.pf.b = Nib { page: i, row: r, at: to }
+        a.pf.act = .None
+        a.repaint()
+        return
+    }
+    a.pf.act = .Words
+    if !shift { a.pf.a = n }
+    a.pf.b = n
+    a.repaint()
+}
+
+/// The place among the letters nearest to a point of the window.
+priv fn App.nib_at(mut a: App, x: i32, y: i32) -> Nib needs { Measure } {
+    // The page the point is on, or the nearest one above or below.
+    let i: u64 = 0
+    while i + 1 < a.pf.spots.len() && a.page_spot(i).b < y { i += 1 }
+    let p = a.on_page(i, x, y)
+    let k = a.leaf_of(i)
+    let .Some(r) = a.pf.leaves[k].row_at(p.0, p.1, true) else { return Nib { page: i } }
+    Nib { page: i, row: r, at: a.pf.leaves[k].letter_at(r, p.0, p.1) }
+}
+
+pub fn App.pane_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
+    if a.pf.act == Act.Pages {
+        let q = a.page_spot(a.pf.at)
+        if a.pf.drop is .None && (x - a.click_at.x) * (x - a.click_at.x) + (y - a.click_at.y) * (y - a.click_at.y) < a.px(8) * a.px(8) && q.w() > 0 { return }
+        // Before the page whose middle is to the right, in the row the mouse is in.
+        let to = a.pf.spots.len()
+        for i in 0..a.pf.spots.len() {
+            let c = a.page_spot(i)
+            if to == a.pf.spots.len() && y < c.b + a.px(40) && x < (c.l + c.r) / 2 { to = i }
+            if to == a.pf.spots.len() && y < c.b + a.px(40) - a.px(232) { to = i }
+        }
+        a.pf.drop = .Some(to)
+        a.roll_along(y)
+        a.repaint()
+        return
+    }
+    if a.pf.act == Act.Words {
+        a.pf.b = a.nib_at(x, y)
+        a.roll_along(y)
+        a.repaint()
+        return
+    }
+    if a.pf.at >= a.pf.spots.len() { return }
+    let p = a.on_page(a.pf.at, x, y)
+    let (w, h) = a.pf.f.size(a.pf.at)
+    a.pf.to = if a.pf.act == Act.Draw { (std.f64.clamp(p.0, 0.0, w), std.f64.clamp(p.1, 0.0, h)) } else { p }
+    if a.pf.act == Act.Draw && a.pf.hand == Hand.Pen { a.pf.trail.push(a.pf.to) }
+    a.repaint()
+}
+
+/// Rolls the pages while something is dragged past the edge.
+priv fn App.roll_along(mut a: App, y: i32) needs { Win } {
+    let v = a.pane_box()
+    let over = if y < v.t + a.px(12) { y - v.t - a.px(12) } else if y > v.b - a.px(12) { y - v.b + a.px(12) } else { 0 }
+    if over == 0 { return }
+    a.scroll_pane(a.pf.x, a.pf.y + std.num.clamp(over, -60, 60))
+    let _ = Win.set_timer(a.hwnd, 3, 40, 0)
+}
+
+pub fn App.pane_up(mut a: App) needs { All } {
+    let act = a.pf.act
+    a.pf.act = .None
+    let i = a.pf.at
+    let (p, q) = (a.pf.from, a.pf.to)
+    let went = std.f64.hypot(q.0 - p.0, q.1 - p.1) * a.pane_scale() > a.px(3).to_f64()
+    match act {
+        .Pages => {
+            if a.pf.drop is .Some(d) {
+                let list = a.pf.picks.clone()
+                let at = a.pf.f.shift_pages(list, d)
+                a.pf.picks = []
+                for k in 0..list.len() { a.pf.picks.push((at + k).to_u32()) }
+                a.pf.page = at
+                a.pane_after()
+            }
+            a.pf.drop = .None
+        }
+        .Words => { if a.pf.hand != Hand.Pick { a.mark_words() } }
+        .Shift | .Size if went => {
+            if a.chosen_thing() is .Some(g) {
+                a.pf.act = act
+                let z = a.dragged(g)
+                a.pf.act = .None
+                a.place_thing(g, z)
+            }
+        }
+        .Draw => { if went || a.pf.hand == Hand.Pen { a.finish_drag(i) } }
+        _ => {}
+    }
+    a.pf.to = a.pf.from
+    a.repaint()
+}
+
+/// Moves and sizes a thing so that it fills a box.
+priv fn App.place_thing(mut a: App, g: Patch, z: (f64, f64, f64, f64)) needs { All } {
+    let .Some(at) = a.pf.thing else { return }
+    let (w, h) = (std.f64.max(g.r - g.l, 0.01), std.f64.max(g.b - g.t, 0.01))
+    let (kx, ky) = ((z.2 - z.0) / w, (z.3 - z.1) / h)
+    if a.pf.f.set_thing(mut a.l.fonts, at.0, g.no, .Some(Shift { a: kx, b: 0.0, c: 0.0, d: ky, x: z.0 - g.l * kx, y: z.1 - g.t * ky })) {
+        a.pf.thing = .Some(at)
+        a.pane_after()
+    } else { a.note = "This one cannot be moved" }
+}
+
+/// A drawing tool was let go: the drag becomes part of the page.
+priv fn App.finish_drag(mut a: App, i: u64) needs { All } {
+    let (p, q) = (a.pf.from, a.pf.to)
+    let (l, t, r, b) = (std.f64.min(p.0, q.0), std.f64.min(p.1, q.1), std.f64.max(p.0, q.0), std.f64.max(p.1, q.1))
+    let wide = a.pf.thick.to_f64()
+    let half = wide / 2.0 + 0.5
+    let ink = ink_words(a.pf.ink)
+    let w = cff_text(wide)
+    a.pf.f.tag = "RI"
+    match a.pf.hand {
+        .Pen => {
+            let list = std.mem.replace(mut a.pf.trail, [])
+            if list.len() == 1 { list.push((list[0].0 + 0.1, list[0].1)) }
+            let o = (1000000.0f64, 1000000.0f64, -1000000.0f64, -1000000.0f64)
+            for k in list { o = (std.f64.min(o.0, k.0), std.f64.min(o.1, k.1), std.f64.max(o.2, k.0), std.f64.max(o.3, k.1)) }
+            a.pf.f.shape(i, "1 J 1 j $w w $ink RG ${smooth(list)} S", o.0 - half, o.1 - half, o.2 + half, o.3 + half, "Normal", 1.0)
+        }
+        .Line | .Arrow => {
+            let words = "1 J 1 j $w w $ink RG"
+            for s in arrow_lines(p, q, wide, a.pf.hand == Hand.Arrow) {
+                let (x0, y0, x1, y1) = (cff_text(s.0), cff_text(s.1), cff_text(s.2), cff_text(s.3))
+                words.push(" $x0 $y0 m $x1 $y1 l S")
+            }
+            let far = half + (if a.pf.hand == Hand.Arrow { 6.0 + wide * 3.0 } else { 0.0 })
+            a.pf.f.shape(i, words, l - far, t - far, r + far, b + far, "Normal", 1.0)
+        }
+        .Box => {
+            let (x, y, bw, bh) = (cff_text(l), cff_text(t), cff_text(r - l), cff_text(b - t))
+            a.pf.f.shape(i, "$w w $ink RG $x $y $bw $bh re S", l - half, t - half, r + half, b + half, "Normal", 1.0)
+        }
+        .Oval => {
+            let (cx, cy, rx, ry) = ((l + r) / 2.0, (t + b) / 2.0, (r - l) / 2.0, (b - t) / 2.0)
+            let k = 0.5522847498
+            let words = "$w w $ink RG ${cff_text(cx + rx)} ${cff_text(cy)} m"
+            for z in [(1.0f64, 0.0f64), (0.0f64, 1.0f64), (-1.0f64, 0.0f64), (0.0f64, -1.0f64)] {
+                // A quarter from (c, s) to (-s, c).
+                let (c, s) = z
+                for v in [(c - s * k, s + c * k), (c * k - s, s * k + c), (-s, c)] { words.push(" ${cff_text(cx + rx * v.0)} ${cff_text(cy + ry * v.1)}") }
+                words.push(" c")
+            }
+            words.push(" h S")
+            a.pf.f.shape(i, words, l - half, t - half, r + half, b + half, "Normal", 1.0)
+        }
+        .Shine | .Under | .Through => {
+            a.pf.f.tag = "RM"
+            let (x, y, bw, bh, c) = (cff_text(l), cff_text(t), cff_text(r - l), cff_text(b - t), ink_words(a.pf.marker))
+            a.pf.f.shape(i, "$c rg $x $y $bw $bh re f", l, t, r, b, "Multiply", 1.0)
+            a.pf.f.tag = "RI"
+        }
+        .Cover => {
+            let c = a.paper_colour(i, l, t)
+            a.pf.f.wipe(mut a.l.fonts, i, l, t, r, b, c)
+            a.note = "Erased"
+        }
+        .Crop => {
+            let (pw, ph) = a.pf.f.size(i)
+            if r - l < 20.0 || b - t < 20.0 { return }
+            a.pf.f.crop([i.to_u32()], l / pw, t / ph, r / pw, b / ph)
+            a.pf.hand = .Pick
+            a.note = "The page is cropped. Undo brings the rest back"
+        }
+        _ => {}
+    }
+    a.pane_after()
+}
+
+/// The colour of the page at a place, for painting over things.
+priv fn App.paper_colour(mut a: App, i: u64, x: f64, y: f64) -> u32 {
+    let q = a.page_spot(i)
+    let sc = a.pane_scale()
+    for p in a.pf.pics {
+        if p.0 != a.pf.f.leaves[i].x || p.1.w != q.w() { continue }
+        let (px, py) = (std.num.clamp(near(x * sc) - 2, 0, p.1.w - 1), std.num.clamp(near(y * sc) - 2, 0, p.1.h - 1))
+        return p.1.px[(py * p.1.w + px).to_u64()] & 0xFFFFFF
+    }
+    0xFFFFFF
+}
+
+/// A smooth line through points, as drawing commands.
+pub fn smooth(p: [(f64, f64)]) -> str {
+    // Points nearly on one spot are left out first.
+    let v: Vec<(f64, f64)> = []
+    for k in 0..p.len() { if v.len() == 0 || k + 1 == p.len() || std.f64.hypot(p[k].0 - v[v.len() - 1].0, p[k].1 - v[v.len() - 1].1) > 1.2 { v.push(p[k]) } }
+    let out = "${cff_text(v[0].0)} ${cff_text(v[0].1)} m"
+    let n = v.len()
+    for k in 0..n - 1 {
+        let (z, s, e, w) = (v[if k > 0 { k - 1 } else { 0 }], v[k], v[k + 1], v[std.num.min(k + 2, n - 1)])
+        for q in [(s.0 + (e.0 - z.0) / 6.0, s.1 + (e.1 - z.1) / 6.0), (e.0 - (w.0 - s.0) / 6.0, e.1 - (w.1 - s.1) / 6.0), e] { out.push(" ${cff_text(q.0)} ${cff_text(q.1)}") }
+        out.push(" c")
+    }
+    out
+}
+
+/// Highlights, underlines or strikes out the selected words, one step to undo.
+pub fn App.mark_words(mut a: App) needs { All } {
+    let .Some(s) = a.pf.span() else { return }
+    let count = a.pf.f.back.len()
+    let hand = a.pf.hand
+    a.pf.f.tag = "RM"
+    for i in s.0.page..s.1.page + 1 {
+        let k = a.leaf_of(i)
+        let list: Vec<(f64, f64, f64, f64)> = []
+        for r in 0..a.pf.leaves[k].rows.len() {
+            let (from, to) = a.pf.leaves[k].part_of(s, i, r)
+            if to <= from { continue }
+            let q = a.pf.leaves[k].rows[r]
+            list.push(match hand { .Under => q.box(from, to, -0.08, 0.15), .Through => q.box(from, to, 0.32, -0.25), _ => q.box(from, to, 0.88, 0.24) })
+        }
+        if list.len() == 0 { continue }
+        let words = "${ink_words(a.pf.marker)} rg"
+        let o = (1000000.0f64, 1000000.0f64, -1000000.0f64, -1000000.0f64)
+        for z in list {
+            words.push(" ${cff_text(z.0)} ${cff_text(z.1)} ${cff_text(z.2 - z.0)} ${cff_text(z.3 - z.1)} re")
+            o = (std.f64.min(o.0, z.0), std.f64.min(o.1, z.1), std.f64.max(o.2, z.2), std.f64.max(o.3, z.3))
+        }
+        words.push(" f")
+        a.pf.f.shape(i, words, o.0, o.1, o.2, o.3, if hand == Hand.Shine || hand == Hand.Pick { "Multiply" } else { "Normal" }, 1.0)
+    }
+    a.pf.f.tag = "RI"
+    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
+    a.pf.b = a.pf.a
+    a.pane_after()
+}
+
+pub fn App.pane_context(mut a: App, x: i32, y: i32) needs { All } {
+    if !a.pf.on || !a.pane_box().has(x, y) { return }
+    a.end_quill(true)
+    let .Some(i) = a.page_under(x, y) else { return }
+    let m: Vec<(u32, u64, str)> = []
+    if a.pf.grid {
+        if !a.pf.picks.contains(i.to_u32()) { a.pick_page(i, false, false) }
+        m = [(P_LEFT, I_UNDO, "Turn left"), (P_RIGHT, I_REDO, "Turn right"), (P_DOUBLE, I_COPY, "Double"), (P_DROP, I_CLOSE, "Delete"), (0, 0, ""), (P_SAVE_PICKS, I_PDF, "Save as a new PDF…"), (P_AS_PNG, I_PICTURE, "Save as pictures…"), (0, 0, ""), (P_BLANK, I_NEW, "Empty page after this one"), (P_ADD_HERE, I_MERGE, "Another file after this page…")]
+        a.open_menu(x, y, 250, 0, move m)
+        return
+    }
+    a.pf.page = i
+    let p = a.on_page(i, x, y)
+    a.pf.from = p
+    a.pf.at = i
+    let k = a.leaf_of(i)
+    if a.pf.span() is .None {
+        a.pf.thing = .None
+        for own in [1u32, 2, 0] { if a.pf.thing is .None && a.pf.leaves[k].thing_at(p.0, p.1, own) is .Some(q) { a.pf.thing = .Some((i, q.no)) } }
+    }
+    if a.pf.span() is .Some(_) {
+        m.append_move([(C_COPY, I_COPY, "Copy"), (P_HAND0 + 3, I_MARKER, "Highlight"), (P_HAND0 + 4, I_UNDERLINE, "Underline"), (P_HAND0 + 5, I_STRIKE, "Strike out"), (0, 0, "")])
+    } else if a.pf.thing is .Some(_) { m.append_move([(P_BIGGER, I_GROW, "Bigger"), (P_SMALLER, I_SHRINK, "Smaller"), (P_THING_OFF, I_CLOSE, "Delete this"), (0, 0, "")]) }
+    if a.pf.leaves[k].row_at(p.0, p.1, false) is .Some(_) { m.push((P_EDIT_LINE, I_TEXT, "Edit this line")) }
+    m.append_move([(P_LEFT, I_UNDO, "Turn page left"), (P_RIGHT, I_REDO, "Turn page right"), (P_DROP, I_CLOSE, "Delete page"), (P_AS_PNG, I_PICTURE, "Save page as a picture…")])
+    a.open_menu(x, y, 220, 0, move m)
+    a.repaint()
+}
+
+/// The mouse pointer over the pages.
+pub fn App.pane_cursor(mut a: App, x: i32, y: i32) -> u64 needs { Measure } {
+    if !a.pf.on { return if a.welcome_box().has(x, y) { 32649 } else { 32512 } }
+    let .Some(i) = a.page_under(x, y) else { return 32512 }
+    if a.pf.grid { return 32649 }
+    if a.pf.quill is .Some(_) && a.quill_box().0.has(x, y) { return 32513 }
+    let p = a.on_page(i, x, y)
+    match a.pf.hand {
+        .Pick => {
+            if a.chosen_thing() is .Some(q) && (a.pf.thing ?? (0u64, 0u32)).0 == i {
+                let b = a.in_window(i, q.l, q.t, q.r, q.b)
+                let g = a.px(9)
+                if x > b.r - g && x < b.r + g && y > b.b - g && y < b.b + g { return 32642 }
+                if b.has(x, y) { return 32646 }
+            }
+            let k = a.leaf_of(i)
+            if a.pf.leaves[k].thing_at(p.0, p.1, 1) is .Some(_) { return 32646 }
+            if a.pf.leaves[k].row_at(p.0, p.1, false) is .Some(_) { 32513 } else { 32512 }
+        }
+        .Edit | .Type | .Shine | .Under | .Through => 32513
+        _ => 32515
+    }
+}
+
+// ---- Pages -----------------------------------------------------------------------------------
+
+/// Chooses a page in the overview, adding with Ctrl and up to it with Shift.
+pub fn App.pick_page(mut a: App, i: u64, ctrl: bool, shift: bool) needs { Win } {
+    let n = i.to_u32()
+    a.pf.page = i
+    if shift {
+        let (lo, hi) = (std.num.min(a.pf.anchor, i), std.num.max(a.pf.anchor, i))
+        if !ctrl { a.pf.picks = [] }
+        for k in lo..hi + 1 { if !a.pf.picks.contains(k.to_u32()) { a.pf.picks.push(k.to_u32()) } }
+    } else {
+        a.pf.anchor = i
+        if ctrl {
+            let left: Vec<u32> = []
+            for k in a.pf.picks { if k != n { left.push(k) } }
+            if left.len() == a.pf.picks.len() { left.push(n) }
+            a.pf.picks = move left
+        } else if !a.pf.picks.contains(n) || a.pf.picks.len() == 1 { a.pf.picks = [n] }
+    }
+    a.pf.picks.sort()
+    a.repaint()
+}
+
+/// The pages a command is for: the chosen ones in the overview, the one on show otherwise.
+pub fn App.for_pages(a: App) -> Vec<u32> {
+    if a.pf.grid { return a.pf.picks.clone() }
+    if a.pf.f.leaves.len() == 0 { return [] }
+    [std.num.min(a.pf.page, a.pf.f.leaves.len() - 1).to_u32()]
+}
+
+/// After any change to the file.
+pub fn App.pane_after(mut a: App) needs { Win, Measure } {
+    let n = a.pf.f.leaves.len()
+    let keep: Vec<u32> = []
+    for k in a.pf.picks { if k.to_u64() < n { keep.push(k) } }
+    a.pf.picks = move keep
+    if n > 0 { a.pf.page = std.num.min(a.pf.page, n - 1) }
+    if a.pf.a.page >= n || a.pf.b.page >= n { a.pf.a = Nib {} }
+    if a.pf.a.page >= n || a.pf.b.page >= n || a.pf.a == Nib {} { a.pf.b = a.pf.a }
+    if a.chosen_thing() is .None { a.pf.thing = .None }
+    let page = a.pf.page
+    a.lay_pane()
+    if a.pf.grid { a.pf.page = page }
+    a.retitle()
+    a.repaint()
+}
+
+/// Goes to pages that were moved or added.
+priv fn App.show_picks(mut a: App, at: u64, n: u64) needs { Win, Measure } {
+    a.pf.picks = []
+    for k in at..at + n { a.pf.picks.push(k.to_u32()) }
+    a.pf.anchor = at
+    a.pf.b = a.pf.a
+    a.pf.thing = .None
+    a.pane_after()
+    a.go_page(at)
+}
+
+priv fn App.shift_picks(mut a: App, id: u32) needs { Win, Measure } {
+    let list = a.for_pages()
+    if list.len() == 0 { return }
+    let (lo, hi) = (list[0].to_u64(), list[list.len() - 1].to_u64())
+    let n = a.pf.f.leaves.len()
+    let to = match id { P_EARLIER => if lo > 0 { lo - 1 } else { 0 }, P_LATER => std.num.min(hi + 2, n), P_FIRST => 0, _ => n }
+    let at = a.pf.f.shift_pages(list, to)
+    a.show_picks(at, list.len())
+}
+
+priv fn App.drop_pages(mut a: App) needs { All } {
+    let list = a.for_pages()
+    if list.len() == 0 {
+        a.note = "Choose a page first"
+        a.repaint()
+        return
+    }
+    if !a.pf.f.remove(list) {
+        a.warn("The last page has to stay", "A PDF needs at least one page. Choose fewer pages to delete.")
+        return
+    }
+    a.pf.picks = []
+    a.pf.b = a.pf.a
+    a.pf.thing = .None
+    a.pf.page = std.num.min(list[0].to_u64(), a.pf.f.leaves.len() - 1)
+    let page = a.pf.page
+    a.pane_after()
+    if a.pf.grid {
+        a.pf.picks = [page.to_u32()]
+        a.pf.anchor = page
+    }
+    let n = list.len()
+    a.note = if n == 1 { "Page deleted. Ctrl+Z brings it back" } else { "$n pages deleted. Ctrl+Z brings them back" }
+    a.repaint()
+}
+
+/// The pages typed in a box, or none with a word about it when they are not there.
+priv fn App.typed_pages(mut a: App, f: u32) -> Option<Vec<u32>> needs { Win } {
+    let s = from16(a.fields[f.to_u64()].t)
+    if page_list(s, a.pf.f.leaves.len().to_u32()) is .Some(l) { return .Some(l) }
+    let n = a.pf.f.leaves.len()
+    a.note = "Type pages from 1 to $n, such as 1-3, 5"
+    a.repaint()
+    .None
+}
+
+// ---- Text ------------------------------------------------------------------------------------
+
+/// Opens a line of text for changing.
+pub fn App.edit_row(mut a: App, i: u64, r: u64) needs { Win, Measure } {
+    a.end_quill(true)
+    let k = a.leaf_of(i)
+    if r >= a.pf.leaves[k].rows.len() { return }
+    if a.pf.leaves[k].rows[r].fixed {
+        a.note = "This text belongs to a form or a note and cannot be changed here"
+        a.repaint()
+        return
+    }
+    // The page is read again, since the reader keeps only the last one.
+    a.pf.f.read(mut a.l.fonts, i)
+    let mark: Option<Letter> = .None
+    for g in a.pf.leaves[k].rows[r].letters { if mark is .None && g.mark >= 0 && g.mark.to_u64() < a.pf.f.a.marks.len() { mark = .Some(a.pf.f.a.marks[g.mark.to_u64()]) } }
+    let .Some(m) = mark else { return }
+    let face = a.pf.f.a.face_like(mut a.l.fonts, m.font)
+    let q = a.pf.leaves[k].rows[r]
+    let (up, _) = a.l.fonts.vertical(face)
+    let text = q.text.clone()
+    a.pf.quill = .Some(Quill { page: i, row: .Some(r), x: q.ox, y: q.oy - up * q.size, size: q.size, colour: m.colour, face, old: text.clone() })
+    a.fields[F_SPOT.to_u64()] = Input.of(text)
+    a.typing_in = .Some(F_SPOT)
+    a.pf.b = a.pf.a
+    a.pf.thing = .None
+    // The caret goes where the click was.
+    if a.pf.hand == Hand.Edit {
+        let at = a.quill_hit(a.mouse.x)
+        a.fields[F_SPOT.to_u64()].at = at
+        a.fields[F_SPOT.to_u64()].from = at
+    }
+    a.note = "Enter keeps the change, Esc leaves the line as it was"
+    a.wake_caret()
+    a.repaint()
+}
+
+priv fn App.new_quill(mut a: App, i: u64, x: f64, y: f64) needs { Win, Measure } {
+    let face = a.l.fonts.face(a.pf.family, a.pf.flags)
+    a.pf.quill = .Some(Quill { page: i, row: .None, x, y, size: a.pf.size, colour: a.pf.ink, face, old: "" })
+    a.fields[F_SPOT.to_u64()] = Input { t: [] }
+    a.typing_in = .Some(F_SPOT)
+    a.note = "Enter starts the next line, Esc or a click elsewhere ends"
+    a.wake_caret()
+    a.repaint()
+}
+
+/// Closes the text box, putting what it says on the page when `keep` is set.
+pub fn App.end_quill(mut a: App, keep: bool) needs { Win, Measure } {
+    let .Some(z) = std.mem.replace(mut a.pf.quill, .None) else { return }
+    if a.typing_in == .Some(F_SPOT) { a.typing_in = .None }
+    a.note = ""
+    let text = from16(a.fields[F_SPOT.to_u64()].t)
+    let count = a.pf.f.back.len()
+    if keep && text != z.old && z.page < a.pf.f.leaves.len() {
+        if z.row is .Some(r) {
+            a.pf.f.read(mut a.l.fonts, z.page)
+            let rows = a.pf.f.rows(z.page)
+            let ok = r < rows.len() && rows[r].text == z.old && a.pf.f.retype(mut a.l.fonts, z.page, rows[r], text)
+            if !ok { a.note = "This line could not be changed" }
+        } else {
+            a.pf.f.tag = "RI"
+            let _ = a.pf.f.write_text(mut a.l.fonts, z.page, z.x, z.y, text, a.pf.family, a.pf.flags, z.size, z.colour, 0.0, 1.0)
+        }
+        if a.pf.f.back.len() > count + 1 { a.pf.f.back.truncate(count + 1) }
+        a.pane_after()
+    }
+    a.repaint()
+}
+
+/// Puts words on a page and chooses them, so they can be dragged into place.
+priv fn App.drop_text(mut a: App, i: u64, x: f64, y: f64, s: str, family: str, flags: u32, size: f64, colour: u32) needs { All } {
+    a.pf.f.tag = "RI"
+    if a.pf.f.write_text(mut a.l.fonts, i, x, y, s, family, flags, size, colour, 0.0, 1.0) { a.choose_last(i) }
+}
+
+/// Chooses the thing added last to page `i` and shows the tool that moves it.
+priv fn App.choose_last(mut a: App, i: u64) needs { Win, Measure } {
+    a.pf.thing = .None
+    a.pf.hand = .Pick
+    if a.pf.grid { a.show_grid(false) }
+    let k = a.leaf_of(i)
+    let no: Option<u32> = .None
+    for q in a.pf.leaves[k].things { if q.own == 1 { no = .Some(q.no) } }
+    if no is .Some(v) { a.pf.thing = .Some((i, v)) }
+    a.pf.b = a.pf.a
+    a.pane_after()
+    a.note = "Drag it to its place, or by its corner to size it"
+}
+
+/// The middle of the part of a page that is on show.
+priv fn App.in_sight(mut a: App, i: u64) -> (f64, f64) {
+    let (w, h) = a.pf.f.size(i)
+    if a.pf.grid || i >= a.pf.spots.len() { return (w / 2.0, h / 2.0) }
+    let (q, v) = (a.page_spot(i), a.pane_box())
+    let sc = a.pane_scale()
+    let y = ((std.num.max(q.t, v.t) + std.num.min(q.b, v.b)) / 2 - q.t).to_f64() / sc
+    let x = ((std.num.max(q.l, v.l) + std.num.min(q.r, v.r)) / 2 - q.l).to_f64() / sc
+    (std.f64.clamp(x, 0.0, w), std.f64.clamp(y, 0.0, h))
+}
+
+/// Writes something on every page as one step: page numbers, a line at the top or foot, a watermark.
+pub fn App.on_all_pages(mut a: App, id: u32, words: str) needs { Win, Measure } {
+    let n = a.pf.f.leaves.len()
+    let count = a.pf.f.back.len()
+    let family = a.pf.family.clone()
+    for i in 0..n {
+        let (w, h) = a.pf.f.size(i)
+        if id == P_WATER {
+            let face = a.l.fonts.face(family, BOLD)
+            let one = std.f64.max(a.l.fonts.wide(face, 1.0, words), 0.1)
+            let size = std.f64.min(std.f64.hypot(w, h) * 0.62 / one, h * 0.25)
+            let g = std.f64.atan2(h, w)
+            let (up, down) = a.l.fonts.vertical(face)
+            let (long, tall) = (one * size, (up + down) * size)
+            let (c, s) = (std.f64.cos(g), std.f64.sin(g))
+            // Turned around its corner so that its middle is the middle of the page.
+            let (x, y) = (w / 2.0 - long / 2.0 * c - tall / 2.0 * s, h / 2.0 + long / 2.0 * s - tall / 2.0 * c)
+            a.pf.f.tag = "RM"
+            let _ = a.pf.f.write_text(mut a.l.fonts, i, x, y, words, family, BOLD, size, 0x808080, -g * 57.29577951308232, 0.25)
+        } else {
+            let k = i + 1
+            let s = if id == P_HEAD || id == P_FOOT { words.replace("#", "$k") } else if a.pf.of_all { "$k of $n" } else { "$k" }
+            let place = if id == P_HEAD { 1u32 } else if id == P_FOOT { 4 } else { id - P_NUM0 }
+            let size = 10.0f64
+            let face = a.l.fonts.face(family, 0)
+            let long = a.l.fonts.wide(face, size, s)
+            let x = match place % 3 { 0 => 36.0, 1 => (w - long) / 2.0, _ => w - 36.0 - long }
+            let y = if place < 3 { 20.0 } else { h - 32.0 }
+            a.pf.f.tag = "RI"
+            let _ = a.pf.f.write_text(mut a.l.fonts, i, x, y, s, family, 0, size, 0x404040, 0.0, 1.0)
+        }
+    }
+    a.pf.f.tag = "RI"
+    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
+    a.note = if n == 1 { "Added to the page. Ctrl+Z takes it back" } else { "Added to all $n pages. Ctrl+Z takes it back" }
+    a.pane_after()
+}
+
+// ---- Finding ---------------------------------------------------------------------------------
+
+priv fn App.pane_find(mut a: App, back: bool) needs { All } {
+    let what = a.fields[F_FIND.to_u64()].t.clone()
+    if what.len() == 0 {
+        a.open_tab(8)
+        a.type_into(F_FIND)
+        return
+    }
+    let n = a.pf.f.leaves.len()
+    let from = if a.pf.span() is .Some(s) { if back { s.0 } else { s.1 } } else { Nib { page: a.pf.page } }
+    // Once around the file, ending on the page it began with.
+    for d in 0..n + 1 {
+        let i = if back { (from.page + n * 2 - d) % n } else { (from.page + d) % n }
+        let k = a.leaf_of(i)
+        let best: Option<(u64, u64, u64)> = .None
+        for r in 0..a.pf.leaves[k].rows.len() {
+            for h in a.pf.leaves[k].find_in(r, what, a.match_case) {
+                let (s, e) = (Nib { page: i, row: r, at: h.0 }, Nib { page: i, row: r, at: h.1 })
+                if d == 0 && (if back { from.before(e) } else { s.before(from) }) { continue }
+                if back || best is .None { best = .Some((r, h.0, h.1)) }
+            }
+        }
+        if best is .Some(z) {
+            a.pf.a = Nib { page: i, row: z.0, at: z.1 }
+            a.pf.b = Nib { page: i, row: z.0, at: z.2 }
+            a.pf.thing = .None
+            if a.pf.grid { a.show_grid(false) }
+            let q = a.pf.leaves[k].rows[z.0].box(z.1, z.2, 0.9, 0.2)
+            let (b, v) = (a.in_window(i, q.0, q.1, q.2, q.3), a.pane_box())
+            if b.t < v.t + a.px(20) || b.b > v.b - a.px(20) { a.scroll_pane(a.pf.x, a.pf.y + b.t - v.t - v.h() / 3) }
+            if b.l < v.l || b.r > v.r { a.scroll_pane(a.pf.x + b.l - v.l - v.w() / 3, a.pf.y) }
+            a.pf.page = i
+            a.note = ""
+            a.repaint()
+            return
+        }
+    }
+    a.note = "Not found"
+    a.repaint()
+}
+
+/// Changes one line of a page that was just read; what stands at `from`..`to` becomes `with`.
+priv fn App.swap_letters(mut a: App, i: u64, r: u64, hits: [(u64, u64)], with: str) -> bool needs { Measure } {
+    let k = a.leaf_of(i)
+    let text = ""
+    let at: u64 = 0
+    for h in hits {
+        for g in at..h.0 { text.push(a.pf.leaves[k].parts[r][g]) }
+        text.push(with)
+        at = h.1
+    }
+    for g in at..a.pf.leaves[k].parts[r].len() { text.push(a.pf.leaves[k].parts[r][g]) }
+    a.pf.f.read(mut a.l.fonts, i)
+    let rows = a.pf.f.rows(i)
+    r < rows.len() && a.pf.f.retype(mut a.l.fonts, i, rows[r], text)
+}
+
+priv fn App.pane_replace(mut a: App) needs { All } {
+    let what = a.fields[F_FIND.to_u64()].t.clone()
+    let with = from16(a.fields[F_WITH.to_u64()].t)
+    if a.pf.span() is .Some(s) && s.0.page == s.1.page && s.0.row == s.1.row {
+        let k = a.leaf_of(s.0.page)
+        if a.pf.leaves[k].find_in(s.0.row, what, a.match_case).contains((s.0.at, s.1.at)) {
+            if !a.swap_letters(s.0.page, s.0.row, [(s.0.at, s.1.at)], with) {
+                a.note = "This line could not be changed"
+                a.repaint()
+                return
+            }
+            // The search goes on behind the new words.
+            a.pf.a = Nib { at: s.0.at + with.len(), ..s.0 }
+            a.pf.b = a.pf.a
+            a.pf.page = s.0.page
+            a.pane_after()
+            a.pf.page = s.0.page
+        }
+    }
+    a.pane_find(false)
+}
+
+priv fn App.pane_replace_all(mut a: App) needs { All } {
+    let what = a.fields[F_FIND.to_u64()].t.clone()
+    if what.len() == 0 { return }
+    let with = from16(a.fields[F_WITH.to_u64()].t)
+    let count = a.pf.f.back.len()
+    let (n, bad) = (0u64, 0u64)
+    for i in 0..a.pf.f.leaves.len() {
+        // A changed line can move in the order of lines, so lines are found again after each change.
+        let left: Vec<str> = []
+        let k = a.leaf_of(i)
+        for r in 0..a.pf.leaves[k].rows.len() { if a.pf.leaves[k].find_in(r, what, a.match_case).len() > 0 { left.push(a.pf.leaves[k].rows[r].text.clone()) } }
+        for line in left {
+            let m = a.leaf_of(i)
+            for r in 0..a.pf.leaves[m].rows.len() {
+                if a.pf.leaves[m].rows[r].text != line { continue }
+                let hits = a.pf.leaves[m].find_in(r, what, a.match_case)
+                if a.swap_letters(i, r, hits, with) { n += hits.len() } else { bad += hits.len() }
+                break
+            }
+        }
+    }
+    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
+    a.pf.b = a.pf.a
+    a.pane_after()
+    a.note = if bad > 0 { "Replaced $n; $bad could not be changed" } else if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
+    a.repaint()
+}
+
+/// Counts what the search box says, and marks every one when `mark` is set.
+priv fn App.pane_hits(mut a: App, mark: bool) needs { All } {
+    let what = a.fields[F_FIND.to_u64()].t.clone()
+    let count = a.pf.f.back.len()
+    let n: u64 = 0
+    for i in 0..a.pf.f.leaves.len() {
+        let k = a.leaf_of(i)
+        let (words, o) = ("${ink_words(a.pf.marker)} rg", (1000000.0f64, 1000000.0f64, -1000000.0f64, -1000000.0f64))
+        let had = n
+        for r in 0..a.pf.leaves[k].rows.len() {
+            for h in a.pf.leaves[k].find_in(r, what, a.match_case) {
+                n += 1
+                let z = a.pf.leaves[k].rows[r].box(h.0, h.1, 0.88, 0.24)
+                words.push(" ${cff_text(z.0)} ${cff_text(z.1)} ${cff_text(z.2 - z.0)} ${cff_text(z.3 - z.1)} re")
+                o = (std.f64.min(o.0, z.0), std.f64.min(o.1, z.1), std.f64.max(o.2, z.2), std.f64.max(o.3, z.3))
+            }
+        }
+        if !mark || n == had { continue }
+        words.push(" f")
+        a.pf.f.tag = "RM"
+        a.pf.f.shape(i, words, o.0, o.1, o.2, o.3, "Multiply", 1.0)
+        a.pf.f.tag = "RI"
+    }
+    if a.pf.f.back.len() > count { a.pf.f.back.truncate(count + 1) }
+    if mark && n > 0 { a.pane_after() }
+    a.note = if n == 0 { "Not found" } else if mark { "Marked $n" } else if n == 1 { "Found once" } else { "Found $n times" }
+    a.repaint()
+}
+
+// ---- Commands --------------------------------------------------------------------------------
+
+/// Opens one of the side tabs without closing it when it is open.
+pub fn App.open_tab(mut a: App, k: u32) needs { Win, Measure } {
+    a.focus_mode = false
+    if a.tab != k {
+        a.tab = k
+        a.panel_y = 0
+    }
+    a.lay_pane()
+    a.repaint()
+}
+
+/// Runs a command on the PDF side. False means the command is the same on all sides.
+pub fn App.pane_run(mut a: App, id: u32) -> bool needs { All } {
+    if id == P_TEXT_NO {
+        a.end_quill(false)
+        return true
+    }
+    if id == P_TEXT_OK {
+        let again: Option<(u64, f64, f64)> = .None
+        if a.pf.quill is .Some(z) && z.row is .None && a.fields[F_SPOT.to_u64()].t.len() > 0 {
+            let (up, down) = a.l.fonts.vertical(z.face)
+            again = .Some((z.page, z.x, z.y + (up + down) * z.size))
+        }
+        a.end_quill(true)
+        if again is .Some(g) { a.new_quill(g.0, g.1, g.2) }
+        return true
+    }
+    if id != C_MIN && id != C_MAX && !(a.dialog.ask != Ask.None) { a.end_quill(true) }
+    if id == S_LINES_OK {
+        a.pane_answer()
+        return true
+    }
+    if id > C_TAB0 && id < C_TAB0 + 9 {
+        let k = id - C_TAB0
+        let shut = a.tab == k
+        a.tab = if shut { 0 } else { k }
+        a.panel_y = 0
+        a.typing_in = .None
+        // The Pages tab shows them all; the others go back to reading.
+        if !shut && k == 3 { a.show_grid(a.pf.on) } else if !shut && k != 4 && k != 7 && a.pf.grid { a.show_grid(false) }
+        a.lay_pane()
+        if a.tab == 8 { a.type_into(F_FIND) }
+        a.repaint()
+        return true
+    }
+    // These work without a file as well.
+    match id {
+        P_ADD_END | P_ADD_START | P_ADD_HERE => {
+            a.pf.task = id
+            a.insert_file = false
+            a.browse("Add a file to the PDF", false, false)
+            return true
+        }
+        P_EMPTY => {
+            a.leave(P_EMPTY)
+            return true
+        }
+        C_NEW => {
+            a.leave(P_EMPTY)
+            return true
+        }
+        C_AUTOSAVE => return true
+        C_FOCUS => {
+            a.focus_mode = !a.focus_mode
+            a.bar = false
+            a.lay_pane()
+            a.repaint()
+            return true
+        }
+        C_FONTS | C_SIZES => return false
+        _ => {}
+    }
+    if id >= C_SIZE0 && id < C_FIX0 {
+        a.pf.size = (id - C_SIZE0).to_f64()
+        a.repaint()
+        return true
+    }
+    if id >= C_FONT0 && id < C_SIZE0 {
+        for m in a.menu.items { if m.0 == id { a.pf.family = m.2.clone() } }
+        a.repaint()
+        return true
+    }
+    if id >= P_INK0 && id < P_INK0 + 24 {
+        a.pf.ink = INKS[(id - P_INK0).to_u64()]
+        a.repaint()
+        return true
+    }
+    if id >= P_MARK0 && id < P_MARK0 + 8 {
+        a.pf.marker = PENS[(id - P_MARK0).to_u64()]
+        a.repaint()
+        return true
+    }
+    if id >= P_THICK0 && id < P_THICK0 + 5 {
+        a.pf.thick = THICKS[(id - P_THICK0).to_u64()]
+        a.repaint()
+        return true
+    }
+    match id {
+        P_BOLD => a.pf.flags = a.pf.flags ^ BOLD
+        P_ITALIC => a.pf.flags = a.pf.flags ^ ITALIC
+        P_NUM_OF => a.pf.of_all = !a.pf.of_all
+        C_MATCH_CASE => a.match_case = !a.match_case
+        C_BOLD => a.pf.flags = a.pf.flags ^ BOLD
+        _ => {
+            if a.pf.on { return a.pane_do(id) }
+            // Without a file these have nothing to work on.
+            let idle = (id >= P_HAND0 && id < P_HAND0 + 200) || id == C_SAVE || id == C_SAVE_AS || id == C_PRINT || id == C_COPY || id == C_CUT || id == C_PASTE || id == C_ALL || id == C_UNDO || id == C_REDO || id == C_NEXT || id == C_PREV || id == C_REPLACE || id == C_REPLACE_ALL || id == C_GOTO || id == W_COUNT_HITS || id == W_MARK_HITS || (id >= C_ZOOM_IN && id <= C_ZOOM_PAGE) || id == C_PDF || id == C_FIND
+            if idle { a.note = "Open a PDF first" }
+            a.repaint()
+            return idle
+        }
+    }
+    a.repaint()
+    true
+}
+
+/// The commands that need an open file.
+priv fn App.pane_do(mut a: App, id: u32) -> bool needs { All } {
+    if id >= P_HAND0 && id < P_HAND0 + 13 {
+        let to = HANDS[(id - P_HAND0).to_u64()].0
+        if a.pf.grid { a.show_grid(false) }
+        // With words selected the marks go on them at once.
+        if (to == Hand.Shine || to == Hand.Under || to == Hand.Through) && a.pf.span() is .Some(_) {
+            let was = a.pf.hand
+            a.pf.hand = to
+            a.mark_words()
+            a.pf.hand = was
+            return true
+        }
+        a.pf.hand = to
+        a.pf.thing = .None
+        a.pf.b = a.pf.a
+        a.repaint()
+        return true
+    }
+    if id >= P_NUM0 && id < P_NUM0 + 6 {
+        a.on_all_pages(id, "")
+        return true
+    }
+    if id >= P_STAMP0 && id < P_STAMP0 + 6 {
+        let i = a.pf.page
+        let c = a.in_sight(i)
+        let word = STAMPS[(id - P_STAMP0).to_u64()]
+        a.drop_text(i, c.0 - word.len().to_f64() * 11.0, c.1 - 20.0, word, a.pf.family.clone(), BOLD | FRAMED, 30.0, a.pf.ink)
+        return true
+    }
+    match id {
+        C_SAVE => a.save(false)
+        C_SAVE_AS | C_COPY_AS | C_PDF => a.save(true)
+        C_UNDO | C_REDO => {
+            a.pf.thing = .None
+            a.pf.b = a.pf.a
+            if !a.pf.f.undo(id == C_REDO) { a.note = if id == C_REDO { "Nothing to do again" } else { "Nothing to undo" } }
+            a.pane_after()
+        }
+        C_COPY | C_CUT => {
+            let s = a.pane_words()
+            if s != "" {
+                a.clip_out(s)
+                a.note = "Copied"
+            } else { a.note = "Select some text first" }
+            a.repaint()
+        }
+        C_ALL => {
+            if a.pf.grid { return a.pane_do(P_ALL) }
+            let i = a.pf.page
+            let k = a.leaf_of(i)
+            let n = a.pf.leaves[k].rows.len()
+            if n > 0 {
+                a.pf.a = Nib { page: i }
+                a.pf.b = Nib { page: i, row: n - 1, at: a.pf.leaves[k].rows[n - 1].letters.len() }
+            } else { a.note = "This page has no text" }
+            a.repaint()
+        }
+        C_PASTE | C_PASTE_TEXT => {
+            let s = from16(a.clip_words()).trim().clone()
+            if s != "" {
+                let i = a.pf.page
+                let c = a.in_sight(i)
+                a.drop_text(i, c.0 - 60.0, c.1 - 10.0, s.replace("\r\n", "\n"), a.pf.family.clone(), a.pf.flags, a.pf.size, a.pf.ink)
+            }
+        }
+        P_LEFT | P_RIGHT | P_OVER => {
+            let list = a.for_pages()
+            if list.len() > 0 {
+                a.pf.f.turn(list, match id { P_LEFT => 3, P_RIGHT => 1, _ => 2 })
+                let page = a.pf.page
+                a.pf.b = a.pf.a
+                a.pane_after()
+                if !a.pf.grid { a.go_page(page) }
+            }
+        }
+        P_DROP => a.drop_pages()
+        P_DOUBLE => {
+            let list = a.for_pages()
+            if list.len() > 0 {
+                let last = list[list.len() - 1].to_u64()
+                a.pf.f.double(list)
+                a.show_picks(last + 1, list.len())
+            }
+        }
+        P_BACKWARDS => a.turn_order()
+        P_EARLIER | P_LATER | P_FIRST | P_LAST => a.shift_picks(id)
+        P_BLANK => {
+            let list = a.for_pages()
+            let at = if list.len() > 0 { list[list.len() - 1].to_u64() + 1 } else { a.pf.f.leaves.len() }
+            let (w, h) = a.pf.f.size(if at > 0 { at - 1 } else { 0 })
+            a.pf.f.blank(at, w, h)
+            a.show_picks(at, 1)
+        }
+        P_ALL | P_ODD | P_EVEN | P_REST => {
+            let list: Vec<u32> = []
+            for i in 0..a.pf.f.leaves.len().to_u32() { if match id { P_ALL => true, P_ODD => i % 2 == 0, P_EVEN => i % 2 == 1, _ => !a.pf.picks.contains(i) } { list.push(i) } }
+            a.pf.picks = move list
+            a.repaint()
+        }
+        P_RANGE => {
+            if a.typed_pages(F_PICKS) is .Some(l) {
+                a.pf.picks = l
+                a.pf.picks.sort()
+                a.pf.picks.dedup()
+                let first = a.pf.picks[0].to_u64()
+                a.pf.anchor = first
+                a.go_page(first)
+            }
+        }
+        P_SAVE_PICKS | P_SPLIT | P_AS_PNG => a.save_some(id)
+        P_AS_TXT => {
+            a.pf.only = .None
+            a.pf.many = false
+            a.pf.kind = "txt"
+            a.ask_name("Save the text")
+        }
+        P_TO_WORD => a.leave(id)
+        P_PICTURE => {
+            a.pf.task = id
+            a.browse("Choose a picture", false, true)
+        }
+        P_DATE => {
+            let i = a.pf.page
+            let c = a.in_sight(i)
+            a.drop_text(i, c.0 - 40.0, c.1 - 8.0, a.today(), a.pf.family.clone(), a.pf.flags, a.pf.size, a.pf.ink)
+        }
+        P_TICK | P_CROSS => {
+            let i = a.pf.page
+            let c = a.in_sight(i)
+            a.drop_text(i, c.0 - 8.0, c.1 - 12.0, if id == P_TICK { "✓" } else { "✗" }, "Segoe UI Symbol", 0, 20.0, a.pf.ink)
+        }
+        P_WATER => a.ask_for(id, "Watermark", ["Words across every page"], ["DRAFT"])
+        P_HEAD => a.ask_for(id, "At the top of every page", ["Words. A # becomes the page number"], [""])
+        P_FOOT => a.ask_for(id, "At the foot of every page", ["Words. A # becomes the page number"], [""])
+        P_THING_OFF => {
+            if a.pf.thing is .Some(g) {
+                if a.pf.f.set_thing(mut a.l.fonts, g.0, g.1, .None) { a.pf.thing = .None }
+                a.pane_after()
+            }
+        }
+        P_BIGGER | P_SMALLER => {
+            if a.chosen_thing() is .Some(q) {
+                let k = if id == P_BIGGER { 0.05 } else { -0.05 }
+                let (w, h) = (q.r - q.l, q.b - q.t)
+                a.place_thing(q, (q.l - w * k, q.t - h * k, q.r + w * k, q.b + h * k))
+            }
+        }
+        P_EDIT_LINE => {
+            let (i, p) = (a.pf.at, a.pf.from)
+            let k = a.leaf_of(i)
+            if a.pf.leaves[k].row_at(p.0, p.1, false) is .Some(r) { a.edit_row(i, r) }
+        }
+        P_GRID => a.show_grid(!a.pf.grid)
+        P_ABOUT => a.about_file()
+        C_FIND => {
+            if a.pf.span() is .Some(s) && s.0.page == s.1.page && s.0.row == s.1.row { a.fields[F_FIND.to_u64()] = Input.of(a.pane_words()) }
+            a.open_tab(8)
+            a.type_into(F_FIND)
+        }
+        C_NEXT => a.pane_find(false)
+        C_PREV => a.pane_find(true)
+        C_REPLACE => a.pane_replace()
+        C_REPLACE_ALL => a.pane_replace_all()
+        W_COUNT_HITS => a.pane_hits(false)
+        W_MARK_HITS => a.pane_hits(true)
+        C_GOTO => {
+            let n = whole(from16(a.fields[F_PAGE.to_u64()].t)).to_u64()
+            let all = a.pf.f.leaves.len()
+            if n < 1 || n > all { a.note = "This file has $all pages" } else {
+                a.typing_in = .None
+                a.go_page(n - 1)
+            }
+            a.repaint()
+        }
+        C_ZOOM_IN | C_ZOOM_OUT => a.zoom_pane(if id == C_ZOOM_IN { a.pf.zoom * 11 / 10 + 1 } else { a.pf.zoom * 10 / 11 })
+        C_ZOOM_100 => a.zoom_pane(100)
+        C_ZOOM_FIT | C_ZOOM_PAGE => {
+            if a.pf.grid { a.show_grid(false) }
+            let page = a.pf.page
+            let (w, h) = a.pf.f.size(page)
+            let v = a.pane_box()
+            let k = (v.w() - a.px(34)).to_f64() * 7200.0 / a.dpi.to_f64() / w
+            if id == C_ZOOM_PAGE { k = std.f64.min(k, (v.h() - a.px(26)).to_f64() * 7200.0 / a.dpi.to_f64() / h) }
+            a.zoom_pane(k.to_i32())
+            a.go_page(page)
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Puts the chosen pages in the opposite order, or all of them when one or none is chosen.
+priv fn App.turn_order(mut a: App) needs { Win, Measure } {
+    let list = a.pf.picks.clone()
+    if list.len() < 2 {
+        list = []
+        for i in 0..a.pf.f.leaves.len().to_u32() { list.push(i) }
+    }
+    a.pf.f.keep()
+    let was = a.pf.f.leaves.clone()
+    for k in 0..list.len() { a.pf.f.leaves[list[k].to_u64()] = was[list[list.len() - 1 - k].to_u64()] }
+    a.pane_after()
+}
+
+/// Today as Windows writes it out.
+priv fn App.today(a: App) -> str needs { Win } {
+    let t: Vec<u16> = Vec.filled(8, 0)
+    Win.local_time(mut t.view_of_mut())
+    let (y, m, d) = (t[0], t[1].to_u64(), t[3])
+    let name = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1]
+    "$d $name $y"
+}
+
+pub fn App.clip_out(a: App, s: str) needs { Win } {
+    if Win.open_clip(a.hwnd) == 0 { return }
+    let raw: Vec<u8> = []
+    for c in to16(s) { raw.push_u16_le(c) }
+    let _ = Win.empty_clip()
+    let _ = Win.set_clip(13, global_from(raw, 2))
+    let _ = Win.close_clip()
+}
+
+priv fn App.about_file(mut a: App) needs { All } {
+    let n = a.pf.f.leaves.len()
+    let (w, h) = a.pf.f.size(std.num.min(a.pf.page, n - 1))
+    let (mw, mh) = (near(w * 0.352777), near(h * 0.352777))
+    let name = if a.pf.path == "" { "Not saved yet" } else { base_name(a.pf.path) }
+    let kb = a.pf.f.s.d.len() / 1024
+    let words: u64 = 0
+    for i in 0..std.num.min(n, 200) {
+        let inside = false
+        for c in to16(a.page_text(i, false)) {
+            let gap = c <= 32
+            if !gap && !inside { words += 1 }
+            inside = !gap
+        }
+    }
+    let more = if n > 200 { " in the first 200 pages" } else { "" }
+    let lock = if a.pf.f.s.lock != 0 { "\nIt was locked with a password. Saving it here takes the lock off." } else { "" }
+    a.warn("About this file", "$name\n$n pages, this one $mw × $mh mm\n$words words$more\n$kb KB$lock")
+}
+
+/// The answer to a question with text boxes.
+priv fn App.pane_answer(mut a: App) needs { All } {
+    let what = a.dialog.what
+    let s = from16(a.fields[F_A.to_u64()].t)
+    a.close_dialog()
+    if what == P_PASSWORD {
+        let bytes = std.mem.replace(mut a.pf.wait, [])
+        let path = a.pf.wait_path.clone()
+        if a.pf.task == 0 { a.show_pdf(path, move bytes, s) } else { a.add_pdf(path, move bytes, s) }
+        return
+    }
+    if s.trim() == "" { return }
+    a.on_all_pages(what, s)
+}
+
+// ---- Files -----------------------------------------------------------------------------------
+
+pub fn is_pdf(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i + 5 < b.len() && i < 1024 {
+        if b[i] == '%' && b[i + 1] == 'P' && b[i + 2] == 'D' && b[i + 3] == 'F' { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn App.ask_password(mut a: App, path: str, move bytes: Vec<u8>, again: bool) needs { Win } {
+    a.pf.wait = move bytes
+    a.pf.wait_path = path.clone()
+    a.ask_for(P_PASSWORD, if again { "That password does not open it" } else { "This file is locked" }, ["Password for ${base_name(path)}"], [""])
+}
+
+/// Opens a PDF file in place of the one there.
+pub fn App.show_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs { All } {
+    a.switch(2)
+    if !a.paper { return }
+    let traps = pdf_traps(bytes)
+    let copy = bytes.clone()
+    let .Some(f) = Folio.open(move bytes, word) else {
+        a.warn("Could not open the file", "$path\nThis is not a PDF file, or it is too damaged to read.")
+        return
+    }
+    if f.shut() {
+        a.pf.task = 0
+        a.ask_password(path, move copy, word != "")
+        return
+    }
+    if f.leaves.len() == 0 {
+        a.warn("Could not open the file", "$path\nNo pages were found in it.")
+        return
+    }
+    let p = Pane.new()
+    p.f = move f
+    p.on = true
+    p.path = path.clone()
+    p.zoom = a.pf.zoom
+    // Tools and looks stay as they were.
+    p.ink = a.pf.ink
+    p.marker = a.pf.marker
+    p.thick = a.pf.thick
+    p.family = a.pf.family.clone()
+    p.flags = a.pf.flags
+    p.size = a.pf.size
+    a.pf = move p
+    a.pf.grid = a.tab == 3
+    if a.pf.grid { a.pf.picks = [0u32] }
+    a.lay_pane()
+    if path != "" {
+        a.folder = folder_of(path)
+        a.remember(path)
+    }
+    if traps != "" { a.note = "For your safety the $traps in this file will not run" }
+    a.retitle()
+    a.repaint()
+}
+
+/// Things in a PDF that could do something by themselves. The app never runs them.
+pub fn pdf_traps(b: [u8]) -> str {
+    let (script, start) = (false, false)
+    for i in 0..b.len() {
+        if b[i] != '/' || i + 12 > b.len() { continue }
+        if b[i + 1] == 'J' && b[i + 2] == 'a' && b[i + 3] == 'v' && b[i + 4] == 'a' && b[i + 5] == 'S' && b[i + 6] == 'c' { script = true }
+        if b[i + 1] == 'L' && b[i + 2] == 'a' && b[i + 3] == 'u' && b[i + 4] == 'n' && b[i + 5] == 'c' && b[i + 6] == 'h' && !(b[i + 7] >= 'a' && b[i + 7] <= 'z') { start = true }
+    }
+    if script && start { "scripts and program starts" } else if script { "scripts" } else if start { "program starts" } else { "" }
+}
+
+/// A file with one empty page.
+pub fn App.new_pdf(mut a: App) needs { All } {
+    let p = Pdf.new(595.3, 841.9)
+    p.end_page()
+    a.show_pdf("", p.finish([]), "")
+    a.pf.path = ""
+}
+
+/// Turns a Word or text file into PDF pages, leaving the open document as it is.
+priv fn App.doc_pages(mut a: App, path: str, bytes: [u8]) -> Vec<u8> needs { All } {
+    let .Some(got) = a.read_doc(path, bytes) else { return [] }
+    let mine = std.mem.replace(mut a.d, got.0)
+    let pics = (std.mem.replace(mut a.pics, []), std.mem.replace(mut a.decoded, []))
+    a.sized = []
+    a.l.reset(a.d)
+    a.l.update(mut a.d)
+    let n = a.l.pages
+    let out = a.make_pdf(1, n)
+    a.d = move mine
+    a.pics = move pics.0
+    a.decoded = move pics.1
+    a.sized = []
+    a.l.reset(a.d)
+    a.l.update(mut a.d)
+    out
+}
+
+/// Turns a workbook's first sheet into PDF pages, leaving the open workbook as it is.
+priv fn App.book_pages(mut a: App, path: str, bytes: [u8]) -> Vec<u8> needs { All } {
+    let x = ending(path)
+    let year = calc.date_of(clock().to_i64()).0
+    let b = try { read_book(bytes, x, year)? } catch {
+        BadFile { why } => {
+            a.warn("Could not open the file", "$path\n$why")
+            return []
+        }
+    }
+    let w = calc.Work.of(move b)
+    w.year = year
+    let mine = std.mem.replace(mut a.k, Board.of(move w))
+    a.lay_sheet()
+    let out = a.sheet_pdf()
+    a.k = move mine
+    out
+}
+
+/// A file was chosen for adding, or a picture for putting on the page.
+pub fn App.pane_file(mut a: App, path: str) needs { All } {
+    let task = a.pf.task
+    let .Some(bytes) = a.fetch_file(path) else { return }
+    let x = ending(path)
+    if task == P_PICTURE {
+        a.pane_picture(move bytes)
+        return
+    }
+    if is_pdf(bytes) {
+        a.add_pdf(path, move bytes, "")
+        return
+    }
+    let made: Vec<u8> = []
+    if image_kind(bytes) != 0 || picture_kind(x) {
+        let data = picture_data(bytes)
+        let .Some(px) = image_size(data) else {
+            a.warn("Could not read that picture", "The app opens PNG, JPEG, BMP and GIF pictures.")
+            return
+        }
+        let .Some(pic) = read_picture(data) else { return }
+        // The page is as large as the picture, but no larger than an A4 page across.
+        let (w, h) = (px.0.to_f64() * 0.75, px.1.to_f64() * 0.75)
+        let k = std.f64.min(1.0, (if w > h { 841.9 } else { 595.3 }) / w)
+        let p = Pdf.new(w * k, h * k)
+        p.picture(1, image_kind(data), data, pic, 0.0, 0.0, w * k, h * k)
+        p.end_page()
+        made = p.finish([])
+    } else if is_book(bytes, x) { made = a.book_pages(path, bytes) } else { made = a.doc_pages(path, bytes) }
+    if made.len() > 0 { a.add_pdf(path, move made, "") }
+}
+
+/// The picture as PNG, JPEG or what else a PDF can hold.
+priv fn picture_data(bytes: [u8]) -> Vec<u8> {
+    if image_kind(bytes) != 0 { return bytes.to_vec() }
+    match read_picture(bytes) { .Some(p) => write_png(p), .None => [] }
+}
+
+/// Adds the pages of a PDF file where the command says.
+priv fn App.add_pdf(mut a: App, path: str, move bytes: Vec<u8>, word: str) needs { All } {
+    let task = a.pf.task
+    let copy = bytes.clone()
+    let .Some(o) = Folio.open(move bytes, word) else {
+        a.warn("Could not add the file", "$path\nThis is not a PDF file, or it is too damaged to read.")
+        return
+    }
+    if o.shut() {
+        a.ask_password(path, move copy, word != "")
+        return
+    }
+    let list: Vec<u32> = []
+    let want = from16(a.fields[F_ONLY.to_u64()].t)
+    let n = o.leaves.len()
+    if want.trim() != "" && a.tab == 4 {
+        let .Some(l) = page_list(want, n.to_u32()) else {
+            a.warn("Those pages are not in the file", "${base_name(path)} has $n pages. Type pages from 1 to $n, such as 1-3, 5, or leave the box empty for all of them.")
+            return
+        }
+        list = l
+    } else { for i in 0..n.to_u32() { list.push(i) } }
+    if !a.pf.on {
+        // The first file of a new one.
+        let p = Pane.new()
+        p.on = true
+        a.pf = move p
+    }
+    let here = a.for_pages()
+    let at = match task { P_ADD_START => 0, P_ADD_HERE => if here.len() > 0 { here[here.len() - 1].to_u64() + 1 } else { a.pf.f.leaves.len() }, _ => a.pf.f.leaves.len() }
+    let came = a.pf.f.merge(mut o, list, at)
+    a.pf.f.changes += 1
+    if came == 0 {
+        if a.pf.f.leaves.len() == 0 { a.pf.on = false }
+        a.warn("Could not add the file", "$path\nNo pages were found in it.")
+        return
+    }
+    a.folder = folder_of(path)
+    a.pf.grid = true
+    a.show_picks(at, came)
+    a.note = if came == 1 { "1 page added from ${base_name(path)}" } else { "$came pages added from ${base_name(path)}" }
+    a.repaint()
+}
+
+/// Puts a picture on the page on show, chosen so that it can be moved.
+pub fn App.pane_picture(mut a: App, move bytes: Vec<u8>) needs { All } {
+    if !a.pf.on { return }
+    let data = picture_data(bytes)
+    let .Some(px) = image_size(data) else {
+        a.warn("Could not read that picture", "The app opens PNG, JPEG, BMP and GIF pictures.")
+        return
+    }
+    let .Some(pic) = read_picture(data) else { return }
+    let i = a.pf.page
+    let (pw, ph) = a.pf.f.size(i)
+    let c = a.in_sight(i)
+    let (w, h) = (px.0.to_f64() * 0.75, px.1.to_f64() * 0.75)
+    let k = std.f64.min(1.0, std.f64.min(pw * 0.6 / w, ph * 0.6 / h))
+    let (l, t) = (std.f64.clamp(c.0 - w * k / 2.0, 0.0, pw - w * k), std.f64.clamp(c.1 - h * k / 2.0, 0.0, ph - h * k))
+    a.pf.f.tag = "RI"
+    if a.pf.f.put_picture(i, image_kind(data), data, pic, l, t, w * k, h * k) { a.choose_last(i) }
+}
+
+/// Save only some pages: the ones typed on the File tab, or the chosen ones.
+priv fn App.save_some(mut a: App, id: u32) needs { All } {
+    let list: Vec<u32> = []
+    let typed = a.tab == 1 && from16(a.fields[F_ONLY.to_u64()].t).trim() != ""
+    if typed {
+        let .Some(l) = a.typed_pages(F_ONLY) else {
+            let n = a.pf.f.leaves.len()
+            a.warn("Those pages are not in the file", "This file has $n pages. Type pages from 1 to $n, such as 1-3, 5.")
+            return
+        }
+        list = l
+    } else if a.tab == 1 && id != P_SAVE_PICKS { for i in 0..a.pf.f.leaves.len().to_u32() { list.push(i) } } else { list = a.for_pages() }
+    if list.len() == 0 {
+        a.note = "Choose a page first"
+        a.repaint()
+        return
+    }
+    if a.tab == 1 && id == P_SAVE_PICKS && !typed {
+        a.type_into(F_ONLY)
+        a.note = "Type which pages to save"
+        return
+    }
+    a.pf.kind = if id == P_AS_PNG { "png" } else { "pdf" }
+    a.pf.many = id != P_SAVE_PICKS && list.len() > 1
+    a.pf.only = .Some(list)
+    a.ask_name(if id == P_AS_PNG { "Save as pictures" } else if id == P_SPLIT { "Save each page by itself" } else { "Save these pages" })
+}
+
+/// Saves the PDF, asking for a name when there is none or `ask` is set.
+pub fn App.save_pdf(mut a: App, ask: bool) needs { All } {
+    a.end_quill(true)
+    if !a.pf.on { return }
+    a.pf.only = .None
+    a.pf.many = false
+    a.pf.kind = "pdf"
+    if ask || a.pf.path == "" {
+        a.ask_name("Save as")
+        return
+    }
+    a.save_path = a.pf.path.clone()
+    if a.pf.f.s.lock != 0 && a.pf.saved == 0 {
+        a.tell("Save without the password?", "This file is locked with a password. The app cannot lock files, so the saved one opens without it.", [(C_COPY_AS, "Save a copy"), (C_WRITE, "Save over it"), (C_CANCEL, "Cancel")])
+        return
+    }
+    a.write_pdf()
+}
+
+/// Writes what `save_pdf` and its relatives prepared to `save_path`.
+pub fn App.write_pdf(mut a: App) needs { All } {
+    let path = a.save_path.clone()
+    a.close_dialog()
+    let list: Vec<u32> = []
+    if a.pf.only is .Some(l) { for i in l { list.push(i) } } else { for i in 0..a.pf.f.leaves.len().to_u32() { list.push(i) } }
+    let kind = a.pf.kind.clone()
+    let whole_file = a.pf.only is .None && kind == "pdf"
+    let jobs: Vec<(str, Vec<u32>)> = []
+    if a.pf.many || (kind == "png" && list.len() > 1) {
+        let stem = path[..path.len() - ending(path).len() - 1].clone()
+        for i in list {
+            let n = i + 1
+            let name = "$stem $n.$kind"
+            // Files that are there already are never written over without asking.
+            let k: u32 = 2
+            while Win.attributes(wide(name)) != 0xFFFFFFFF {
+                name = "$stem $n ($k).$kind"
+                k += 1
+            }
+            jobs.push((name, [i]))
+        }
+    } else { jobs.push((path.clone(), move list)) }
+    let n = jobs.len()
+    for j in jobs {
+        let bytes: Vec<u8> = []
+        if kind == "png" {
+            let i = j.1[0].to_u64()
+            let (w, h) = a.pf.f.size(i)
+            // 150 dots an inch, less for very large pages.
+            let k = std.f64.min(150.0 / 72.0, 6000.0 / std.f64.max(w, h))
+            bytes = write_png(a.pf.f.draw(mut a.l.fonts, i, std.num.max(near(w * k), 1), std.num.max(near(h * k), 1)))
+        } else if kind == "txt" {
+            let text = ""
+            for i in j.1 {
+                if text != "" { text.push("\r\n\r\n") }
+                text.push(a.page_text(i.to_u64(), false).replace("\n", "\r\n"))
+            }
+            bytes.push_str(text)
+        } else { bytes = a.pf.f.save(if whole_file { .None } else { .Some(j.1.clone()) }) }
+        let ok = try {
+            std.sys.Fs.write_atomic(j.0, bytes)?
+            true
+        } catch { _ => false }
+        if !ok {
+            a.next = 0
+            a.warn("Could not save", "${j.0}\nThe file may be open in another program, or the folder may be read-only. Your PDF is still open and unchanged.")
+            return
+        }
+    }
+    a.pf.only = .None
+    a.pf.many = false
+    a.pf.kind = "pdf"
+    if whole_file {
+        a.pf.path = path.clone()
+        a.pf.saved = a.pf.f.changes
+        a.retitle()
+        a.remember(path)
+        a.note = "Saved"
+        a.repaint()
+        let next = a.next
+        if next == C_EXIT { a.leave(next) } else if next != 0 { a.go(next) }
+        return
+    }
+    a.note = if n > 1 { "Saved $n files" } else { "Saved as ${base_name(path)}" }
+    a.repaint()
+}
+
+/// Opens the text of the PDF as a new Word document.
+pub fn App.pdf_to_word(mut a: App) needs { All } {
+    let text = ""
+    for i in 0..a.pf.f.leaves.len() {
+        let s = a.page_text(i, true)
+        if s.trim() == "" { continue }
+        if text != "" { text.push("\n\n") }
+        text.push(s)
+    }
+    if text == "" {
+        a.warn("There is no text in this file", "Its pages may be pictures of paper, such as scans. The app cannot read letters out of pictures.")
+        return
+    }
+    let raw: Vec<u8> = []
+    raw.push_str(text)
+    let d = read_txt(raw)
+    a.switch(0)
+    if a.side_no() != 0 { return }
+    a.path = ""
+    a.format = .Docx
+    a.show_doc(move d)
+    a.d.dirty = true
+    a.note = "The words of the PDF. Pictures and exact places stay behind"
+}
+
+/// Pages as the printer gets them.
+pub fn App.pane_paper(mut a: App, i: u64) -> Page {
+    let (w, h) = a.pf.f.size(i)
+    Page { w: near(w * 20.0).to_u32(), h: near(h * 20.0).to_u32(), ..a.d.sheet(0) }
+}
+
+// ---- Keys ------------------------------------------------------------------------------------
+
+pub fn App.pane_key(mut a: App, vk: u32, shift: bool, ctrl: bool, alt: bool) -> bool needs { All } {
+    let v = a.pane_box()
+    let n = a.pf.f.leaves.len()
+    if a.pf.grid && !ctrl && n > 0 && vk >= 0x25 && vk <= 0x28 {
+        let cols = std.num.max((v.w() - a.px(16)) / a.px(176), 1).to_u64()
+        let i = a.pf.page
+        let to = match vk { 0x25 => if i > 0 { i - 1 } else { 0 }, 0x27 => i + 1, 0x26 => if i >= cols { i - cols } else { i }, _ => i + cols }
+        if to < n {
+            if shift { a.pick_page(to, false, true) } else {
+                a.pf.picks = []
+                a.pick_page(to, false, false)
+            }
+            a.go_page(to)
+        }
+        return true
+    }
+    if !ctrl && !alt && a.pf.thing is .Some(_) && a.pf.hand == Hand.Pick && vk >= 0x25 && vk <= 0x28 {
+        // Arrows nudge the chosen thing.
+        if a.chosen_thing() is .Some(q) {
+            let d = if shift { 10.0 } else { 1.0 }
+            let (dx, dy) = match vk { 0x25 => (-d, 0.0), 0x27 => (d, 0.0), 0x26 => (0.0, -d), _ => (0.0, d) }
+            a.place_thing(q, (q.l + dx, q.t + dy, q.r + dx, q.b + dy))
+        }
+        return true
+    }
+    let step = a.px(60)
+    match vk {
+        0x26 => a.scroll_pane(a.pf.x, a.pf.y - step)
+        0x28 => a.scroll_pane(a.pf.x, a.pf.y + step)
+        0x25 => a.scroll_pane(a.pf.x - step, a.pf.y)
+        0x27 => a.scroll_pane(a.pf.x + step, a.pf.y)
+        0x21 => { if ctrl { a.go_page(if a.pf.page > 0 { a.pf.page - 1 } else { 0 }) } else { a.scroll_pane(a.pf.x, a.pf.y - v.h() * 9 / 10) } }
+        0x22 | ' ' => { if ctrl { a.go_page(std.num.min(a.pf.page + 1, if n > 0 { n - 1 } else { 0 })) } else { a.scroll_pane(a.pf.x, a.pf.y + v.h() * 9 / 10) } }
+        0x24 => a.go_page(0)
+        0x23 => { if n > 0 { a.go_page(n - 1) } }
+        0x2E | 0x08 => { if a.pf.thing is .Some(_) { a.run(P_THING_OFF) } else if a.pf.grid { a.run(P_DROP) } }
+        0x0D => {
+            if alt { return false }
+            if a.pf.grid && a.pf.on {
+                let page = a.pf.page
+                a.open_tab(2)
+                a.show_grid(false)
+                a.go_page(page)
+            }
+        }
+        0x1B => {
+            if a.pf.act != Act.None {
+                a.pf.act = .None
+                a.drag = .None
+                let _ = Win.release()
+            } else if a.pf.thing is .Some(_) || a.pf.span() is .Some(_) {
+                a.pf.thing = .None
+                a.pf.b = a.pf.a
+            } else if a.pf.hand != Hand.Pick { a.pf.hand = .Pick } else if a.focus_mode { a.run(C_FOCUS) }
+            a.repaint()
+        }
+        0x72 => a.run(if shift { C_PREV } else { C_NEXT })
+        0x73 => { if alt { a.leave(C_EXIT) } else { return false } }
+        0x7A => a.run(C_FOCUS)
+        0x7B => a.run(C_SAVE_AS)
+        _ => {
+            if !ctrl { return false }
+            let id: u32 = match vk {
+                'N' => P_EMPTY
+                'O' => C_OPEN
+                'S' => if shift { C_SAVE_AS } else { C_SAVE }
+                'P' => C_PRINT
+                'Z' => if shift { C_REDO } else { C_UNDO }
+                'Y' => C_REDO
+                'C' | 'X' => C_COPY
+                'V' => C_PASTE
+                'A' => C_ALL
+                'F' | 'H' => C_FIND
+                'W' => C_CLOSE
+                'M' => P_ADD_END
+                0x6B | 0xBB => C_ZOOM_IN
+                0x6D | 0xBD => C_ZOOM_OUT
+                '0' | 0x60 => C_ZOOM_100
+                _ => 0
+            }
+            if id == 0 { return false }
+            a.run(id)
+        }
+    }
+    true
+}

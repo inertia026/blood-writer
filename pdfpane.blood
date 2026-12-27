@@ -1,0 +1,688 @@
+/// The PDF side: the open file, where its pages stand in the window, and the text and things on them.
+/// Places on a page are in points from its top left corner as it is shown, with `y` down.
+namespace writer
+
+/// What the mouse does on a page.
+@derive(Copy, Eq)
+pub enum Hand { Pick, Edit, Type, Shine, Under, Through, Pen, Line, Arrow, Box, Oval, Cover, Crop }
+
+pub const HANDS: [(Hand, u64, str, str); 13] = [
+    (.Pick, I_HAND, "Select", "Drag over text to select it, or click a picture or something you added"),
+    (.Edit, I_TEXT, "Edit text", "Click a line of text to change it"),
+    (.Type, I_INSERT, "Add text", "Click where the new text goes, type, then press Enter"),
+    (.Shine, I_MARKER, "Highlight", "Drag over the words to highlight"),
+    (.Under, I_UNDERLINE, "Underline", "Drag over the words to underline"),
+    (.Through, I_STRIKE, "Strike out", "Drag over the words to strike out"),
+    (.Pen, I_BRUSH, "Pen", "Draw or sign with the mouse"),
+    (.Line, I_RULE, "Line", "Drag from one end to the other"),
+    (.Arrow, I_NEXT, "Arrow", "Drag towards what the arrow points at"),
+    (.Box, I_FRAME, "Box", "Drag from corner to corner"),
+    (.Oval, I_OVAL, "Oval", "Drag from corner to corner"),
+    (.Cover, I_CLEAR, "Erase area", "Drag over what is to go. It is taken out of the file, not only hidden"),
+    (.Crop, I_FIT, "Crop page", "Drag around the part of the page to keep"),
+]
+
+/// What a mouse button held down is doing.
+@derive(Copy, Eq)
+pub enum Act { None, Words, Shift, Size, Draw, Pages }
+
+/// A place among the letters of the file.
+@derive(Copy, Eq)
+pub struct Nib { page: u64 = 0, row: u64 = 0, at: u64 = 0 }
+
+/// Something on a page that can be moved: `own` is 0 for a picture of the file, 1 for something added
+/// and 2 for a mark over text.
+@derive(Copy)
+pub struct Patch { no: u32, own: u32, l: f64, t: f64, r: f64, b: f64 }
+
+/// The lines of a page, each letter of them as text, and the things.
+pub struct PageText { x: u64, rows: Vec<TextRow>, parts: Vec<Vec<str>>, things: Vec<Patch> }
+
+/// The text box open on a page. `row` is the line it changes, none for new text.
+pub struct Quill {
+    page: u64
+    row: Option<u64>
+    x: f64
+    y: f64
+    size: f64
+    colour: u32
+    face: u64
+    old: str
+}
+
+pub struct Pane {
+    f: Folio
+    /// Whether a file is there.
+    on: bool = false
+    path: str = ""
+    /// How often the file had changed when it was last saved.
+    saved: u32 = 0
+    zoom: i32 = 100
+    x: i32 = 0
+    y: i32 = 0
+    page: u64 = 0
+    /// Whether all pages are shown small, to pick and move them.
+    grid: bool = false
+    picks: Vec<u32>
+    anchor: u64 = 0
+    spots: Vec<Rect>
+    full: i32 = 0
+    widest: i32 = 0
+    pics: Vec<(u64, Picture)>
+    leaves: Vec<PageText>
+    hand: Hand = .Pick
+    act: Act = .None
+    a: Nib = Nib {}
+    b: Nib = Nib {}
+    /// The chosen thing: its page and number.
+    thing: Option<(u64, u32)> = .None
+    /// The drag: its page, where it began and where it is.
+    at: u64 = 0
+    from: (f64, f64) = (0.0, 0.0)
+    to: (f64, f64) = (0.0, 0.0)
+    trail: Vec<(f64, f64)>
+    /// Pages dragged in the overview go before this one.
+    drop: Option<u64> = .None
+    quill: Option<Quill> = .None
+    ink: u32 = 0xC00000
+    marker: u32 = 0xFFF176
+    thick: u32 = 2
+    family: str = "Arial"
+    flags: u32 = 0
+    size: f64 = 12.0
+    /// Whether page numbers also say how many pages there are.
+    of_all: bool = false
+    /// The command a file is being chosen for, and what a save writes: pages, ending, one file a page.
+    task: u32 = 0
+    only: Option<Vec<u32>> = .None
+    kind: str = "pdf"
+    many: bool = false
+    /// A locked file waiting for its password.
+    wait: Vec<u8>
+    wait_path: str = ""
+}
+
+pub fn Pane.new() -> Pane { Pane { f: Folio.empty(), picks: [], spots: [], pics: [], leaves: [], trail: [], wait: [] } }
+
+pub fn Pane.dirty(p: Pane) -> bool { p.on && p.f.changes != p.saved }
+
+// ---- Where pages stand -----------------------------------------------------------------------
+
+/// The part of the window pages are in.
+pub fn App.pane_box(a: App) -> Rect { Rect { l: a.left(), t: a.top(), r: a.w - a.px(14), b: a.bottom() } }
+
+/// Dots to a point.
+pub fn App.pane_scale(a: App) -> f64 { a.dpi.to_f64() * a.pf.zoom.to_f64() / 7200.0 }
+
+/// Places the pages, one under the other or many small ones, and keeps scrolling in range.
+pub fn App.lay_pane(mut a: App) {
+    let v = a.pane_box()
+    let n = a.pf.f.leaves.len()
+    let list: Vec<Rect> = []
+    let gap = a.px(16)
+    let y = gap
+    a.pf.widest = 0
+    if a.pf.grid {
+        let (cw, ch) = (a.px(176), a.px(232))
+        let cols = std.num.max((v.w() - gap) / cw, 1)
+        let left = std.num.max((v.w() - cols * cw) / 2, 0)
+        for i in 0..n {
+            let (w, h) = a.pf.f.size(i)
+            let k = std.f64.min(a.px(140).to_f64() / w, a.px(180).to_f64() / h)
+            let (pw, ph) = (std.num.max(near(w * k), 1), std.num.max(near(h * k), 1))
+            let l = left + i.to_i32() % cols * cw + (cw - pw) / 2
+            let t = gap + i.to_i32() / cols * ch + a.px(180) - ph
+            list.push(Rect { l, t, r: l + pw, b: t + ph })
+        }
+        y += (n.to_i32() + cols - 1) / cols * ch
+    } else {
+        let sc = a.pane_scale()
+        for i in 0..n {
+            let (w, h) = a.pf.f.size(i)
+            let (pw, ph) = (std.num.max(near(w * sc), 1), std.num.max(near(h * sc), 1))
+            let l = std.num.max((v.w() - pw) / 2, gap)
+            list.push(Rect { l, t: y, r: l + pw, b: y + ph })
+            y += ph + gap
+            a.pf.widest = std.num.max(a.pf.widest, pw)
+        }
+    }
+    a.pf.spots = move list
+    a.pf.full = y
+    a.keep_pane()
+}
+
+priv fn App.keep_pane(mut a: App) {
+    let v = a.pane_box()
+    a.pf.y = std.num.clamp(a.pf.y, 0, std.num.max(a.pf.full - v.h(), 0))
+    a.pf.x = std.num.clamp(a.pf.x, 0, std.num.max(a.pf.widest + 2 * a.px(16) - v.w(), 0))
+    if a.pf.grid { return }
+    // The page read is the one a third down the window.
+    let line = a.pf.y + v.h() / 3
+    let k: u64 = 0
+    while k + 1 < a.pf.spots.len() && a.pf.spots[k].b < line { k += 1 }
+    a.pf.page = k
+}
+
+pub fn App.scroll_pane(mut a: App, x: i32, y: i32) needs { Win } {
+    a.pf.x = x
+    a.pf.y = y
+    a.keep_pane()
+    a.repaint()
+}
+
+/// A page's place in the window.
+pub fn App.page_spot(a: App, i: u64) -> Rect {
+    let (q, v) = (a.pf.spots[i], a.pane_box())
+    let (dx, dy) = (v.l - a.pf.x, v.t - a.pf.y)
+    Rect { l: q.l + dx, t: q.t + dy, r: q.r + dx, b: q.b + dy }
+}
+
+/// The page under a point of the window.
+pub fn App.page_under(a: App, x: i32, y: i32) -> Option<u64> {
+    if !a.pane_box().has(x, y) { return .None }
+    for i in 0..a.pf.spots.len() { if a.page_spot(i).has(x, y) { return .Some(i) } }
+    .None
+}
+
+/// A point of the window as a place on page `i`.
+pub fn App.on_page(a: App, i: u64, x: i32, y: i32) -> (f64, f64) {
+    let q = a.page_spot(i)
+    let sc = a.pane_scale()
+    ((x - q.l).to_f64() / sc, (y - q.t).to_f64() / sc)
+}
+
+/// A box on page `i` as it is in the window.
+pub fn App.in_window(a: App, i: u64, l: f64, t: f64, r: f64, b: f64) -> Rect {
+    let q = a.page_spot(i)
+    let sc = a.pane_scale()
+    Rect { l: q.l + near(l * sc), t: q.t + near(t * sc), r: q.l + near(r * sc), b: q.t + near(b * sc) }
+}
+
+/// Shows page `i` from its top.
+pub fn App.go_page(mut a: App, i: u64) needs { Win } {
+    if i >= a.pf.spots.len() { return }
+    let q = a.pf.spots[i]
+    if a.pf.grid {
+        let v = a.pane_box()
+        if q.t - a.px(12) < a.pf.y { a.pf.y = q.t - a.px(12) }
+        if q.b + a.px(48) > a.pf.y + v.h() { a.pf.y = q.b + a.px(48) - v.h() }
+        a.pf.page = i
+        a.keep_pane()
+        a.repaint()
+    } else {
+        a.scroll_pane(a.pf.x, q.t - a.px(12))
+        a.pf.page = i
+    }
+}
+
+pub fn App.pane_thumb(a: App) -> (i32, i32) {
+    let v = a.pane_box()
+    if a.pf.full <= v.h() || !a.pf.on { return (0, 0) }
+    let h = std.num.max((v.h().to_i64() * v.h().to_i64() / a.pf.full.to_i64()).to_i32(), a.px(36))
+    (v.t + (a.pf.y.to_i64() * (v.h() - h).to_i64() / (a.pf.full - v.h()).to_i64()).to_i32(), h)
+}
+
+/// Shows all pages small, or goes back to reading.
+pub fn App.show_grid(mut a: App, on: bool) needs { Win, Measure } {
+    if a.pf.grid == on { return }
+    a.end_quill(true)
+    let page = a.pf.page
+    a.pf.grid = on
+    a.pf.thing = .None
+    a.pf.b = a.pf.a
+    if on && a.pf.picks.len() == 0 && a.pf.f.leaves.len() > 0 {
+        a.pf.picks = [page.to_u32()]
+        a.pf.anchor = page
+    }
+    a.pf.x = 0
+    a.lay_pane()
+    a.go_page(page)
+}
+
+pub fn App.zoom_pane(mut a: App, z: i32) needs { Win } {
+    let page = a.pf.page
+    let v = a.pane_box()
+    // The place in the middle of the window stays there.
+    let part = if page < a.pf.spots.len() { (a.pf.y + v.h() / 2 - a.pf.spots[page].t).to_f64() / a.pf.spots[page].h().to_f64() } else { 0.0 }
+    let side = if a.pf.widest > 0 { (a.pf.x + v.w() / 2).to_f64() / std.num.max(a.pf.widest + 2 * a.px(16), v.w()).to_f64() } else { 0.5 }
+    a.pf.zoom = std.num.clamp(z, 25, 400)
+    a.lay_pane()
+    if page < a.pf.spots.len() && !a.pf.grid {
+        let y = a.pf.spots[page].t + near(part * a.pf.spots[page].h().to_f64()) - v.h() / 2
+        let x = near(side * std.num.max(a.pf.widest + 2 * a.px(16), v.w()).to_f64()) - v.w() / 2
+        a.scroll_pane(x, y)
+    }
+    a.repaint()
+}
+
+// ---- Text and things -------------------------------------------------------------------------
+
+/// The place of a page's lines in the list, reading them first when they are not there.
+pub fn App.leaf_of(mut a: App, i: u64) -> u64 needs { Measure } {
+    let x = a.pf.f.leaves[i].x
+    for k in 0..a.pf.leaves.len() { if a.pf.leaves[k].x == x { return k } }
+    a.pf.f.read(mut a.l.fonts, i)
+    let rows = a.pf.f.rows(i)
+    let parts: Vec<Vec<str>> = []
+    for r in rows {
+        let list: Vec<str> = []
+        for g in r.letters {
+            let s = ""
+            a.pf.f.say_letter(g, mut s)
+            list.push(move s)
+        }
+        parts.push(move list)
+    }
+    let m = a.pf.f.shown(i, 1.0)
+    let things: Vec<Patch> = []
+    for q in a.pf.f.a.things {
+        let (p, e) = (m.at(q.l, q.b), m.at(q.r, q.t))
+        things.push(Patch { no: q.no, own: q.own, l: std.f64.min(p.0, e.0), t: std.f64.min(p.1, e.1), r: std.f64.max(p.0, e.0), b: std.f64.max(p.1, e.1) })
+    }
+    if a.pf.leaves.len() > 60 { a.pf.leaves = [] }
+    a.pf.leaves.push(PageText { x, rows: move rows, parts: move parts, things: move things })
+    a.pf.leaves.len() - 1
+}
+
+/// Along the line and across it, for a place on the page.
+priv fn TextRow.along(r: TextRow, x: f64, y: f64) -> f64 { x * r.dx + y * r.dy }
+
+/// The box around letters `from` to `to` of a line, from `up` above its foot to `down` below, in sizes.
+pub fn TextRow.box(r: TextRow, from: u64, to: u64, up: f64, down: f64) -> (f64, f64, f64, f64) {
+    let (o, n) = ((1000000000.0, 1000000000.0, -1000000000.0, -1000000000.0), r.letters.len())
+    if n == 0 { return (r.l, r.t, r.r, r.b) }
+    let a = if from < n { r.letters[from].a } else { r.letters[n - 1].b }
+    let b = if to > from { r.letters[std.num.min(to, n) - 1].b } else { a }
+    let v = r.oy * r.dx - r.ox * r.dy
+    for c in [(a, v - r.size * up), (b, v - r.size * up), (a, v + r.size * down), (b, v + r.size * down)] {
+        let (x, y) = (c.0 * r.dx - c.1 * r.dy, c.0 * r.dy + c.1 * r.dx)
+        o = (std.f64.min(o.0, x), std.f64.min(o.1, y), std.f64.max(o.2, x), std.f64.max(o.3, y))
+    }
+    o
+}
+
+/// The line at a place on the page, or with `loose` the nearest one.
+pub fn PageText.row_at(l: PageText, x: f64, y: f64, loose: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = 1000000000.0f64
+    for i in 0..l.rows.len() {
+        let r = l.rows[i]
+        let dx = std.f64.max(std.f64.max(r.l - x, x - r.r), 0.0)
+        let dy = std.f64.max(std.f64.max(r.t - y, y - r.b), 0.0)
+        // Down counts more than across, so the end of a line belongs to that line.
+        let d = dx + dy * 4.0
+        if d < least {
+            least = d
+            best = .Some(i)
+        }
+    }
+    if loose || least <= 1.5 { best } else { .None }
+}
+
+/// Between which letters of line `row` a place is.
+pub fn PageText.letter_at(l: PageText, row: u64, x: f64, y: f64) -> u64 {
+    let r = l.rows[row]
+    let v = r.along(x, y)
+    let k: u64 = 0
+    while k < r.letters.len() && (r.letters[k].a + r.letters[k].b) / 2.0 < v { k += 1 }
+    k
+}
+
+/// The topmost thing at a place that `own` allows: 1 for something added, 2 for marks, 0 for pictures.
+pub fn PageText.thing_at(l: PageText, x: f64, y: f64, own: u32) -> Option<Patch> {
+    let i = l.things.len()
+    while i > 0 {
+        i -= 1
+        let q = l.things[i]
+        if q.own == own && x >= q.l - 2.0 && x <= q.r + 2.0 && y >= q.t - 2.0 && y <= q.b + 2.0 { return .Some(q) }
+    }
+    .None
+}
+
+pub fn Nib.before(a: Nib, b: Nib) -> bool { a.page < b.page || (a.page == b.page && (a.row < b.row || (a.row == b.row && a.at < b.at))) }
+
+/// The selected letters in order, or nothing.
+pub fn Pane.span(p: Pane) -> Option<(Nib, Nib)> { if p.a == p.b { .None } else if p.a.before(p.b) { .Some((p.a, p.b)) } else { .Some((p.b, p.a)) } }
+
+/// The selected part of line `row` of page `i`: from and to which letter.
+pub fn PageText.part_of(l: PageText, s: (Nib, Nib), i: u64, row: u64) -> (u64, u64) {
+    let n = l.rows[row].letters.len()
+    let (lo, hi) = (Nib { page: i, row, at: 0 }, Nib { page: i, row, at: n })
+    let from = if s.0.before(lo) { 0 } else if hi.before(s.0) { n } else { s.0.at }
+    let to = if hi.before(s.1) { n } else if s.1.before(lo) { 0 } else { s.1.at }
+    if to > from { (std.num.min(from, n), std.num.min(to, n)) } else { (0, 0) }
+}
+
+/// Whether line `n` stands on the same height as the one before it, to its right.
+priv fn PageText.beside(l: PageText, n: u64) -> bool {
+    let (p, q) = (l.rows[n - 1], l.rows[n])
+    p.dx == q.dx && std.f64.abs((p.oy * p.dx - p.ox * p.dy) - (q.oy * q.dx - q.ox * q.dy)) < 0.4 * std.f64.min(p.size, q.size) && q.letters[0].a >= p.letters[p.letters.len() - 1].b - 1.0
+}
+
+/// The selected text, line by line.
+pub fn App.pane_words(mut a: App) -> str needs { Measure } {
+    let out = ""
+    let .Some(s) = a.pf.span() else { return out }
+    for i in s.0.page..s.1.page + 1 {
+        let k = a.leaf_of(i)
+        let first = true
+        for r in 0..a.pf.leaves[k].rows.len() {
+            let (from, to) = a.pf.leaves[k].part_of(s, i, r)
+            if to <= from { continue }
+            if out != "" { out.push(if !first && r > 0 && a.pf.leaves[k].beside(r) { "\t" } else { "\r\n" }) }
+            first = false
+            for g in from..to { out.push(a.pf.leaves[k].parts[r][g]) }
+        }
+    }
+    out
+}
+
+/// All the text of a page. With `flow` lines that run on become one paragraph.
+pub fn App.page_text(mut a: App, i: u64, flow: bool) -> str needs { Measure } {
+    let k = a.leaf_of(i)
+    let out = ""
+    let far = 0.0f64
+    for r in a.pf.leaves[k].rows { far = std.f64.max(far, r.r) }
+    for n in 0..a.pf.leaves[k].rows.len() {
+        let q = a.pf.leaves[k].rows[n]
+        if n > 0 {
+            let p = a.pf.leaves[k].rows[n - 1]
+            let step = q.oy - p.oy
+            let runs = flow && p.dx == 1.0 && q.dx == 1.0 && step > 0.0 && step < 1.8 * p.size && std.f64.abs(p.size - q.size) < 0.6 && p.r > far - 6.0 * p.size && std.f64.abs(q.l - p.l) < 3.0 * p.size
+            if a.pf.leaves[k].beside(n) { out.push("\t") } else if runs { if !out.ends_with(" ") && !out.ends_with("-") { out.push(" ") } } else {
+                out.push("\n")
+                if step > 2.2 * std.f64.max(p.size, q.size) { out.push("\n") }
+            }
+        }
+        out.push(q.text.replace("\u{FFFD}", ""))
+    }
+    out
+}
+
+/// Where `what` stands in line `row`: pairs of letters, from and to.
+pub fn PageText.find_in(l: PageText, row: u64, what: [u16], exact: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let units: Vec<u16> = []
+    let of: Vec<u64> = []
+    for g in 0..l.parts[row].len() {
+        for c in to16(l.parts[row][g]) {
+            units.push(if exact { c } else { fold(c) })
+            of.push(g)
+        }
+    }
+    let n = what.len()
+    if n == 0 { return out }
+    let i: u64 = 0
+    while i + n <= units.len() {
+        let same = true
+        let k: u64 = 0
+        while k < n && same {
+            if units[i + k] != (if exact { what[k] } else { fold(what[k]) }) { same = false }
+            k += 1
+        }
+        if same {
+            out.push((of[i], of[i + n - 1] + 1))
+            i += n
+        } else { i += 1 }
+    }
+    out
+}
+
+// ---- Drawing ---------------------------------------------------------------------------------
+
+/// The drawn page `i` in the wanted size: its place among the kept pictures.
+priv fn App.page_pic(mut a: App, i: u64, w: i32, h: i32) -> Option<u64> {
+    let x = a.pf.f.leaves[i].x
+    for k in 0..a.pf.pics.len() { if a.pf.pics[k].0 == x && a.pf.pics[k].1.w == w && a.pf.pics[k].1.h == h { return .Some(k) } }
+    .None
+}
+
+pub fn App.draw_pane(mut a: App) needs { Win, Measure } {
+    let t = a.theme()
+    let v = a.pane_box()
+    a.cv.fill(Rect { l: a.left(), t: a.top(), r: a.w, b: a.bottom() }, if a.desk == NO_COLOR { t.desk } else { a.desk })
+    if !a.pf.on {
+        a.draw_welcome(v)
+        return
+    }
+    let old = a.cv.limit(v)
+    let begun = Win.ticks()
+    let (late, drawn) = (false, false)
+    for i in 0..a.pf.spots.len() {
+        let q = a.page_spot(i)
+        if q.b + a.px(40) < v.t || q.t > v.b { continue }
+        a.cv.shadow(q, 0, a.px(8), 46)
+        a.cv.fill(q, 0xFFFFFF)
+        let (w, h) = (q.w(), q.h())
+        let at = a.page_pic(i, w, h)
+        if at is .None && (!drawn || Win.ticks() - begun < 60) {
+            // Pages drawn before are kept, up to a limit.
+            let sum: i64 = 0
+            for p in a.pf.pics { sum += p.1.w.to_i64() * p.1.h.to_i64() }
+            if sum > 30000000 { a.pf.pics = [] }
+            let p = a.pf.f.draw(mut a.l.fonts, i, w, h)
+            a.pf.pics.push((a.pf.f.leaves[i].x, move p))
+            at = .Some(a.pf.pics.len() - 1)
+            drawn = true
+        }
+        if at is .Some(k) { a.cv.picture(q.l, q.t, a.pf.pics[k].1) } else { late = true }
+        if a.pf.grid { a.draw_small(i, q) } else { a.draw_over(i, q) }
+    }
+    if a.pf.grid && a.pf.act == Act.Pages && a.pf.drop is .Some(d) {
+        // Where dragged pages would go.
+        let n = a.pf.spots.len()
+        let q = a.page_spot(if d < n { d } else { n - 1 })
+        let x = if d < n { (q.l + q.r) / 2 - a.px(88) } else { (q.l + q.r) / 2 + a.px(88) }
+        a.cv.round(Rect { l: x - a.px(2), t: q.b - a.px(180), r: x + a.px(2), b: q.b + a.px(24) }, a.px(2), t.accent, t.accent2)
+    }
+    a.cv.clip = old
+    let th = a.pane_thumb()
+    if th.1 > 0 { a.cv.round(Rect { l: a.w - a.px(11), t: th.0, r: a.w - a.px(3), b: th.0 + th.1 }, a.px(4), t.dim, t.dim) }
+    if late { let _ = Win.set_timer(a.hwnd, 8, 10, 0) }
+}
+
+/// What is shown while no file is open.
+priv fn App.draw_welcome(mut a: App, v: Rect) needs { Measure } {
+    let t = a.theme()
+    let q = a.welcome_box()
+    if v.w() < a.px(200) { return }
+    a.cv.shadow(q, a.px(10), a.px(14), 40)
+    a.cv.round(q, a.px(10), t.card, t.card)
+    a.cv.ring(q, a.px(10), 1.0, t.edge)
+    a.icon(I_PDF, Rect { t: q.t + a.px(22), b: q.t + a.px(86), ..q }, a.px(54))
+    a.label(Rect { t: q.t + a.px(94), b: q.t + a.px(124), ..q }, 18, true, 1, "Open a PDF", t.ink)
+    a.label(Rect { t: q.t + a.px(124), b: q.t + a.px(148), ..q }, 13, false, 1, "Click here, or drop a file on the window", t.dim)
+}
+
+pub fn App.welcome_box(a: App) -> Rect {
+    let v = a.pane_box()
+    let (x, y) = ((v.l + v.r) / 2, (v.t + v.b) / 2)
+    let w = std.num.min(a.px(170), v.w() / 2 - a.px(8))
+    Rect { l: x - w, t: y - a.px(86), r: x + w, b: y + a.px(86) }
+}
+
+/// A small page's number and whether it is chosen.
+priv fn App.draw_small(mut a: App, i: u64, q: Rect) needs { Measure } {
+    let t = a.theme()
+    let on = a.pf.picks.contains(i.to_u32())
+    if on { a.cv.ring(q.pad(-a.px(4)), a.px(3), a.px(3).to_f64(), t.accent) } else { a.cv.frame(q, 1, t.edge) }
+    let n = i + 1
+    let s = "$n"
+    let m = (q.l + q.r) / 2
+    let b = Rect { l: m - a.px(22), t: q.b + a.px(9), r: m + a.px(22), b: q.b + a.px(29) }
+    if on { a.cv.round(b, a.px(10), t.accent, t.accent) }
+    a.label(b, 12, on, 1, s, if on { 0xFFFFFF } else if is_dark(if a.desk == NO_COLOR { t.desk } else { a.desk }) { 0xE8EAF0 } else { t.dim })
+}
+
+/// The selection, the chosen thing and what is being drawn, over page `i`.
+priv fn App.draw_over(mut a: App, i: u64, q: Rect) needs { Win, Measure } {
+    let t = a.theme()
+    if a.pf.span() is .Some(s) && i >= s.0.page && i <= s.1.page {
+        let k = a.leaf_of(i)
+        for r in 0..a.pf.leaves[k].rows.len() {
+            let (from, to) = a.pf.leaves[k].part_of(s, i, r)
+            if to <= from { continue }
+            let z = a.pf.leaves[k].rows[r].box(from, to, 0.95, 0.25)
+            let b = a.in_window(i, z.0, z.1, z.2, z.3)
+            a.cv.tint(b, 0x3B82F6, 90)
+        }
+    }
+    if a.pf.thing is .Some(g) && g.0 == i && a.chosen_thing() is .Some(p) {
+        let z = a.dragged(p)
+        let b = a.in_window(i, z.0, z.1, z.2, z.3)
+        a.cv.frame(b.pad(-2), 2, t.accent)
+        let h = a.px(5)
+        a.cv.round(Rect { l: b.r - h, t: b.b - h, r: b.r + h, b: b.b + h }, h, 0xFFFFFF, 0xFFFFFF)
+        a.cv.ring(Rect { l: b.r - h, t: b.b - h, r: b.r + h, b: b.b + h }, h, 2.0, t.accent)
+    }
+    if a.pf.hand == Hand.Edit && a.pf.quill is .None && a.dialog.ask == Ask.None && q.has(a.mouse.x, a.mouse.y) {
+        // The line that a click would open.
+        let p = a.on_page(i, a.mouse.x, a.mouse.y)
+        let k = a.leaf_of(i)
+        if a.pf.leaves[k].row_at(p.0, p.1, false) is .Some(r) {
+            let row = a.pf.leaves[k].rows[r]
+            let b = a.in_window(i, row.l, row.t, row.r, row.b).pad(-a.px(3))
+            a.cv.ring(b, a.px(3), 1.5, if row.fixed { t.dim } else { t.accent })
+        }
+    }
+    if a.pf.act == Act.Draw && a.pf.at == i { a.draw_drag(i) }
+    if a.pf.quill is .Some(z) && z.page == i { a.draw_quill() }
+}
+
+/// The chosen thing as it is on its page now.
+pub fn App.chosen_thing(mut a: App) -> Option<Patch> needs { Measure } {
+    let .Some(g) = a.pf.thing else { return .None }
+    if g.0 >= a.pf.f.leaves.len() { return .None }
+    let k = a.leaf_of(g.0)
+    for q in a.pf.leaves[k].things { if q.no == g.1 { return .Some(q) } }
+    .None
+}
+
+/// The box of a thing while it is moved or sized.
+pub fn App.dragged(a: App, q: Patch) -> (f64, f64, f64, f64) {
+    let (dx, dy) = (a.pf.to.0 - a.pf.from.0, a.pf.to.1 - a.pf.from.1)
+    if a.pf.act == Act.Shift { return (q.l + dx, q.t + dy, q.r + dx, q.b + dy) }
+    if a.pf.act != Act.Size { return (q.l, q.t, q.r, q.b) }
+    let (w, h) = (std.f64.max(q.r - q.l, 0.5), std.f64.max(q.b - q.t, 0.5))
+    // Both sides keep their share.
+    let k = std.f64.max(std.f64.max((w + dx) / w, (h + dy) / h), 0.05)
+    (q.l, q.t, q.l + w * k, q.t + h * k)
+}
+
+/// A slanting line in the window.
+priv fn App.slant(mut a: App, p: (f64, f64), q: (f64, f64), wide: f64, colour: u32) {
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1)
+    let n = std.num.max(near(std.f64.hypot(dx, dy)), 1)
+    let w = std.num.max(near(wide), 1)
+    for k in 0..n + 1 {
+        let f = k.to_f64() / n.to_f64()
+        let (x, y) = (near(p.0 + dx * f) - w / 2, near(p.1 + dy * f) - w / 2)
+        a.cv.fill(Rect { l: x, t: y, r: x + w, b: y + w }, colour)
+    }
+}
+
+/// The drag of a drawing tool, before it becomes part of the page.
+priv fn App.draw_drag(mut a: App, i: u64) {
+    let t = a.theme()
+    let (p, q) = (a.pf.from, a.pf.to)
+    let b = a.in_window(i, std.f64.min(p.0, q.0), std.f64.min(p.1, q.1), std.f64.max(p.0, q.0), std.f64.max(p.1, q.1))
+    let sc = a.pane_scale()
+    let z = a.page_spot(i)
+    let wide = a.pf.thick.to_f64() * sc
+    let ink = a.pf.ink
+    match a.pf.hand {
+        .Pen => {
+            for k in 1..a.pf.trail.len() {
+                let (u, w) = (a.pf.trail[k - 1], a.pf.trail[k])
+                a.slant((z.l.to_f64() + u.0 * sc, z.t.to_f64() + u.1 * sc), (z.l.to_f64() + w.0 * sc, z.t.to_f64() + w.1 * sc), wide, ink)
+            }
+        }
+        .Line | .Arrow => {
+            for s in arrow_lines(p, q, a.pf.thick.to_f64(), a.pf.hand == Hand.Arrow) { a.slant((z.l.to_f64() + s.0 * sc, z.t.to_f64() + s.1 * sc), (z.l.to_f64() + s.2 * sc, z.t.to_f64() + s.3 * sc), wide, ink) }
+        }
+        .Oval => {
+            let (cx, cy, rx, ry) = ((b.l + b.r).to_f64() / 2.0, (b.t + b.b).to_f64() / 2.0, b.w().to_f64() / 2.0, b.h().to_f64() / 2.0)
+            let was = (cx + rx, cy)
+            for k in 1..49i32 {
+                let g = k.to_f64() * 0.1308996938995747
+                let now = (cx + rx * std.f64.cos(g), cy + ry * std.f64.sin(g))
+                a.slant(was, now, wide, ink)
+                was = now
+            }
+        }
+        .Box => a.cv.frame(b.pad(-std.num.max(near(wide / 2.0), 0)), std.num.max(near(wide), 1), ink)
+        .Shine | .Under | .Through => a.cv.tint(b, a.pf.marker, 110)
+        _ => {
+            a.cv.tint(b, t.accent, 40)
+            a.cv.frame(b, std.num.max(a.px(1), 1), t.accent)
+        }
+    }
+}
+
+/// The lines of an arrow or a plain line, in points.
+pub fn arrow_lines(p: (f64, f64), q: (f64, f64), wide: f64, head: bool) -> Vec<(f64, f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64, f64)> = [(p.0, p.1, q.0, q.1)]
+    let n = std.f64.hypot(q.0 - p.0, q.1 - p.1)
+    if !head || n < 0.5 { return out }
+    let (dx, dy) = ((q.0 - p.0) / n, (q.1 - p.1) / n)
+    let s = std.f64.min(6.0 + wide * 3.0, n)
+    for k in [0.5f64, -0.5f64] { out.push((q.0, q.1, q.0 - s * (dx + dy * k), q.1 - s * (dy - dx * k))) }
+    out
+}
+
+// ---- The text box on a page ------------------------------------------------------------------
+
+/// The box in the window, and the size of its letters in dots.
+pub fn App.quill_box(mut a: App) -> (Rect, f64) needs { Measure } {
+    let .Some(z) = a.pf.quill else { return (Rect {}, 10.0) }
+    let (page, x, y, face, size) = (z.page, z.x, z.y, z.face, z.size)
+    let px = std.f64.max(size * a.pane_scale(), 3.0)
+    let q = a.page_spot(page)
+    let sc = a.pane_scale()
+    let (up, down) = a.l.fonts.vertical(face)
+    let s = from16(a.fields[F_SPOT.to_u64()].t)
+    let w = a.l.fonts.wide(face, px, s)
+    let (l, t) = (q.l + near(x * sc), q.t + near(y * sc))
+    (Rect { l: l - a.px(4), t: t - a.px(3), r: l + std.num.max(near(w), a.px(24)) + a.px(8), b: t + near((up + down) * px) + a.px(3) }, px)
+}
+
+priv fn App.draw_quill(mut a: App) needs { Measure } {
+    let (q, px) = a.quill_box()
+    let .Some(z) = a.pf.quill else { return }
+    let (face, colour) = (z.face, z.colour)
+    let t = a.theme()
+    a.cv.fill(q, if is_dark(colour) { 0xFFFFFF } else { 0x404652 })
+    a.cv.ring(q.pad(-a.px(1)), a.px(3), 2.0, t.accent)
+    let i = F_SPOT.to_u64()
+    let (up, _) = a.l.fonts.vertical(face)
+    let x = q.l + a.px(4)
+    let foot = q.t + a.px(3) + near(up * px)
+    let (lo, hi) = (std.num.min(a.fields[i].at, a.fields[i].from), std.num.max(a.fields[i].at, a.fields[i].from))
+    let (s, before, start, stop) = (from16(a.fields[i].t), a.fields[i].upto(a.fields[i].at), a.fields[i].upto(lo), a.fields[i].upto(hi))
+    if lo != hi {
+        let (x0, x1) = (near(a.l.fonts.wide(face, px, start)), near(a.l.fonts.wide(face, px, stop)))
+        a.cv.fill(Rect { l: x + x0, t: q.t + a.px(2), r: x + x1, b: q.b - a.px(2) }, mix(0xFFFFFF, 0x3B82F6, 90))
+    }
+    let _ = a.l.fonts.text(mut a.cv, face, px, x, foot, 100000, s, colour)
+    if a.caret_on {
+        let at = x + near(a.l.fonts.wide(face, px, before))
+        a.cv.fill(Rect { l: at, t: q.t + a.px(2), r: at + std.num.max(a.px(1), 1), b: q.b - a.px(2) }, if is_dark(colour) { 0 } else { 0xFFFFFF })
+    }
+}
+
+/// Which letter of the box a click is before.
+pub fn App.quill_hit(mut a: App, x: i32) -> u64 needs { Measure } {
+    let (q, px) = a.quill_box()
+    let .Some(z) = a.pf.quill else { return 0 }
+    let face = z.face
+    let i = F_SPOT.to_u64()
+    let at = (q.l + a.px(4)).to_f64()
+    let k: u64 = 0
+    while k < a.fields[i].t.len() {
+        let w = a.l.fonts.advance(face, a.fields[i].t[k].to_u32()) * px
+        if at + w / 2.0 > x.to_f64() { break }
+        at += w
+        k += 1
+    }
+    k
+}
