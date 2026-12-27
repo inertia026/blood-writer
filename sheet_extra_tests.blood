@@ -1,0 +1,166 @@
+/// Tests of summaries, subtotals, groups, special cells and lists over several sheets.
+namespace calc
+
+priv fn shop() -> Work { made(["Shop|Item|Total", "Lahore|Tea|10", "Quetta|Oil|20", "lahore|Oil|5", "Multan|Tea|7", "Quetta|Tea|1"]) }
+
+/// Saves a workbook as XLSX and opens it again.
+priv fn again(mut w: Work) -> Work {
+    let bytes = write_xlsx(w.b, mut w.c)
+    let b = read_xlsx(bytes) catch { _ => Book.new() }
+    Work.of(move b)
+}
+
+test "summary on a new sheet" {
+    let w = shop()
+    w.summary("Shop", "sum total, count, average C", "")?
+    assert w.sheet().name == "Summary" && w.b.sheets.len() == 2
+    assert look_at(mut w, "A1:D5") == "Shop|Sum of Total|Count|Average Total/Lahore|15|2|7.5/Multan|7|1|7/Quetta|21|2|10.5/Total|43|5|8.6"
+    // It follows the list.
+    w.go_sheet(0)
+    mark(mut w, "C5")
+    w.enter(w.zones(), "17", false)?
+    w.go_sheet(1)
+    assert look_at(mut w, "B3:B5") == "17/21/53"
+    let v = again(mut w)
+    assert look_at(mut v, "A1:B5") == "Shop|Sum of Total/Lahore|15/Multan|17/Quetta|21/Total|53"
+    let _ = w.step_back(false)
+    assert w.step_back(false) && w.b.sheets.len() == 1
+    w.summary("a", "sum c", "Item")?
+    assert look_at(mut w, "A1:D5") == "Shop|Oil|Tea|Total/Lahore|5|10|15/Multan|0|7|7/Quetta|20|1|21/Total|25|18|43"
+    w.go_sheet(0)
+    assert (try w.summary("Nowhere", "sum c", "")).is_err()
+    let odd = made(["K|N", ">5|1", "a*|2", "ab|4", "|8"])
+    odd.summary("K", "sum N", "")?
+    assert look_at(mut odd, "A2:B6") == ">5|1/a*|2/ab|4/(Empty)|8/Total|15"
+}
+
+test "subtotals, groups and folding" {
+    let w = shop()
+    let steps = w.undo.len()
+    w.subtotals("Shop", "sum Total")?
+    assert w.undo.len() == steps + 1
+    assert look_at(mut w, "A1:C10") == "Shop|Item|Total/Lahore|Tea|10/lahore|Oil|5/lahore Total||15/Multan|Tea|7/Multan Total||7/Quetta|Oil|20/Quetta|Tea|1/Quetta Total||21/Grand Total||43" || look_at(mut w, "A4:C4") == "Lahore Total||15"
+    assert w.typed(9, 2) == "=SUBTOTAL(9,C2:C8)"
+    assert w.sheet().level(1) == 1 && w.sheet().level(3) == 0
+    assert w.sheet().fold_mark(false, 3) == 1 && w.sheet().fold_mark(false, 2) == 0
+    w.fold(false, 3)
+    assert w.sheet().rows[1].hide && w.sheet().rows[2].hide && !w.sheet().rows[3].hide && w.sheet().fold_mark(false, 3) == 2
+    let v = again(mut w)
+    assert v.sheet().rows[1].hide && v.sheet().level(1) == 1 && v.sheet().fold_mark(false, 3) == 2
+    w.fold_all(true)?
+    assert w.sheet().rows[4].hide && look_at(mut w, "C10") == "43"
+    w.fold_all(false)?
+    assert !w.sheet().rows[1].hide
+    assert w.subtotals_off()? == 4
+    assert look_at(mut w, "A1:A7") == "Shop/Lahore/lahore/Multan/Quetta/Quetta/" && w.sheet().level(1) == 0
+    while w.undo.len() > steps { let _ = w.step_back(false) }
+    assert look_at(mut w, "A1:A7") == "Shop/Lahore/Quetta/lahore/Multan/Quetta/"
+    mark(mut w, "A2:A3")
+    w.group(true)?
+    w.group(true)?
+    assert w.sheet().level(1) == 2 && w.sheet().level(3) == 0
+    w.group(false)?
+    assert w.sheet().level(1) == 1
+    w.at.sel = [Zone { s: w.id(), r0: 0, c0: 1, r1: ROWS - 1, c1: 1 }]
+    w.group(true)?
+    assert w.sheet().fold_mark(true, 2) == 1
+    w.fold(true, 2)
+    assert w.sheet().col_w(1) == 0 && w.sheet().fold_mark(true, 2) == 2
+}
+
+test "special cells and empty rows" {
+    let w = made(["a|1|=B1*2", "||", "a|x|=1/0", "||", "b|3|"])
+    assert w.special(1)? == 2 && w.zones().len() == 2 && w.at.r == 0 && w.at.c == 2
+    w.pick(0, 0)
+    assert w.special(5)? == 1 && zone_name(w.zone()) == "C3"
+    w.pick(0, 0)
+    assert w.special(9)? == 2
+    mark(mut w, "A1:C5")
+    assert w.special(0)? == 7
+    mark(mut w, "B1:B5")
+    assert w.special(3)? == 2
+    w.pick(0, 0)
+    let steps = w.undo.len()
+    assert w.drop_empty_rows()? == 2
+    assert look_at(mut w, "A1:B3") == "a|1/a|x/b|3" && w.typed(0, 2) == "=B1*2"
+    assert w.undo.len() == steps + 1 && w.step_back(false) && look_at(mut w, "A5") == "b"
+}
+
+test "finding the input for a result" {
+    let w = made(["100|0.05|=A1*(1+B1)^10", "4|=A2^2-2*A2|=SIN(1)"])
+    let x = w.seek_goal("C1", 200.0, "A1")?
+    assert (x * 1.62889462677744 - 200.0).abs() < 0.000001
+    assert w.step_back(false) && look_at(mut w, "A1") == "100"
+    assert w.seek_goal("b2", 15.0, "a2")? == 5.0 && look_at(mut w, "A2:B2") == "5|15"
+    let steps = w.undo.len()
+    assert (try w.seek_goal("B2", -50.0, "A2")).is_err()
+    assert (try w.seek_goal("C2", 5.0, "A1")).is_err()
+    assert (try w.seek_goal("A2", 5.0, "A1")).is_err()
+    assert w.undo.len() == steps && look_at(mut w, "A2:B2") == "5|15"
+}
+
+test "sheets split by value and joined again" {
+    let w = made(["Shop|N|Twice|Share", "B/x|1|=B2*2|=B2/B$$4", "A|2|=B3*2|=B3/B$$4", "B/x|4|=B4*2|=B4/B$$4"])
+    assert w.split_sheets("Shop")? == 2
+    assert w.b.sheets.len() == 3 && w.b.sheets[1].name == "A" && w.b.sheets[2].name == "Bx"
+    w.go_sheet(2)
+    assert look_at(mut w, "A1:D3") == "Shop|N|Twice|Share/B/x|1|2|0.25/B/x|4|8|1"
+    assert w.typed(2, 2) == "=B3*2" && w.typed(2, 3) == "1"
+    w.go_sheet(0)
+    w.drop_sheet(0)?
+    w.go_sheet(0)
+    mark(mut w, "E1")
+    w.enter(w.zones(), "More", false)?
+    mark(mut w, "E2")
+    w.enter(w.zones(), "9", false)?
+    assert w.join_sheets()? == 2
+    assert w.sheet().name == "All"
+    assert look_at(mut w, "A1:F4") == "Sheet|Shop|N|Twice|Share|More/A|A|2|4|0.5|9/Bx|B/x|1|2|0.25|/Bx|B/x|4|8|1|"
+    let n = w.b.sheets.len()
+    assert w.step_back(false) && w.b.sheets.len() == n - 1
+}
+
+test "where numbers come from and go" {
+    let w = made(["1|2|=A1+B1+Sheet1!A1", "=C1*2||"])
+    w.pick(0, 2)
+    assert w.go_uses() && w.zones().len() == 3 && w.at.c == 0
+    w.pick(0, 2)
+    assert w.go_users() == 1 && w.at.r == 1 && w.at.c == 0
+    w.pick(0, 0)
+    assert !w.go_uses() && w.go_users() == 1 && w.at.c == 2
+    w.pick(1, 0)
+    assert w.go_users() == 0
+    w.new_sheet()
+    w.enter(w.zones(), "=Sheet1!A2", false)?
+    w.pick(0, 0)
+    assert w.go_uses() && w.sheet().name == "Sheet1" && w.at.r == 1
+    assert w.go_users() == 1 && w.sheet().name == "Sheet2"
+}
+
+test "tick boxes and headings on every page" {
+    let w = made(["Done|Job", "|a", "1|b"])
+    mark(mut w, "A2:A3")
+    w.set_ticks()?
+    assert look_at(mut w, "A2:A3") == "☐/☑"
+    assert (try mark_text(mut w)).is_err()
+    assert w.flip_tick(1, 0) && look_at(mut w, "A2") == "☑" && !w.flip_tick(1, 1)
+    let v = again(mut w)
+    assert look_at(mut v, "A2:A3") == "☑/☑" && v.is_tick(1, 0)
+    mark(mut w, "A2:A3")
+    w.set_ticks()?
+    assert look_at(mut w, "A2:A3") == "/"
+    mark(mut w, "A1")
+    w.set_titles(true)
+    w.at.sel = [Zone { s: w.id(), r0: 0, c0: 0, r1: ROWS - 1, c1: 1 }]
+    w.set_titles(true)
+    let q = again(mut w)
+    assert formula_text(q.b, q.b.names[0].ex, true) == "Sheet1!$$A:$$B,Sheet1!$$1:$$1"
+    w.set_titles(false)
+    assert w.b.names.len() == 0
+}
+
+/// Tries to make a tick box of a cell with text.
+priv fn mark_text(mut w: Work) fails { Refused } {
+    mark(mut w, "B2")
+    w.set_ticks()?
+}

@@ -295,11 +295,23 @@ pub fn Work.guard(w: Work, z: Zone) fails { Refused } {
     }
 }
 
-/// `what` has a bit for each of 1 contents, 2 looks.
+/// `what` has a bit for each of 1 contents, 2 looks, 4 notes, links and rules.
 pub fn Work.clear(mut w: Work, what: u32) fails { Refused } {
     let l = w.zones()
     for z in l { if what & 1 != 0 { w.guard(z)? } }
     w.begin()
+    if what & 4 != 0 {
+        // Everything beside the cells goes too.
+        let cut: Vec<Zone> = []
+        for z in l { cut.append_move(w.on_show(z)) }
+        let f = w.frame()
+        f.unrule(cut, true, true)
+        for z in cut {
+            f.notes.retain(|n| !z.has(n.r, n.c))
+            f.links.retain(|k| !k.zone.meets(z))
+        }
+        w.act(.Frame([move f]))
+    }
     for z0 in l { for z in w.on_show(z0) {
         if what & 2 != 0 && (z.all_rows() || z.all_cols()) { w.dress_zone(z, .Like(Look {}))? }
         w.wipe(z, what)
@@ -421,6 +433,8 @@ pub fn Work.enter(mut w: Work, l: Vec<Zone>, t: str, block: bool) fails { Fault,
                     let m = w.sheet().block(r, c)
                     if m.r0 != r || m.c0 != c { continue }
                 }
+                // Rows a filter hides must not change unseen.
+                if z.r1 > z.r0 && w.sheet().sifted(r) { continue }
                 let look = w.sheet().look_at(r, c)
                 let q = Slot { col: c, look }
                 match first {
@@ -459,6 +473,11 @@ pub fn Work.enter(mut w: Work, l: Vec<Zone>, t: str, block: bool) fails { Fault,
         }
     }
     w.act(.Cells { s, l: move out })
+    if l.len() == 1 && l[0].one() && (w.b.tables.len() > 0 || w.sheet().filter is .Some(_)) {
+        w.b.age += 1
+        w.c.begin(w.b)
+        w.reach_down(r0, c0)
+    }
     w.done()
 }
 
@@ -498,26 +517,42 @@ priv fn moved_frame(mut s: Sheet, m: Move, mut any: bool) {
     for z in s.merges { if zone_moved(z, m) is .Some(q) { if !q.one() { l.push(q) } } }
     s.merges = move l
     if s.filter is .Some(f) {
-        let to = zone_moved(f.zone, m)
+        let (to, was) = (zone_moved(f.zone, m), f.zone)
         let g = f.clone()
         s.filter = .None
-        if to is .Some(q) {
+        // Without its row of headings a filter is gone.
+        let head = zone_moved(Zone { r1: was.r0, ..was }, m) is .Some(_)
+        if head && to is .Some(q) {
             // Its rules are counted from its first column.
             g.zone = q
+            let rules: Vec<Rule> = []
+            for r in move g.rules { if zone_moved(zone_of(id, was.r0, was.c0 + r.col), m) is .Some(k) {
+                let one = move r
+                one.col = k.c0 - q.c0
+                rules.push(move one)
+            } }
+            g.rules = move rules
             s.filter = .Some(move g)
         }
     }
+    // Formulas in rules are written for their first cell, which must be one that stays.
+    let gone: Vec<Zone> = match m {
+        .Rows { s: _, at, n } => if n < 0 { [Zone { s: id, r0: at, r1: at + (-n).to_u32() - 1, c0: 0, c1: COLS - 1 }] } else { [] }
+        .Cols { s: _, at, n } => if n < 0 { [Zone { s: id, c0: at, c1: at + (-n).to_u32() - 1, r0: 0, r1: ROWS - 1 }] } else { [] }
+        _ => []
+    }
     for i in 0..s.conds.len() {
+        let was = s.conds[i].zones[0]
+        let left = without(s.conds[i].zones, gone)
+        if left.len() > 0 { s.conds[i].anchor(was, left[0]) }
         s.conds[i].zones = zones_moved(s.conds[i].zones, m)
-        s.conds[i].a = moved_ex(s.conds[i].a, m, id, mut any)
-        s.conds[i].b = moved_ex(s.conds[i].b, m, id, mut any)
-        for k in 0..s.conds[i].stops.len() { s.conds[i].stops[k].ex = moved_ex(s.conds[i].stops[k].ex, m, id, mut any) }
     }
     s.conds.retain(|c| c.zones.len() > 0)
     for i in 0..s.checks.len() {
+        let was = s.checks[i].zones[0]
+        let left = without(s.checks[i].zones, gone)
+        if left.len() > 0 { s.checks[i].anchor(was, left[0]) }
         s.checks[i].zones = zones_moved(s.checks[i].zones, m)
-        s.checks[i].a = moved_ex(s.checks[i].a, m, id, mut any)
-        s.checks[i].b = moved_ex(s.checks[i].b, m, id, mut any)
     }
     s.checks.retain(|c| c.zones.len() > 0)
     let links: Vec<Link> = []
@@ -541,6 +576,186 @@ priv fn moved_frame(mut s: Sheet, m: Move, mut any: bool) {
             }
         }
     }
+    moved_rules(mut s, m, mut any)
+}
+
+/// Writes a rule's formulas for another first cell.
+priv fn Cond.anchor(mut q: Cond, was: Zone, now: Zone) {
+    let (dr, dc) = (now.r0.to_i64() - was.r0.to_i64(), now.c0.to_i64() - was.c0.to_i64())
+    if dr == 0 && dc == 0 { return }
+    q.a = shifted(q.a, dr, dc)
+    q.b = shifted(q.b, dr, dc)
+}
+
+priv fn Check.anchor(mut q: Check, was: Zone, now: Zone) {
+    let (dr, dc) = (now.r0.to_i64() - was.r0.to_i64(), now.c0.to_i64() - was.c0.to_i64())
+    if dr == 0 && dc == 0 { return }
+    q.a = shifted(q.a, dr, dc)
+    q.b = shifted(q.b, dr, dc)
+}
+
+/// Takes rules off some cells.
+pub fn Sheet.unrule(mut s: Sheet, cut: Vec<Zone>, conds: bool, checks: bool) {
+    if conds {
+        for i in 0..s.conds.len() {
+            let was = s.conds[i].zones[0]
+            s.conds[i].zones = without(s.conds[i].zones, cut)
+            if s.conds[i].zones.len() > 0 { s.conds[i].anchor(was, s.conds[i].zones[0]) }
+        }
+        s.conds.retain(|c| c.zones.len() > 0)
+    }
+    if checks {
+        for i in 0..s.checks.len() {
+            let was = s.checks[i].zones[0]
+            s.checks[i].zones = without(s.checks[i].zones, cut)
+            if s.checks[i].zones.len() > 0 { s.checks[i].anchor(was, s.checks[i].zones[0]) }
+        }
+        s.checks.retain(|c| c.zones.len() > 0)
+    }
+}
+
+priv fn overlap(a: Zone, b: Zone) -> Option<Zone> {
+    if !a.meets(b) { return .None }
+    .Some(Zone { s: a.s, r0: std.num.max(a.r0, b.r0), r1: std.num.min(a.r1, b.r1), c0: std.num.max(a.c0, b.c0), c1: std.num.min(a.c1, b.c1) })
+}
+
+/// Where the parts of `l` inside `from` come to lie in `to`, which holds one or more copies of it.
+priv fn landed(l: Vec<Zone>, from: Zone, to: Zone) -> Vec<Zone> {
+    let out: Vec<Zone> = []
+    for z in l {
+        let .Some(q) = overlap(z, from) else { continue }
+        if q == from {
+            out.push(to)
+            continue
+        }
+        let r = to.r0
+        while r <= to.r1 && out.len() < 2000 {
+            let c = to.c0
+            while c <= to.c1 && out.len() < 2000 {
+                if overlap(Zone { s: to.s, r0: q.r0 - from.r0 + r, r1: q.r1 - from.r0 + r, c0: q.c0 - from.c0 + c, c1: q.c1 - from.c0 + c }, to) is .Some(x) { out.push(x) }
+                c += from.w()
+            }
+            r += from.h()
+        }
+    }
+    out
+}
+
+/// Takes the rules of a block, and its notes and links when `all`, along to `to`, over what is
+/// there; `keep` leaves them at the old place too. Belongs inside a change.
+pub fn Work.bring(mut w: Work, from: Zone, to: Zone, keep: bool, all: bool) {
+    let i = w.b.find(from.s)
+    let k = w.b.find(to.s)
+    if i == NONE || k == NONE { return }
+    let any = false
+    for q in [(i, from), (k, to)] {
+        let s = w.b.sheets[q.0.to_u64()]
+        for c in s.conds { for z in c.zones { if z.meets(q.1) { any = true } } }
+        for c in s.checks { for z in c.zones { if z.meets(q.1) { any = true } } }
+        for l in s.links { if l.zone.meets(q.1) { any = true } }
+        for n in s.notes { if q.1.has(n.r, n.c) { any = true } }
+    }
+    if !any { return }
+    let src = w.frame_of(i)
+    if !keep {
+        let left = src.clone()
+        left.unrule([from], true, true)
+        left.notes.retain(|n| !from.has(n.r, n.c))
+        left.links.retain(|l| !(l.zone.meets(from) && from.has(l.zone.r0, l.zone.c0)))
+        w.act(.Frame([move left]))
+    }
+    let f = w.frame_of(k)
+    // Each rule is known by its place, so parts can go back to the rule they came from.
+    let was: Vec<Vec<Zone>> = [c.zones.clone() for c in src.conds]
+    let same = i == k
+    if same {
+        // Rules that lose every cell on the way are put together again from the old sheet.
+        f.conds = [c.clone() for c in src.conds]
+        f.checks = [c.clone() for c in src.checks]
+    }
+    let cut: Vec<Zone> = if same && !keep { [from, to] } else { [to] }
+    let conds: Vec<Cond> = []
+    for c0 in f.conds {
+        let c = c0.clone()
+        c.zones = without(c0.zones, cut)
+        if same { c.zones.append_move(landed(c0.zones, from, to)) }
+        if c.zones.len() > 0 {
+            c.anchor(c0.zones[0], c.zones[0])
+            conds.push(move c)
+        }
+    }
+    if !same { for n in 0..src.conds.len() {
+        let l = landed(was[n], from, to)
+        if l.len() == 0 { continue }
+        let c = src.conds[n].clone()
+        c.anchor(c.zones[0], l[0])
+        c.zones = move l
+        conds.push(move c)
+    } }
+    f.conds = move conds
+    let checks: Vec<Check> = []
+    for c0 in f.checks {
+        let c = c0.clone()
+        c.zones = without(c0.zones, cut)
+        if same { c.zones.append_move(landed(c0.zones, from, to)) }
+        if c.zones.len() > 0 {
+            c.anchor(c0.zones[0], c.zones[0])
+            checks.push(move c)
+        }
+    }
+    if !same { for c0 in src.checks {
+        let l = landed(c0.zones, from, to)
+        if l.len() == 0 { continue }
+        let c = c0.clone()
+        c.anchor(c.zones[0], l[0])
+        c.zones = move l
+        checks.push(move c)
+    } }
+    f.checks = move checks
+    if all {
+        f.notes.retain(|n| !to.has(n.r, n.c))
+        f.links.retain(|l| !(l.zone.meets(to) && to.has(l.zone.r0, l.zone.c0)))
+        for n in src.notes { if from.has(n.r, n.c) { for z in landed([zone_of(from.s, n.r, n.c)], from, to) {
+            if z.one() { f.notes.push(Note { r: z.r0, c: z.c0, who: n.who.clone(), text: n.text.clone() }) } else { for r in z.r0..z.r1 + 1 { for c in z.c0..z.c1 + 1 { if f.notes.len() < 20000 { f.notes.push(Note { r, c, who: n.who.clone(), text: n.text.clone() }) } } } }
+        } } }
+        for l in src.links { for z in landed([l.zone], from, to) { f.links.push(Link { zone: z, url: l.url.clone() }) } }
+    }
+    w.act(.Frame([move f]))
+}
+
+/// Whether a formula has only places with `$`, the same for every cell.
+priv fn rigid(e: Ex) -> bool {
+    match e {
+        .Ref(f) => {
+            let need: u8 = match f.kind { 0 => 3, 2 => 10, 3 => 5, _ => 15 }
+            f.lock & need == need
+        }
+        .Call { a, .. } | .Named { a, .. } => {
+            for x in a { if !rigid(x) { return false } }
+            true
+        }
+        .Un { x, .. } => rigid(x)
+        .Bin { l, r, .. } => rigid(l) && rigid(r)
+        _ => true
+    }
+}
+
+/// Formulas in the rules of a sheet, which may point at any sheet.
+priv fn moved_rules(mut s: Sheet, m: Move, mut any: bool) {
+    let id = s.id
+    let block = m is .Block { .. }
+    for i in 0..s.conds.len() {
+        // A rule that looks at a different cell from each of its own stays as it is.
+        if block && !(rigid(s.conds[i].a) && rigid(s.conds[i].b)) { continue }
+        s.conds[i].a = moved_ex(s.conds[i].a, m, id, mut any)
+        s.conds[i].b = moved_ex(s.conds[i].b, m, id, mut any)
+        for k in 0..s.conds[i].stops.len() { s.conds[i].stops[k].ex = moved_ex(s.conds[i].stops[k].ex, m, id, mut any) }
+    }
+    for i in 0..s.checks.len() {
+        if block && !(rigid(s.checks[i].a) && rigid(s.checks[i].b)) { continue }
+        s.checks[i].a = moved_ex(s.checks[i].a, m, id, mut any)
+        s.checks[i].b = moved_ex(s.checks[i].b, m, id, mut any)
+    }
     moved_charts(mut s, m, mut any)
 }
 
@@ -560,6 +775,9 @@ pub fn moved_charts(mut s: Sheet, m: Move, mut any: bool) {
         }
     }
 }
+
+/// How many columns a filter goes by.
+pub fn Work.sifters(w: Work) -> u64 { if w.sheet().filter is .Some(f) { f.rules.len() } else { 0 } }
 
 /// Makes every formula, name, table and chart follow a move.
 pub fn Work.follow(mut w: Work, m: Move, on: u32) {
@@ -584,7 +802,7 @@ pub fn Work.follow(mut w: Work, m: Move, on: u32) {
             moved_frame(mut f, m, mut any)
             w.act(.Frame([move f]))
         } else {
-            moved_charts(mut f, m, mut any)
+            moved_rules(mut f, m, mut any)
             if any { w.act(.Frame([move f])) }
         }
     }
@@ -656,6 +874,7 @@ pub fn Work.delete_rows(mut w: Work, at: u32, n: u32) fails { Refused } {
     let z = Zone { s, r0: at, c0: 0, r1: at + n - 1, c1: COLS - 1 }
     w.guard(z)?
     let l = w.on_show(z)
+    let n0 = w.sifters()
     w.begin()
     for i in 0..l.len() {
         // From the last one up, so the others stay where they are.
@@ -663,6 +882,7 @@ pub fn Work.delete_rows(mut w: Work, at: u32, n: u32) fails { Refused } {
         w.act(.RowsOut { s, at: q.r0, n: q.h() })
         w.follow(.Rows { s, at: q.r0, n: -q.h().to_i64() }, s)
     }
+    if w.sifters() != n0 { w.sieve() }
     w.done()
 }
 
@@ -681,11 +901,13 @@ pub fn Work.insert_cols(mut w: Work, at: u32, n: u32) fails { Refused } {
 pub fn Work.delete_cols(mut w: Work, at: u32, n: u32) fails { Refused } {
     let s = w.id()
     w.guard(Zone { s, r0: 0, c0: at, r1: ROWS - 1, c1: at + n - 1 })?
+    let n0 = w.sifters()
     w.begin()
     // Widths come back with the frame; the cells with the columns.
     w.act(.Frame([w.frame()]))
     w.act(.ColsOut { s, at, n })
     w.follow(.Cols { s, at, n: -n.to_i64() }, s)
+    if w.sifters() != n0 { w.sieve() }
     w.done()
 }
 
@@ -711,6 +933,7 @@ pub fn Work.carry(mut w: Work, from: Zone, s: u32, r: u32, c: u32) {
     let here = w.b.find(from.s).to_u64()
     let (dr, dc) = (r.to_i64() - from.r0.to_i64(), c.to_i64() - from.c0.to_i64())
     let to = Zone { s, r0: r, c0: c, r1: r + from.h() - 1, c1: c + from.w() - 1 }
+    w.bring(from, to, false, true)
     w.wipe(from, 3)
     w.wipe(to, 3)
     let l: Vec<(u32, u32, Vec<Slot>)> = []
@@ -751,6 +974,8 @@ pub fn Work.carry(mut w: Work, from: Zone, s: u32, r: u32, c: u32) {
 
 /// Makes room in a block by pushing cells down or right, or closes it up.
 pub fn Work.shift(mut w: Work, z: Zone, down: bool, insert: bool) fails { Refused } {
+    // Whole rows and columns have no cells beside them to push.
+    if z.all_cols() || z.all_rows() { return w.lines(z.all_cols(), insert)? }
     let u = w.sheet().used()
     let s = w.id()
     let rest = if down { Zone { s, r0: if insert { z.r0 } else { z.r1 + 1 }, r1: std.num.max(u.0, 1) - 1, c0: z.c0, c1: z.c1 } } else { Zone { s, r0: z.r0, r1: z.r1, c0: if insert { z.c0 } else { z.c1 + 1 }, c1: std.num.max(u.1, 1) - 1 } }
@@ -850,6 +1075,9 @@ pub fn Work.paste(mut w: Work, how: How) fails { Refused } {
     let nr = if zz.h() % ph == 0 { zz.h() / ph } else { 1 }
     let nc = if zz.w() % pw == 0 { zz.w() / pw } else { 1 }
     let to = Zone { s, r0: z.r0, c0: z.c0, r1: z.r0 + ph * nr - 1, c1: z.c0 + pw * nc - 1 }
+    // One cell goes into a merged block whole, and only where a filter leaves rows on show.
+    let single = h == 1 && wide == 1 && k.merges.len() == 0
+    if single && !z.one() && w.sheet().block(z.r0, z.c0) == z { to = zone_of(s, z.r0, z.c0) }
     if to.r1 >= ROWS || to.c1 >= COLS { fail Refused { why: "It does not fit on the sheet there" } }
     if to.h().to_u64() * to.w().to_u64() > MOST_CELLS { fail Refused { why: "That is too much to paste at once" } }
     w.guard(to)?
@@ -871,6 +1099,11 @@ pub fn Work.paste(mut w: Work, how: How) fails { Refused } {
         for c in 0..to.w() {
             let (i, j) = if turned { ((c % pw).to_u64(), (r % ph).to_u64()) } else { ((r % ph).to_u64(), (c % pw).to_u64()) }
             let (tr, tc) = (to.r0 + r, to.c0 + c)
+            if single && to.h() > 1 && w.sheet().sifted(tr) { continue }
+            if how != How.All && w.sheet().merges.len() > 0 {
+                let m = w.sheet().block(tr, tc)
+                if m.r0 != tr || m.c0 != tc { continue }
+            }
             let look = w.sheet().look_at(tr, tc)
             let q = if w.sheet().slot(tr, tc) is .Some(x) { x.to_owned() } else { Slot { col: tc, look } }
             let src: Slot = if k.l[i][j].len() > 0 { k.l[i][j][0].clone() } else { Slot { col: 0 } }
@@ -896,7 +1129,9 @@ pub fn Work.paste(mut w: Work, how: How) fails { Refused } {
         }
     }
     w.act(.Cells { s, l: move l })
-    if how == How.All && (k.merges.len() > 0 || w.sheet().merges.len() > 0) {
+    // Rules go along with looks; notes and links only with everything.
+    if (how == How.All || how == How.Looks) && !gone && k.rows.len() == k.zone.h().to_u64() { w.bring(k.zone, to, true, how == How.All) }
+    if how == How.All && !(single && to.one()) && (k.merges.len() > 0 || w.sheet().merges.len() > 0) {
         let f = w.frame()
         f.merges.retain(|m| !m.meets(to))
         for y in 0..nr {
@@ -980,7 +1215,11 @@ pub fn Work.paste_text(mut w: Work, t: str) fails { Refused } {
     for r in to.r0..to.r1 + 1 {
         for c in to.c0..to.c1 + 1 {
             let (i, j) = if l.len() == 1 && wide == 1 { (0u64, 0u64) } else { ((r - to.r0).to_u64(), (c - to.c0).to_u64()) }
-            if j >= l[i].len() { continue }
+            if j >= l[i].len() || (l.len() == 1 && to.h() > 1 && w.sheet().sifted(r)) { continue }
+            if to == z && w.sheet().merges.len() > 0 {
+                let m = w.sheet().block(r, c)
+                if m.r0 != r || m.c0 != c { continue }
+            }
             out.push((r, c, w.b.slot_for(l[i][j], r, c, w.year, w.sheet().look_at(r, c))))
         }
     }

@@ -323,7 +323,13 @@ priv fn Desk.sheet(mut k: Desk, b: Book, c: Calc, at: u64) {
         o.push(" topLeftCell=\"${cell_name(std.num.max(s.top, s.froze_r), std.num.max(s.left, s.froze_c))}\" activePane=\"${pane}\" state=\"frozen\"/>")
     }
     let here = cell_name(s.cur_r, s.cur_c)
-    o.push("<selection${if froze { " pane=\"${pane}\"" } else { "" }} activeCell=\"${here}\" sqref=\"${here}\"/></sheetView></sheetViews><sheetFormatPr defaultColWidth=\"${letters_wide(s.def_w)}\" defaultRowHeight=\"${general(s.def_h.to_f64() / 20.0)}\"/>")
+    o.push("<selection${if froze { " pane=\"${pane}\"" } else { "" }} activeCell=\"${here}\" sqref=\"${here}\"/></sheetView></sheetViews><sheetFormatPr defaultColWidth=\"${letters_wide(s.def_w)}\" defaultRowHeight=\"${general(s.def_h.to_f64() / 20.0)}\"")
+    let (deep_r, deep_c) = (0u8, 0u8)
+    for r in s.rows { deep_r = std.num.max(deep_r, r.level) }
+    for q in s.cols { deep_c = std.num.max(deep_c, q.level) }
+    if deep_r > 0 { put_no(mut o, "outlineLevelRow", deep_r.to_u32()) }
+    if deep_c > 0 { put_no(mut o, "outlineLevelCol", deep_c.to_u32()) }
+    o.push("/>")
     if s.cols.len() > 0 {
         let any = false
         let i: u64 = 0
@@ -366,7 +372,7 @@ priv fn Desk.sheet(mut k: Desk, b: Book, c: Calc, at: u64) {
         o.push("</row>")
     }
     o.push("</sheetData>")
-    if s.lock { o.push("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"/>") }
+    if s.lock { o.push("<sheetProtection${s.lock_as} sheet=\"1\" objects=\"1\" scenarios=\"1\"/>") }
     if s.filter is .Some(f) {
         // A table keeps its own filter.
         let apart = true
@@ -668,13 +674,15 @@ priv fn Desk.table(mut k: Desk, b: Book, t: Table) {
         if t.totals && q.r1 > q.r0 { q.r1 -= 1 }
         let own = Filter { zone: q }
         let at = b.find(z.s)
-        if at != NONE { if b.sheets[at.to_u64()].filter is .Some(f) { if f.zone.meets(q) { own.rules = f.rules.clone() } } }
-        put_filter(mut o, own, q)
+        if at != NONE { if b.sheets[at.to_u64()].filter is .Some(f) {
+            if f.zone.meets(q) { own.rules = f.rules.clone() }
+            put_filter(mut o, own, q)
+        } }
     }
     o.push("<tableColumns count=\"${t.cols.len()}\">")
     for i in 0..t.cols.len() {
         o.push("<tableColumn id=\"${i + 1}\"")
-        put_attr(mut o, "name", t.cols[i])
+        put_attr(mut o, "name", writer.swap_byte(t.cols[i], 10, "_x000a_"))
         o.push("/>")
     }
     let accents = [0x4472C4u32, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47]

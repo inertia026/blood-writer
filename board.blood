@@ -30,6 +30,9 @@ pub struct Board {
     picked: str = ""
     /// The cell under the mouse.
     over: (u32, u32)
+    /// What goes on paper: only the selected cells, and which pages, empty for all.
+    part: bool = false
+    pages: str = ""
     /// How to search: whole cells only, and in formulas rather than results.
     entire: bool = false
     in_formulas: bool = false
@@ -102,7 +105,9 @@ pub fn App.cells_box(a: App) -> Rect {
     if far > 9999 { digits = 5 }
     if far > 99999 { digits = 6 }
     if far > 999999 { digits = 7 }
-    let l = a.left() + (if heads { near((digits * 7 + 14).to_f64() * std.f64.min(sc, a.dpi.to_f64() / 64.0)) } else { 0 })
+    // Room for the marks that fold groups.
+    let marks = if heads && a.k.lay.marks { a.px(12) } else { 0 }
+    let l = a.left() + marks + (if heads { near((digits * 7 + 14).to_f64() * std.f64.min(sc, a.dpi.to_f64() / 64.0)) } else { 0 })
     let t = a.bar_low() + (if heads { near(HEADS.to_f64() * std.f64.min(sc, a.dpi.to_f64() / 64.0)) } else { 0 })
     Rect { l, t, r: std.num.max(a.w - a.px(14), l + 10), b: std.num.max(a.bottom() - (if a.focus_mode { a.px(14) } else { a.px(SHEETS) }), t + 10) }
 }
@@ -275,6 +280,9 @@ pub fn App.best_width(mut a: App, c: u32, r0: u32, r1: u32) -> u32 needs { Measu
     let most: f64 = 0.0
     let id = a.k.w.id()
     let left: u32 = 20000
+    // A heading with a filter button needs room for both.
+    let head = calc.NONE
+    if a.k.w.sheet().filter is .Some(f) { if c >= f.zone.c0 && c <= f.zone.c1 { head = f.zone.r0 } }
     for r in r0..std.num.min(r1 + 1, a.k.w.c.rows) {
         if left == 0 { break }
         let z = if a.k.w.sheet().merges.len() > 0 { a.k.w.sheet().block(r, c) } else { calc.zone_of(id, r, c) }
@@ -284,12 +292,18 @@ pub fn App.best_width(mut a: App, c: u32, r0: u32, r1: u32) -> u32 needs { Measu
         left -= 1
         let look = a.k.w.b.look(a.k.w.sheet().look_at(r, c))
         let face = a.sheet_face(look)
-        for t in pieces(a.k.w.shown(r, c), '\n') { most = std.f64.max(most, a.l.fonts.wide(face, look.size.to_f64() / 75.0, t) + 7.0 + look.indent.to_f64() * 9.0) }
+        for t in pieces(a.k.w.shown(r, c), '\n') { most = std.f64.max(most, a.l.fonts.wide(face, look.size.to_f64() / 75.0, t) + 7.0 + look.indent.to_f64() * 9.0 + (if r == head { 20.0 } else { 0.0 })) }
     }
     if most == 0.0 { 0 } else { std.num.clamp(most.to_u32() + 1, 8, 1800) }
 }
 
 /// What the name box says: the selection's own name if it has one, or its place.
+/// The name of the selection, short enough for a menu.
+pub fn Board.place(k: Board) -> str {
+    let l = k.w.zones()
+    if l.len() == 1 { calc.zone_name(l[0]) } else { "in ${l.len()} blocks" }
+}
+
 priv fn App.place_name(a: App) -> str {
     if a.k.float is .Some(i) { return if i < a.k.w.sheet().floats.len() && a.k.w.sheet().floats[i].chart is .Some(_) { "Chart" } else { "Picture" } }
     let z = a.k.w.zone()
@@ -381,6 +395,7 @@ priv fn App.draw_heads(mut a: App, q: Rect, r0: u32, r1: u32, c0: u32, c1: u32) 
             a.label(b, size, some, 1, calc.col_name(c), if full { 0xFFFFFF } else if some { t.ink } else { t.dim })
             a.cv.fill(Rect { l: r - 1, ..b }, mix(back, t.dim, 90))
             if some { a.cv.fill(Rect { t: q.t - a.px(2), ..b }, t.accent) }
+            a.draw_fold(true, c)
         }
     }
     a.cv.clip = old
@@ -407,6 +422,7 @@ priv fn App.draw_heads(mut a: App, q: Rect, r0: u32, r1: u32, c0: u32, c1: u32) 
             if b - y > a.px(6) { a.label(k, size, some, 1, "$no", if full { 0xFFFFFF } else if some { t.ink } else if sifted { 0x3B6FF5 } else { t.dim }) }
             a.cv.fill(Rect { t: b - 1, ..k }, mix(back, t.dim, 90))
             if some { a.cv.fill(Rect { l: q.l - a.px(2), ..k }, t.accent) }
+            a.draw_fold(false, r)
         }
     }
     a.cv.clip = old

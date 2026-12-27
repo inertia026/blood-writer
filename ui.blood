@@ -318,12 +318,12 @@ pub struct Menu {
     foot: u64 = 0
 }
 
-priv const ROWS: i32 = 14
+priv const ROWS: i32 = 18
 
 /// How many lines roll, and how many of them show at once.
 priv fn App.menu_roll(a: App) -> (i32, i32) {
     let n = a.menu.items.len().to_i32()
-    if a.menu.pin == 0 { return (n, ROWS) }
+    if a.menu.pin == 0 { return (n, std.num.clamp((a.h - a.px(40)) / a.px(28), 4, ROWS)) }
     (n - (a.menu.pin + a.menu.foot).to_i32(), std.num.clamp((a.h - a.px(270)) / a.px(28), 4, 14))
 }
 
@@ -431,8 +431,8 @@ pub fn App.dialog_box(a: App) -> Rect {
     let (w, h) = match a.dialog.ask {
         .Files => (a.px(720), a.px(500))
         .Link => (a.px(420), a.px(180))
-        .Lines => (a.px(if a.dialog.buttons.len() > 3 { 510 } else { 440 }), a.px(130 + 72 * a.dialog.says.len().to_i32()))
-        .Print => (a.px(440), a.px(210 + 30 * std.num.min(a.printers.len(), 6).to_i32()))
+        .Lines => (a.px(if a.dialog.buttons.len() > 3 { 510 } else { 440 }), a.px((if a.dialog.what == S_OUT_ALL { 212 } else { 130 }) + 72 * a.dialog.says.len().to_i32()))
+        .Print => (a.px(440), a.px((if a.cells && !a.pdfs { 250 } else { 210 }) + 30 * std.num.min(a.printers.len(), 6).to_i32()))
         _ => (a.px(440), a.px(150) + a.message_lines().len().to_i32() * a.px(20))
     }
     let w2 = std.num.min(w, a.w - a.px(16))
@@ -497,6 +497,7 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
         .Link => s.field(C_FIELD0 + F_URL, "https://…")
         .Lines => {
             s.y -= a.px(8)
+            if a.dialog.what == S_OUT_ALL { s.grid(.Row, 1, 34, [(S_OUT_ALL, I_SHEET, "The whole sheet"), (S_OUT_PART, I_CHECK, "Only the selected cells  ${a.k.place()}")]) }
             for i in 0..a.dialog.says.len() {
                 s.head(a.dialog.says[i])
                 s.field(C_FIELD0 + F_A + i.to_u32(), "")
@@ -506,6 +507,7 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
             let list: Vec<(u32, u64, str)> = []
             for i in 0..std.num.min(a.printers.len(), 6) { list.push((C_PRINTER0 + i.to_u32(), I_PRINT, a.printers[i].clone())) }
             s.grid(.File, 1, 24, list)
+            if a.cells && !a.pdfs { s.grid(.Row, 1, 32, [(S_PRINT_PART, I_CHECK, "Only the selected cells")]) }
             s.head("Copies, and pages such as 1-3, 5 (empty for all)")
             let x = s.x
             s.w = a.px(70)

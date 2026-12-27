@@ -160,10 +160,12 @@ priv fn read_parts(bytes: [u8]) -> Book fails { writer.BadPack } {
         if own != OWN { own = if own.to_u64() < files.len() { files[own.to_u64()].0 } else { OWN } }
         if n.0.starts_with("_xlnm.") && n.0 != "_xlnm.Print_Area" && n.0 != "_xlnm.Print_Titles" { continue }
         let raw = ""
-        let e = read_formula(b, n.3, 0, 0) catch { _ => {
+        // Several blocks stand here without the brackets a formula needs.
+        let e = read_formula(b, n.3, 0, 0) catch { _ => read_formula(b, "(${n.3})", 0, 0) catch { _ => {
             raw = n.3.clone()
             Ex.Err(E_NAME)
-        } }
+        } } }
+        if e is .Un { op, x: in } { if op == '(' { e = in.clone() } }
         if risky(raw) { continue }
         b.names.push(Name { name: n.0.clone(), s: own, ex: move e, raw, hide: n.2 })
     }
@@ -437,8 +439,19 @@ priv fn read_table(mut b: Book, s: u32, move d: Vec<u8>) fails { writer.BadPack 
     let x = writer.Xml.of(move d)
     let t0 = Table { name: "", zone: zone_of(s, 0, 0), cols: [] }
     let good = false
+    let rule = Rule { col: 0 }
+    let own: Option<Filter> = .None
     while x.next()? is .Some(t) {
-        if !starts(t) { continue }
+        if !starts(t) {
+            if t.kind == writer.Mark.Close && x.is(t, "filterColumn") && own is .Some(f) {
+                let q = f.clone()
+                q.rules.push(std.mem.replace(mut rule, Rule { col: 0 }))
+                own = .Some(move q)
+            }
+            continue
+        }
+        rule_part(mut rule, x, t, x.name(t))
+        if x.is(t, "autoFilter") { if area(x.attr(t, "ref"), s) is .Some(z) { own = .Some(Filter { zone: z }) } }
         if x.is(t, "table") && !good {
             t0.name = x.attr(t, "displayName")
             if t0.name == "" { t0.name = x.attr(t, "name") }
@@ -453,7 +466,15 @@ priv fn read_table(mut b: Book, s: u32, move d: Vec<u8>) fails { writer.BadPack 
             t0.color = style_color(x.attr(t, "name"))
         }
     }
-    if good { b.tables.push(move t0) }
+    if !good { return }
+    b.tables.push(move t0)
+    // A sheet has one filter here: that of its first table, or of the first one with a rule.
+    let at = b.find(s)
+    if at == NONE { return }
+    if own is .Some(f) {
+        let first = if b.sheets[at.to_u64()].filter is .Some(o) { o.rules.len() == 0 && f.rules.len() > 0 } else { true }
+        if first { b.sheets[at.to_u64()].filter = .Some(f.clone()) }
+    }
 }
 
 /// The accent a built-in table style is named for; `NONE` for a table without a style.

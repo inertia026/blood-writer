@@ -1,0 +1,855 @@
+/// Jobs that go through a whole list: summaries, subtotals, folding rows, finding special cells,
+/// trying numbers until a formula gives what is wanted, and lists shared out over sheets.
+namespace calc
+
+// ---- Asking about columns --------------------------------------------------------------------
+
+priv const HOWS: [(str, str, u32); 5] = [("sum total add", "SUM", 9), ("count number", "COUNTA", 3), ("average mean avg", "AVERAGE", 1), ("largest max highest", "MAX", 4), ("smallest min lowest", "MIN", 5)]
+priv const SAYS: [str; 5] = ["Sum of", "Count of", "Average", "Largest", "Smallest"]
+
+/// The column of a list by its heading, or by its letter.
+pub fn Work.col_named(mut w: Work, z: Zone, name: str) -> u32 fails { Refused } {
+    let low = fold_str(name.trim())
+    for c in z.c0..z.c1 + 1 { if low != "" && fold_str(w.shown(z.r0, c)) == low { return c } }
+    if area("${upper_str(low)}1", 0) is .Some(q) { if q.one() && q.c0 >= z.c0 && q.c0 <= z.c1 { return q.c0 } }
+    fail Refused { why: "There is no column “${name.trim()}” in this list. Write its heading or its letter" }
+}
+
+/// What to work out, such as `sum F, average Price`: columns, each with a place in `HOWS`.
+priv fn Work.asked(mut w: Work, z: Zone, t: str) -> Vec<(u32, u64)> fails { Refused } {
+    let out: Vec<(u32, u64)> = []
+    for part in writer.pieces(t, ',') {
+        let p = part.trim().clone()
+        if p == "" { continue }
+        let word = fold_str(writer.pieces(p, ' ')[0])
+        let how: u64 = 9
+        for i in 0..5u64 { if writer.pieces(HOWS[i].0, ' ').contains(word) { how = i } }
+        if how == 9 { out.push((w.col_named(z, p)?, 0)) } else if p.len() == word.len() && how == 1 { out.push((z.c0, 1)) } else { out.push((w.col_named(z, p[word.len()..].clone())?, how)) }
+    }
+    if out.len() == 0 { fail Refused { why: "Write what to work out, such as  sum F  or  average Price" } }
+    out
+}
+
+/// The last column of a list that holds numbers.
+pub fn Work.number_col(mut w: Work, z: Zone) -> u32 {
+    let c = z.c1
+    while c > z.c0 {
+        if z.r1 > z.r0 { if w.c.fetch(w.b, z.s, z.r0 + 1, c) is .Num(_) { return c } }
+        c -= 1
+    }
+    c
+}
+
+/// The order of values from small to large, empty ones last.
+pub fn ranked(vals: Vec<Val>) -> Vec<u64> {
+    let key: Vec<Vec<Val>> = [vals.clone()]
+    let up: Vec<(u32, bool)> = [(0, false)]
+    let l: Vec<u64> = []
+    for i in 0..vals.len() {
+        let (lo, hi) = (0u64, l.len())
+        while lo < hi {
+            let m = (lo + hi) / 2
+            if comes_after(key, up, i, l[m]) { lo = m + 1 } else { hi = m }
+        }
+        try { l.insert(lo, i)? } catch { std.NotFound {} => {} }
+    }
+    l
+}
+
+priv fn key_of(v: Val) -> str {
+    let k = ""
+    put_val(mut k, v)
+    fold_str(k)
+}
+
+/// The different values of one column between two rows, in order.
+priv fn Work.different(mut w: Work, z: Zone, c: u32) -> Vec<Val> fails { Refused } {
+    let seen = std.Map.new<str, bool>()
+    let vals: Vec<Val> = []
+    for r in z.r0 + 1..z.r1 + 1 {
+        let v = w.c.fetch(w.b, z.s, r, c)
+        let k = key_of(v)
+        if seen.contains(k) { continue }
+        seen.insert(move k, true)
+        vals.push(move v)
+        if vals.len() > 5000 { fail Refused { why: "That column has too many different values" } }
+    }
+    [vals[i].clone() for i in ranked(vals)]
+}
+
+/// A list with headings to work on.
+priv fn Work.listed(mut w: Work) -> Zone fails { Refused } {
+    let z = w.target()
+    if z.h() < 2 { fail Refused { why: "Select a cell inside a list with headings first" } }
+    z
+}
+
+/// A block written with `$` everywhere, after its sheet's name when `name` is given.
+priv fn pinned(name: str, z: Zone) -> str { "${if name == "" { "" } else { "${quoted(name)}!" }}$$${col_name(z.c0)}$$${z.r0 + 1}:$$${col_name(z.c1)}$$${z.r1 + 1}" }
+
+/// What SUMIFS and its kin need to find a value: the cell that shows it, unless it would be misread.
+priv fn wanted(v: Val, cell: str) -> str {
+    match v {
+        .Empty => "\"=\""
+        .Text(t) => {
+            let odd = t.len() == 0 || t.byte(0) == '=' || t.byte(0) == '<' || t.byte(0) == '>'
+            let out = "\"="
+            for i in 0..t.len() {
+                let c = t.byte(i)
+                if c == '*' || c == '?' || c == '~' {
+                    odd = true
+                    out.push("~")
+                }
+                out.push(if c == '"' { "\"\"" } else { t[i..i + 1] })
+            }
+            if odd { "$out\"" } else { cell.clone() }
+        }
+        _ => cell.clone()
+    }
+}
+
+/// A new sheet with cells of its own, put after the sheet on show. Belongs inside a change.
+priv fn Work.sheet_of(mut w: Work, name: str, l: Vec<(u32, u32, Val, str, u32)>, froze: bool) {
+    let id = w.b.place.len().to_u32()
+    w.b.place.push(NONE)
+    let at = w.at.at + 1
+    let cols: Vec<Col> = []
+    for x in l {
+        while cols.len() <= x.1.to_u64() { cols.push(Col {}) }
+        let n = if x.2 is .Text(t) { writer.to16(t).len().to_u32() * 8 + 14 } else { 84 }
+        cols[x.1.to_u64()].w = std.num.max(cols[x.1.to_u64()].w, std.num.min(n, 320))
+    }
+    w.act(.SheetIn { at, sheet: [Sheet { id, name: name.clone(), cols: move cols, froze_r: if froze { 1 } else { 0 } }] })
+    w.go_sheet(at)
+    let out: Vec<(u32, u32, Vec<Slot>)> = []
+    for x in l { if x.3 != "" { out.push((x.0, x.1, w.b.slot_for(x.3, x.0, x.1, w.year, x.4))) } else if !(x.2 is .Empty) || x.4 != 0 { out.push((x.0, x.1, [Slot { col: x.1, look: x.4, v: x.2.clone() }])) } }
+    w.act(.Cells { s: id, l: move out })
+}
+
+/// A name for a sheet made from any text, not taken yet.
+priv fn Work.sheet_name(w: Work, t: str) -> str {
+    let out: Vec<u16> = []
+    for c in writer.to16(t) { if out.len() < 26 && c >= 32 && !(c == '\\' || c == '/' || c == '?' || c == '*' || c == '[' || c == ']' || c == ':' || c == '\'') { out.push(c) } }
+    let s = writer.from16(out).trim().clone()
+    if s == "" { s = "Empty" }
+    if w.b.id_of(s) == NONE { s } else { w.free_name(s) }
+}
+
+// ---- Summary ---------------------------------------------------------------------------------
+
+/// Sums a list up on a new sheet: a row for each value of `by`, the columns `what` asks for, or one
+/// column for each value of `over`. The results are formulas, so they follow the list.
+pub fn Work.summary(mut w: Work, by: str, what: str, over: str) fails { Refused } {
+    let z = w.listed()?
+    let c0 = w.col_named(z, by)?
+    let l = w.asked(z, what)?
+    let c1 = if over.trim() == "" { NONE } else { w.col_named(z, over)? }
+    let rows = w.different(z, c0)?
+    let across: Vec<Val> = if c1 == NONE { [] } else { w.different(z, c1)? }
+    if across.len() > 200 { fail Refused { why: "That would need too many columns. Choose a column with fewer different values" } }
+    let from = w.sheet().name.clone()
+    let body = Zone { r0: z.r0 + 1, ..z }
+    let (own, more) = (pinned(from, Zone { c0, c1: c0, ..body }), if c1 == NONE { "" } else { pinned(from, Zone { c0: c1, c1, ..body }) })
+    let head = w.b.look_id(Look { flags: BOLD, fill: 0xD9E1F2, b: 0x1000000 })
+    let looks: Vec<(u32, u32)> = []
+    for c in [c0] { looks.push(w.plain_look(body.r0, c)) }
+    for q in l { looks.push(if q.1 == 1 { (0, w.b.look_id(Look { flags: BOLD, t: 0x1000000 })) } else { w.plain_look(body.r0, q.0) }) }
+    let out: Vec<(u32, u32, Val, str, u32)> = [(0, 0, Val.Text(w.shown(z.r0, c0)), "", head)]
+    let wide = if c1 == NONE { l.len() } else { across.len() + 1 }
+    let names: Vec<str> = [w.shown(z.r0, q.0) for q in l]
+    for k in 0..wide { out.push(if c1 == NONE { (0u32, k.to_u32() + 1, Val.Text(if l[k].1 == 1 && l[k].0 == z.c0 { "Count" } else { "${SAYS[l[k].1]} ${names[k]}" }), "", head) } else if k < across.len() { (0, k.to_u32() + 1, if across[k] is .Empty { Val.Text("(Empty)") } else { across[k].clone() }, "", w.with_format(head, body.r0, c1)) } else { (0, k.to_u32() + 1, Val.Text("Total"), "", head) }) }
+    let n = rows.len()
+    for i in 0..n + 1 {
+        let r = i.to_u32() + 1
+        let last = i == n
+        out.push((r, 0, if last { Val.Text("Total") } else if rows[i] is .Empty { Val.Text("(Empty)") } else { rows[i].clone() }, "", if last { looks[0].1 } else { looks[0].0 }))
+        for k in 0..wide {
+            let q = if c1 == NONE { l[k] } else { l[0] }
+            let look = if c1 == NONE { looks[k + 1] } else { looks[1] }
+            let vals = pinned(from, Zone { c0: q.0, c1: q.0, ..body })
+            let rule = if last { "" } else { ",$own,${wanted(rows[i], "$$A${r + 1}")}" }
+            if k < across.len() { rule.push(",$more,${wanted(across[k], "${col_name(k.to_u32() + 1)}$$1")}") }
+            let name = HOWS[q.1].1
+            let f = if rule == "" { "=$name($vals)" } else if q.1 == 1 { "=COUNTIFS($vals,\"<>\"$rule)" } else { "=${name}IFS($vals$rule)" }
+            if q.1 == 2 { f = "=IFERROR(${f[1..]},\"\")" }
+            out.push((r, k.to_u32() + 1, Val.Empty, f, if last { look.1 } else { look.0 }))
+        }
+    }
+    w.begin()
+    let name = w.sheet_name("Summary")
+    w.sheet_of(name, out, true)
+    w.done()
+}
+
+/// The number format of a cell as a look of its own, and the same for a line of totals.
+priv fn Work.plain_look(mut w: Work, r: u32, c: u32) -> (u32, u32) {
+    let fmt = w.b.look(w.sheet().look_at(r, c)).fmt
+    (w.b.look_id(Look { fmt }), w.b.look_id(Look { fmt, flags: BOLD, t: 0x1000000 }))
+}
+
+priv fn Work.with_format(mut w: Work, look: u32, r: u32, c: u32) -> u32 {
+    let k = Look { fmt: w.b.look(w.sheet().look_at(r, c)).fmt, ..w.b.look(look) }
+    w.b.look_id(k)
+}
+
+// ---- Subtotals and folding -------------------------------------------------------------------
+
+/// Sorts a list by a column and puts a total under each run of the same value, and one for all.
+pub fn Work.subtotals(mut w: Work, by: str, what: str) fails { Refused } {
+    let z = w.listed()?
+    for t in w.b.tables { if t.zone.meets(z) { fail Refused { why: "Turn the table back to plain cells first (right-click it)" } } }
+    let c0 = w.col_named(z, by)?
+    let l = w.asked(z, what)?
+    let body = Zone { r0: z.r0 + 1, ..z }
+    w.hold()
+    w.sort(body, [(c0, false)])?
+    // Where each run starts and ends.
+    let runs: Vec<(u32, u32, str)> = []
+    let key = ""
+    for r in body.r0..body.r1 + 1 {
+        let k = key_of(w.c.fetch(w.b, z.s, r, c0))
+        if r > body.r0 && k == key {
+            let n = runs.len() - 1
+            runs[n].1 = r
+        } else { runs.push((r, r, w.shown(r, c0))) }
+        key = move k
+    }
+    if runs.len() > 1000 { fail Refused { why: "That column has too many different values" } }
+    let n = runs.len()
+    for i in 0..n + 1 {
+        // The grand total goes in first, so that the runs above stay where they are.
+        let (from, to, t) = if i == 0 { (body.r0, body.r1, "Grand") } else { runs[n - i].clone() }
+        w.insert_rows(to + 1, 1)?
+        let q: Vec<(u32, u32, Vec<Slot>)> = []
+        for c in z.c0..z.c1 + 1 {
+            let k = w.b.look(w.sheet().look_at(to + 1, c))
+            k.flags = k.flags | BOLD
+            let look = w.b.look_id(k)
+            let s = if c == c0 { "'${if t == "" { "(Empty)" } else { t }} Total" } else { "" }
+            for x in l { if x.0 == c && c != c0 { s = "=SUBTOTAL(${HOWS[x.1].2},${zone_name(Zone { s: z.s, r0: from, r1: to, c0: c, c1: c })})" } }
+            q.push((to + 1, c, w.b.slot_for(s, to + 1, c, w.year, look)))
+        }
+        w.act(.Cells { s: z.s, l: move q })
+        if i > 0 { w.levels(from, to, 1) }
+    }
+    w.pick(z.r0, c0)
+    w.let_go()
+}
+
+/// Takes the rows of totals out again and gives how many there were.
+pub fn Work.subtotals_off(mut w: Work) -> u32 fails { Refused } {
+    let u = w.sheet().used().0
+    let gone: Vec<u32> = []
+    for r in 0..u {
+        let (words, sums) = (false, false)
+        for k in w.sheet().rows[r.to_u64()].cells {
+            if k.f != 0 { if form_text(w.b, k.f).starts_with("=SUBTOTAL(") { sums = true } }
+            if k.v is .Text(t) { if t.ends_with(" Total") { words = true } }
+        }
+        if words && sums { gone.push(r) }
+    }
+    if gone.len() == 0 { return 0 }
+    w.hold()
+    w.levels(0, u - 1, 0)
+    let n = gone.len()
+    for i in 0..n { w.delete_rows(gone[n - 1 - i], 1)? }
+    w.pick(std.num.min(w.at.r, u - n.to_u32()), w.at.c)
+    w.let_go()
+    n.to_u32()
+}
+
+/// Sets how deep rows are grouped. Belongs inside a change.
+priv fn Work.levels(mut w: Work, r0: u32, r1: u32, level: u8) {
+    let l: Vec<(u32, Row)> = []
+    for r in r0..r1 + 1 {
+        let q = w.row_head(r)
+        if level < q.level { q.hide = false }
+        q.level = level
+        l.push((r, move q))
+    }
+    w.act(.Heads { s: w.id(), l: move l })
+}
+
+/// A row without its cells.
+pub fn Work.row_head(w: Work, r: u32) -> Row {
+    if r.to_u64() >= w.sheet().rows.len() { return Row {} }
+    let o = w.sheet().rows[r.to_u64()]
+    Row { h: o.h, look: o.look, hide: o.hide, sift: o.sift, level: o.level, fit: o.fit }
+}
+
+pub fn Sheet.level(s: Sheet, r: u32) -> u8 { if r.to_u64() < s.rows.len() { s.rows[r.to_u64()].level } else { 0 } }
+
+/// Groups the selected rows, or whole selected columns, one step deeper; or takes them out again.
+pub fn Work.group(mut w: Work, on: bool) fails { Refused } {
+    w.begin()
+    for z in w.zones() {
+        if z.all_rows() && z.all_cols() { fail Refused { why: "Select some rows or columns to group" } }
+        if z.all_rows() {
+            let f = w.frame()
+            for c in z.c0..z.c1 + 1 {
+                let i = f.col_mut(c)
+                let v = f.cols[i].level
+                f.cols[i].level = if on { std.num.min(v + 1, 7) } else if v > 0 { v - 1 } else { 0 }
+                if !on { f.cols[i].hide = false }
+            }
+            w.act(.Frame([move f]))
+            continue
+        }
+        let l: Vec<(u32, Row)> = []
+        for r in z.r0..std.num.min(z.r1, z.r0 + 100000) + 1 {
+            let q = w.row_head(r)
+            q.level = if on { std.num.min(q.level + 1, 7) } else if q.level > 0 { q.level - 1 } else { 0 }
+            if !on { q.hide = false }
+            l.push((r, move q))
+        }
+        w.act(.Heads { s: w.id(), l: move l })
+    }
+    w.done()
+}
+
+/// Folds every group on the sheet away, or opens them all.
+pub fn Work.fold_all(mut w: Work, on: bool) fails { Refused } {
+    let l: Vec<(u32, Row)> = []
+    for r in 0..w.sheet().rows.len().to_u32() {
+        let q = w.row_head(r)
+        if q.level == 0 || q.hide == on { continue }
+        q.hide = on
+        l.push((r, move q))
+    }
+    let f = w.frame()
+    let any = false
+    for i in 0..f.cols.len() { if f.cols[i].level > 0 {
+        any = true
+        f.cols[i].hide = on
+    } }
+    if l.len() == 0 && !any { fail Refused { why: if on { "There are no open groups. Select rows and choose Group first" } else { "There are no folded groups" } } }
+    w.begin()
+    w.act(.Heads { s: w.id(), l: move l })
+    if any { w.act(.Frame([move f])) }
+    w.done()
+}
+
+/// Whether a row or column closes a group: 0 no, 1 an open one, 2 a folded one.
+pub fn Sheet.fold_mark(s: Sheet, col: bool, i: u32) -> u32 {
+    if i == 0 { return 0 }
+    let n = (i - 1).to_u64()
+    if col {
+        if n >= s.cols.len() { return 0 }
+        let next = if n + 1 < s.cols.len() { s.cols[n + 1].level } else { 0 }
+        return if s.cols[n].level <= next { 0 } else if s.cols[n].hide { 2 } else { 1 }
+    }
+    if s.level(i - 1) <= s.level(i) { 0 } else if s.rows[n].hide { 2 } else { 1 }
+}
+
+/// Folds the group a row or column closes, or opens it.
+pub fn Work.fold(mut w: Work, col: bool, i: u32) {
+    let mark = w.sheet().fold_mark(col, i)
+    if mark == 0 { return }
+    w.begin()
+    let k = i
+    if col {
+        let f = w.frame()
+        let base = if i.to_u64() < f.cols.len() { f.cols[i.to_u64()].level } else { 0 }
+        while k > 0 && f.cols[k.to_u64() - 1].level > base {
+            k -= 1
+            f.cols[k.to_u64()].hide = mark == 1
+        }
+        w.act(.Frame([move f]))
+    } else {
+        let l: Vec<(u32, Row)> = []
+        let base = w.sheet().level(i)
+        while k > 0 && w.sheet().level(k - 1) > base {
+            k -= 1
+            let q = w.row_head(k)
+            q.hide = mark == 1
+            l.push((k, move q))
+        }
+        w.act(.Heads { s: w.id(), l: move l })
+    }
+    w.done()
+}
+
+// ---- Special cells ---------------------------------------------------------------------------
+
+/// Selects the cells of one kind among those selected, or on the whole sheet when one is. `kind`:
+/// 0 empty, 1 formulas, 2 typed values, 3 numbers, 4 text, 5 errors, 6 notes, 7 colour rules,
+/// 8 rules for typing, 9 values that repeat, 10 on show, 11 unlike the row above.
+pub fn Work.special(mut w: Work, kind: u32) -> u64 fails { Refused } {
+    let s = w.id()
+    let zones = w.zones()
+    if zones.len() == 1 && w.sheet().block(zones[0].r0, zones[0].c0) == zones[0] { zones = [Zone { s, r0: 0, c0: 0, r1: ROWS - 1, c1: COLS - 1 }] }
+    let seen = std.Map.new<str, u32>()
+    let out: Vec<Zone> = []
+    let count: u64 = 0
+    for pass in 0..if kind == 9 { 2u32 } else { 1 } {
+        for z0 in zones {
+            let z = Zone { r1: std.num.max(z0.r0, std.num.min(z0.r1, w.c.rows - 1)), c1: std.num.max(z0.c0, std.num.min(z0.c1, w.c.cols - 1)), ..z0 }
+            for r in z.r0..z.r1 + 1 {
+                if w.row_head(r).hide || w.sheet().sifted(r) { continue }
+                let from = z.c0
+                for c in z.c0..z.c1 + 2 {
+                    let hit = false
+                    if c <= z.c1 {
+                        let v = w.c.fetch(w.b, s, r, c)
+                        let f = if w.sheet().slot(r, c) is .Some(k) { k.f } else { 0 }
+                        hit = match kind {
+                            0 => v is .Empty
+                            1 => f != 0
+                            2 => f == 0 && !(v is .Empty)
+                            3 => v is .Num(_)
+                            4 => v is .Text(_)
+                            5 => v is .Err(_)
+                            6 => w.note_at(r, c) is .Some(_)
+                            7 => w.ruled(r, c)
+                            8 => w.check_at(r, c) is .Some(_)
+                            9 => {
+                                if v is .Empty { false } else {
+                                    let k = key_of(v)
+                                    let n = seen.lookup(k) ?? 0
+                                    if pass == 0 { seen.insert(move k, n + 1) }
+                                    pass == 1 && n > 1
+                                }
+                            }
+                            10 => w.sheet().col_w(c) > 0
+                            _ => r > z.r0 && key_of(v) != key_of(w.c.fetch(w.b, s, r - 1, c))
+                        }
+                    }
+                    if hit { count += 1 } else {
+                        if c > from { join_zone(mut out, Zone { s, r0: r, r1: r, c0: from, c1: c - 1 }) }
+                        from = c + 1
+                    }
+                }
+                if out.len() > 5000 { fail Refused { why: "Those cells are in too many separate places. Select a smaller part first" } }
+            }
+        }
+    }
+    if out.len() > 0 {
+        w.pick(out[0].r0, out[0].c0)
+        w.at.sel = move out
+        w.turn += 1
+    }
+    count
+}
+
+/// Adds a stretch of a row, growing the block above it when it is as wide.
+priv fn join_zone(mut l: Vec<Zone>, z: Zone) {
+    let i = l.len()
+    let left: u32 = 40
+    while i > 0 && left > 0 {
+        i -= 1
+        left -= 1
+        if l[i].r1 + 1 == z.r0 && l[i].c0 == z.c0 && l[i].c1 == z.c1 {
+            l[i].r1 = z.r0
+            return
+        }
+    }
+    l.push(z)
+}
+
+pub fn Work.ruled(w: Work, r: u32, c: u32) -> bool {
+    for q in w.sheet().conds { for z in q.zones { if z.has(r, c) { return true } } }
+    false
+}
+
+/// Takes out the rows with nothing in them, among those selected or on the whole sheet.
+pub fn Work.drop_empty_rows(mut w: Work) -> u32 fails { Refused } {
+    let z = w.zone()
+    let end = w.sheet().used().0
+    let (r0, r1) = if z.h() > 1 { (z.r0, std.num.min(z.r1 + 1, end)) } else { (0u32, end) }
+    w.hold()
+    let n: u32 = 0
+    let r = r1
+    while r > r0 {
+        r -= 1
+        let some = false
+        for c in 0..w.c.cols { if w.any_at(r, c) {
+            some = true
+            break
+        } }
+        if some || w.sheet().sifted(r) { continue }
+        w.delete_rows(r, 1)?
+        n += 1
+    }
+    w.let_go()
+    if n > 0 { w.pick(std.num.min(w.at.r, end - n), w.at.c) }
+    n
+}
+
+// ---- Finding an input ------------------------------------------------------------------------
+
+/// Puts a value in a cell without a step to take back, and gives what a formula makes of it.
+priv fn Work.attempt(mut w: Work, r: u32, c: u32, x: f64, at: Zone) -> f64 {
+    let i = w.at.at.to_u64()
+    let k = w.b.sheets[i].make(r, c)
+    w.b.sheets[i].rows[r.to_u64()].cells[k].v = Val.Num(x)
+    w.b.age += 1
+    w.c.begin(w.b)
+    let v = w.c.fetch(w.b, at.s, at.r0, at.c0)
+    if v is .Num(n) { n } else { 0.0 / 0.0 }
+}
+
+/// Finds the number in cell `by` that makes the formula in `goal` give `want`, and puts it there.
+pub fn Work.seek_goal(mut w: Work, goal: str, want: f64, by: str) -> f64 fails { Refused } {
+    let why = "Write the cells as  B5  and  B2"
+    let .Some(t) = area(upper_str(goal.trim()), w.id()) else { fail Refused { why } }
+    let .Some(q) = area(upper_str(by.trim()), w.id()) else { fail Refused { why } }
+    if !t.one() || !q.one() { fail Refused { why } }
+    if !(if w.sheet().slot(t.r0, t.c0) is .Some(k) { k.f != 0 } else { false }) { fail Refused { why: "${zone_name(t)} has no formula to work with" } }
+    if if w.sheet().slot(q.r0, q.c0) is .Some(k) { k.f != 0 } else { false } { fail Refused { why: "${zone_name(q)} has a formula. Choose a cell with a number in it" } }
+    w.guard(q)?
+    let start: f64 = 0.0
+    let old = w.c.fetch(w.b, q.s, q.r0, q.c0)
+    if old is .Num(n) { start = n }
+    let near_to = std.f64.max(want.abs(), 1.0) * 1e-10
+    let (r, c) = (q.r0, q.c0)
+    let (best, gap) = (start, 1e300f64)
+    let (x0, x1) = (start, if start == 0.0 { 1.0 } else { start * 1.01 })
+    let f0 = w.attempt(r, c, x0, t) - want
+    let f1 = w.attempt(r, c, x1, t) - want
+    // Two inputs whose results lie on both sides of what is wanted.
+    let (lo, hi, flo): (Option<f64>, f64, f64) = (.None, 0.0, 0.0)
+    if f0 * f1 < 0.0 {
+        lo = .Some(x0)
+        hi = x1
+        flo = f0
+    }
+    if f0.abs() < gap {
+        gap = f0.abs()
+        best = x0
+    }
+    for _ in 0..80u32 {
+        if f1.abs() < gap {
+            gap = f1.abs()
+            best = x1
+        }
+        if gap <= near_to || f1 == f0 || f1 != f1 { break }
+        let x2 = x1 - f1 * (x1 - x0) / (f1 - f0)
+        x0 = x1
+        f0 = f1
+        x1 = x2
+        f1 = w.attempt(r, c, x1, t) - want
+        if lo is .None && f0 * f1 < 0.0 {
+            lo = .Some(x0)
+            hi = x1
+            flo = f0
+        }
+    }
+    if gap > near_to {
+        // Looks further and further away on both sides, then halves.
+        let step = std.f64.max(start.abs(), 1.0) / 1024.0
+        let fs = w.attempt(r, c, start, t) - want
+        let k: u32 = 0
+        while lo is .None && k < 60 {
+            for x in [start + step, start - step] {
+                let f = w.attempt(r, c, x, t) - want
+                if lo is .None && f * fs < 0.0 {
+                    lo = .Some(start)
+                    hi = x
+                    flo = fs
+                }
+            }
+            step *= 2.0
+            k += 1
+        }
+        if lo is .Some(a0) {
+            let a = a0
+            for _ in 0..200u32 {
+                let m = (a + hi) / 2.0
+                let f = w.attempt(r, c, m, t) - want
+                if f.abs() < gap {
+                    gap = f.abs()
+                    best = m
+                }
+                if f * flo > 0.0 { a = m } else { hi = m }
+            }
+        }
+    }
+    // A round number is nicer when it is as good.
+    let tidy = number_of(std.bytes.of_str(general_in(best, 11))) catch { Fault { .. } => best }
+    if (w.attempt(r, c, tidy, t) - want).abs() <= std.f64.max(gap, near_to) { best = tidy }
+    let i = w.at.at.to_u64()
+    let k = w.b.sheets[i].make(r, c)
+    w.b.sheets[i].rows[r.to_u64()].cells[k].v = move old
+    w.b.age += 1
+    w.c.begin(w.b)
+    if gap > std.f64.max(want.abs(), 1.0) * 1e-6 { fail Refused { why: "No number in ${zone_name(q)} gives that result" } }
+    w.begin()
+    w.put([(r, c, Val.Num(best))])
+    w.pick(r, c)
+    w.done()
+    best
+}
+
+// ---- Lists over several sheets ---------------------------------------------------------------
+
+/// Whether a formula looks only at its own row inside a list, so that the row can go elsewhere.
+priv fn stays(e: Ex, r: u32, z: Zone) -> bool {
+    match e {
+        .Ref(f) => f.s == OWN && f.r0 == r && f.r1 == r && f.lock & 5 == 0 && f.c0 >= z.c0 && f.c1 <= z.c1
+        .Call { a, .. } => {
+            for x in a { if !stays(x, r, z) { return false } }
+            true
+        }
+        .Un { x, .. } => stays(x, r, z)
+        .Bin { l, r: q, .. } => stays(l, r, z) && stays(q, r, z)
+        .Skip | .Num(_) | .Str(_) | .Bool(_) | .Err(_) => true
+        _ => false
+    }
+}
+
+/// Makes a sheet for each value of a column with the rows that have it, and gives how many.
+pub fn Work.split_sheets(mut w: Work, by: str) -> u64 fails { Refused } {
+    let z = w.listed()?
+    let c0 = w.col_named(z, by)?
+    let kinds = w.different(z, c0)?
+    if kinds.len() > 100 { fail Refused { why: "That would make ${kinds.len()} sheets. Choose a column with fewer different values" } }
+    let home = w.at.at
+    let widths = [w.sheet().col_w(c) for c in z.c0..z.c1 + 1]
+    let rows: Vec<Vec<u32>> = [[z.r0] for _ in kinds]
+    let place = std.Map.new<str, u64>()
+    for i in 0..kinds.len() { place.insert(key_of(kinds[i]), i) }
+    for r in z.r0 + 1..z.r1 + 1 { if place.lookup(key_of(w.c.fetch(w.b, z.s, r, c0))) is .Some(i) { rows[i].push(r) } }
+    w.begin()
+    for i in 0..kinds.len() {
+        w.go_sheet(home)
+        let title = w.sheet_name(w.shown(if rows[i].len() > 1 { rows[i][1] } else { z.r0 }, c0))
+        let id = w.b.place.len().to_u32()
+        let l: Vec<(u32, u32, Vec<Slot>)> = []
+        for k in 0..rows[i].len() {
+            let (r, to) = (rows[i][k], k.to_u32())
+            for c in z.c0..z.c1 + 1 {
+                let q = Slot { col: c - z.c0, look: w.sheet().look_at(r, c), v: w.c.fetch(w.b, z.s, r, c) }
+                let f = if w.sheet().slot(r, c) is .Some(x) { x.f } else { 0 }
+                if f != 0 { if w.b.forms[f.to_u64() - 1].raw == "" && w.b.forms[f.to_u64() - 1].mode != 2 && stays(w.b.forms[f.to_u64() - 1].ex, r, z) {
+                    let any = false
+                    let e = moved_ex(w.b.forms[f.to_u64() - 1].ex, .Block { from: Zone { r0: r, r1: r, ..z }, s: z.s, r: to, c: 0 }, z.s, mut any)
+                    q.f = w.b.add_form(Form { ex: move e })
+                    q.v = Val.Empty
+                } }
+                if q.f != 0 || q.look != 0 || !(q.v is .Empty) { l.push((to, c - z.c0, [move q])) }
+            }
+        }
+        w.b.place.push(NONE)
+        let at = home + 1 + i.to_u32()
+        w.act(.SheetIn { at, sheet: [Sheet { id, name: move title, cols: [Col { w: x, hide: false } for x in widths], froze_r: 1 }] })
+        w.act(.Cells { s: id, l: move l })
+    }
+    w.go_sheet(home + 1)
+    w.done()
+    kinds.len()
+}
+
+/// Puts the lists of all sheets on show under one another on a new sheet, matched by headings.
+pub fn Work.join_sheets(mut w: Work) -> u64 fails { Refused } {
+    let heads: Vec<str> = ["sheet"]
+    let head = w.b.look_id(Look { flags: BOLD, fill: 0xD9E1F2, b: 0x1000000 })
+    let out: Vec<(u32, u32, Val, str, u32)> = [(0, 0, Val.Text("Sheet"), "", head)]
+    let to: u32 = 1
+    let count: u64 = 0
+    for i in 0..w.b.sheets.len() {
+        if w.b.sheets[i].hide != 0 { continue }
+        let u = w.b.sheets[i].used()
+        if u.0 == 0 { continue }
+        let s = w.b.sheets[i].id
+        let name = w.b.sheets[i].name.clone()
+        // The first row with anything in it holds the headings.
+        let r0: u32 = 0
+        let none = true
+        while none && r0 < u.0 {
+            for c in 0..u.1 { if !(w.c.value(w.b, s, r0, c) is .Empty) { none = false } }
+            if none { r0 += 1 }
+        }
+        let place: Vec<u32> = []
+        for c in 0..u.1 {
+            let v = w.c.fetch(w.b, s, r0, c)
+            let t = text(v) catch { Fault { .. } => "" }
+            let low = fold_str(t)
+            if low == "" {
+                // A column without a heading counts only if something is in it.
+                let some = false
+                for r in r0 + 1..u.0 { if !(w.c.value(w.b, s, r, c) is .Empty) {
+                    some = true
+                    break
+                } }
+                if !some {
+                    place.push(0)
+                    continue
+                }
+                low = "\u{1}$c"
+            }
+            let k: u64 = 0
+            while k < heads.len() && (heads[k] != low || k == 0) { k += 1 }
+            if k == heads.len() {
+                heads.push(move low)
+                out.push((0, k.to_u32(), Val.Text(t), "", head))
+            }
+            place.push(k.to_u32())
+        }
+        for r in r0 + 1..u.0 {
+            let some = false
+            for c in 0..u.1 {
+                let v = w.c.fetch(w.b, s, r, c)
+                if v is .Empty { continue }
+                some = true
+                let k = w.b.look(w.b.sheets[i].look_at(r, c))
+                out.push((to, place[c.to_u64()], move v, "", w.b.look_id(Look { fmt: k.fmt })))
+            }
+            if !some { continue }
+            out.push((to, 0, Val.Text(name.clone()), "", 0))
+            to += 1
+            if to >= ROWS { fail Refused { why: "Together that is more rows than a sheet has" } }
+        }
+        count += 1
+    }
+    if count < 2 { fail Refused { why: "Only one sheet has anything on it" } }
+    w.begin()
+    let name = w.sheet_name("All")
+    let last = w.b.sheets.len().to_u32() - 1
+    w.go_sheet(last)
+    w.sheet_of(name, out, true)
+    w.done()
+    count
+}
+
+// ---- Where numbers come from -----------------------------------------------------------------
+
+/// Selects the cells the formula in the selected cell uses, going to their sheet if need be.
+pub fn Work.go_uses(mut w: Work) -> bool {
+    let (r, c, own) = (w.at.r, w.at.c, w.id())
+    let f = if w.sheet().slot(r, c) is .Some(k) { k.f } else { 0 }
+    if f == 0 { return false }
+    let l: Vec<Zone> = []
+    refs_in(w.b.forms[f.to_u64() - 1].ex, own, mut l)
+    l.retain(|z| z.s != NONE)
+    if l.len() == 0 { return false }
+    let here = false
+    for z in l { if z.s == own { here = true } }
+    let s = if here { own } else { l[0].s }
+    let at = w.b.find(s)
+    if at == NONE || w.b.sheets[at.to_u64()].hide != 0 { return false }
+    if !here { w.go_sheet(at) }
+    l.retain(|z| z.s == s)
+    w.pick(l[0].r0, l[0].c0)
+    w.at.sel = move l
+    w.turn += 1
+    true
+}
+
+/// Selects the cells whose formulas use the selected one, and gives how many there are in all.
+pub fn Work.go_users(mut w: Work) -> u64 {
+    let (r, c, own) = (w.at.r, w.at.c, w.id())
+    let found: Vec<Zone> = []
+    for s in w.b.sheets { for y in 0..s.rows.len() { for k in s.rows[y].cells {
+        if k.f == 0 { continue }
+        let l: Vec<Zone> = []
+        refs_in(w.b.forms[k.f.to_u64() - 1].ex, s.id, mut l)
+        for z in l { if z.s == own && z.has(r, c) {
+            found.push(zone_of(s.id, y.to_u32(), k.col))
+            break
+        } }
+    } } }
+    let n = found.len()
+    if n == 0 { return 0 }
+    let s = found[0].s
+    for z in found { if z.s == own { s = own } }
+    found.retain(|z| z.s == s)
+    let at = w.b.find(s)
+    if s != own {
+        if w.b.sheets[at.to_u64()].hide != 0 { return n }
+        w.go_sheet(at)
+    }
+    let l: Vec<Zone> = []
+    for z in found { if l.len() < 5000 { join_zone(mut l, z) } }
+    w.pick(l[0].r0, l[0].c0)
+    w.at.sel = move l
+    w.turn += 1
+    n
+}
+
+// ---- Tick boxes and headings on every page ---------------------------------------------------
+
+/// The number format that shows 1 as a ticked box and 0 as an empty one, in Excel too.
+pub const TICK: str = "[=1]\"☑\";[=0]\"☐\";General"
+
+pub fn Work.is_tick(w: Work, r: u32, c: u32) -> bool { w.b.fmt_of(w.b.look(w.sheet().look_at(r, c)).fmt) == TICK }
+
+/// Makes the selected cells tick boxes, or plain cells again.
+pub fn Work.set_ticks(mut w: Work) fails { Refused } {
+    let on = !w.is_tick(w.at.r, w.at.c)
+    let l: Vec<(u32, u32, Val)> = []
+    for z in w.zones() {
+        if z.all_rows() || z.all_cols() || z.h() > 5000 || z.w() > 200 { fail Refused { why: "Select just the cells that are to be tick boxes" } }
+        w.guard(z)?
+        for r in z.r0..z.r1 + 1 { for c in z.c0..z.c1 + 1 {
+            let m = w.sheet().block(r, c)
+            if m.r0 != r || m.c0 != c || w.sheet().sifted(r) { continue }
+            if on && w.any_at(r, c) {
+                let v = w.c.fetch(w.b, z.s, r, c)
+                if !(if v is .Num(n) { n == 0.0 || n == 1.0 } else { false }) { fail Refused { why: "Choose empty cells. ${cell_name(r, c)} already has something in it" } }
+            }
+            if on && !w.any_at(r, c) { l.push((r, c, Val.Num(0.0))) } else if !on && w.is_tick(r, c) { l.push((r, c, Val.Empty)) }
+        } }
+    }
+    w.hold()
+    w.begin()
+    w.put(move l)
+    w.done()
+    let f = w.b.fmt_id(if on { TICK } else { "General" })
+    w.dress(.Fmt(f))?
+    w.dress(.Across(if on { 2 } else { 0 }))?
+    w.let_go()
+}
+
+/// Ticks a box or takes the tick off. False when the cell is no box.
+pub fn Work.flip_tick(mut w: Work, r: u32, c: u32) -> bool {
+    if !w.is_tick(r, c) || (if w.sheet().slot(r, c) is .Some(k) { k.f != 0 } else { false }) { return false }
+    let on = if w.c.fetch(w.b, w.id(), r, c) is .Num(n) { n == 1.0 } else { false }
+    w.begin()
+    w.put([(r, c, Val.Num(if on { 0.0 } else { 1.0 }))])
+    w.done()
+    true
+}
+
+/// Makes the selected blocks the only part that is printed, or prints everything again.
+pub fn Work.set_area(mut w: Work, on: bool) {
+    let id = w.id()
+    let l = w.b.names.clone()
+    l.retain(|n| !(n.name == "_xlnm.Print_Area" && n.s == id))
+    if on {
+        let ex: Ex = .Skip
+        for z in w.zones() {
+            let e: Ex = .Ref(Ref { s: id, r0: z.r0, c0: z.c0, r1: z.r1, c1: z.c1, lock: 15, kind: if z.one() { 0 } else if z.all_rows() { 2 } else if z.all_cols() { 3 } else { 1 } })
+            ex = if ex is .Skip { move e } else { .Bin { op: ',', l: move ex, r: move e } }
+        }
+        l.push(Name { name: "_xlnm.Print_Area", s: id, ex: move ex })
+    }
+    w.begin()
+    w.act(.Names { names: move l, tables: w.b.tables.clone() })
+    w.done()
+}
+
+/// Repeats the selected rows, or whole selected columns, on every printed page; or no longer.
+pub fn Work.set_titles(mut w: Work, on: bool) {
+    let id = w.id()
+    let z = w.zone()
+    let l = w.b.names.clone()
+    let old: Vec<Zone> = []
+    for n in l { if n.name == "_xlnm.Print_Titles" && n.s == id { refs_in(n.ex, id, mut old) } }
+    l.retain(|n| !(n.name == "_xlnm.Print_Titles" && n.s == id))
+    if on {
+        let cols = z.all_rows() && !z.all_cols()
+        let q = if cols { Ref { s: id, r1: ROWS - 1, c0: z.c0, c1: z.c1, lock: 15, kind: 2 } } else { Ref { s: id, r0: z.r0, r1: std.num.min(z.r1, z.r0 + 200), c1: COLS - 1, lock: 15, kind: 3 } }
+        let ex: Ex = .Ref(q)
+        for o in old {
+            // Rows and columns can both be repeated.
+            if o.all_rows() == cols { continue }
+            let e: Ex = .Ref(Ref { s: id, r0: o.r0, c0: o.c0, r1: o.r1, c1: o.c1, lock: 15, kind: if cols { 3 } else { 2 } })
+            ex = if cols { .Bin { op: ',', l: move ex, r: move e } } else { .Bin { op: ',', l: move e, r: move ex } }
+            break
+        }
+        l.push(Name { name: "_xlnm.Print_Titles", s: id, ex: move ex })
+    }
+    w.begin()
+    w.act(.Names { names: move l, tables: w.b.tables.clone() })
+    w.done()
+}

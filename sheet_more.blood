@@ -1,0 +1,238 @@
+/// Commands of the sheet side that work on whole lists, and the marks that fold groups of rows.
+namespace writer
+
+pub const S_GOAL: u32 = 8410
+pub const S_SUMMARY: u32 = 8411
+pub const S_SUBTOTALS: u32 = 8412
+pub const S_SUBTOTALS_OFF: u32 = 8413
+pub const S_GROUP: u32 = 8414
+pub const S_UNGROUP: u32 = 8415
+pub const S_FOLD: u32 = 8416
+pub const S_UNFOLD: u32 = 8417
+pub const S_SPECIAL: u32 = 8418
+/// The kinds of cells `Work.special` finds, in its order.
+pub const S_SPECIAL0: u32 = 8420
+pub const S_EMPTY_ROWS: u32 = 8440
+pub const S_TITLES: u32 = 8441
+pub const S_TITLES_OFF: u32 = 8442
+pub const S_TICK: u32 = 8443
+pub const S_SPLIT_SHEETS: u32 = 8444
+pub const S_JOIN_SHEETS: u32 = 8445
+pub const S_USES: u32 = 8446
+pub const S_USED_BY: u32 = 8447
+pub const S_OPEN: u32 = 8448
+pub const S_UNNAME: u32 = 8449
+
+pub const I_GOAL: u64 = 200
+pub const I_SUMMARY: u64 = 201
+pub const I_SUBTOTAL: u64 = 202
+pub const I_GROUP: u64 = 203
+pub const I_UNGROUP: u64 = 204
+pub const I_FOLD: u64 = 205
+pub const I_UNFOLD: u64 = 206
+pub const I_SPECIAL: u64 = 207
+pub const I_TITLES: u64 = 208
+pub const I_TICK: u64 = 209
+pub const I_SPLITS: u64 = 210
+pub const I_JOINS: u64 = 211
+pub const I_USES: u64 = 212
+pub const I_USED: u64 = 213
+pub const I_UNLOCK: u64 = 214
+
+/// Icons of these commands, written as those in `ICONS`. The first is number 200.
+pub const SHEET_ICONS: [str; 15] = [
+    "#0W17C11 13 8C11 13 4#6D11 13 1.8#2W19L11 13 20 4L16.5 4.2 20 4 19.8 7.5",
+    "#0R3 3 18 18 1#1B3 3 18 5 0B3 3 5.5 18 0#4B11 11 7.5 2.6 0.5#3B11 15.5 4.5 2.6 0.5",
+    "#0W18L8 4.5 20 4.5L8 9 20 9L8 13.5 20 13.5#1B3.5 17 17 4 1#7L6 19 11 19#0L4 4.5 4 13.5",
+    "#0W18L11 5 20 5L11 10 20 10L11 15 20 15#1W18L6.5 4 4 4 4 16 6.5 16#1L11 20 20 20",
+    "#0W18L11 5 20 5L11 10 20 10L11 15 20 15#2W19L3 7 7.5 12L7.5 7 3 12",
+    "#1R3 5 9 9 1.5#1W19L5.3 9.5 9.7 9.5#0W18L15 7 21 7L15 12 21 12L3.5 19 21 19",
+    "#1R3 5 9 9 1.5#1W19L5.3 9.5 9.7 9.5L7.5 7.3 7.5 11.7#0W18L15 5 21 5L15 9.5 21 9.5L15 14 21 14L3.5 19 21 19",
+    "#0W15R3 3 6 6 0.8R15 3 6 6 0.8R3 15 6 6 0.8#3B9.5 9.5 7 7 0.8#1W19L14 14 20.5 20.5",
+    "#1B4 2.5 16 5 1#0R4 2.5 16 8 1#1B4 13.5 16 4 1#0R4 13.5 16 8 1",
+    "#0R3.5 3.5 17 17 2#3W26L7.5 12 11 15.5 17 8",
+    "#1B3 4 7.5 16 1#0W18L12.5 12 15 12#3B16 3 5.5 5 0.8#6B16 9.5 5.5 5 0.8#4B16 16 5.5 5 0.8",
+    "#3B2.5 3 5.5 5 0.8#6B2.5 9.5 5.5 5 0.8#4B2.5 16 5.5 5 0.8#0W18L9.5 12 12 12#1B13.5 4 7.5 16 1",
+    "#1R14 14 7.5 6.5 1#3D4.5 5 2.2D4.5 15 2.2#0W17L6.5 6 14 15.5L6.7 15.2 14 17.5L11 16 14 17.5 11.8 19.5",
+    "#1R2.5 3.5 7.5 6.5 1#4D19.5 9 2.2D19.5 19 2.2#0W17L10 7 17 9L10 8.5 17.5 17.7L14.8 17 17.5 17.7 17.2 14.8",
+    "#4B4.5 10.5 15 10.5 2#0W19A12 8 4 4 7.4L8 8 8 11#7D12 15.5 1.6",
+]
+
+/// The headings of the list around the selected cell, as text boxes ask for them.
+priv fn App.list_at(mut a: App) -> calc.Zone fails { calc.Refused } {
+    let z = a.k.w.target()
+    if z.h() < 2 { fail calc.Refused { why: "Select a cell inside a list with headings first" } }
+    z
+}
+
+/// A column's heading, or its letter when it has none.
+priv fn App.col_said(mut a: App, z: calc.Zone, c: u32) -> str {
+    let t = a.k.w.shown(z.r0, c)
+    if t == "" || t.contains(",") || t.contains("\n") { calc.col_name(c) } else { t }
+}
+
+/// Runs a command, and says whether it was one of these.
+pub fn App.list_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Refused } {
+    if id >= S_SPECIAL0 && id < S_SPECIAL0 + 12 {
+        let n = a.k.w.special(id - S_SPECIAL0)?
+        a.after()
+        a.note = if n == 0 { "There are no such cells here" } else if n == 1 { "1 cell found" } else { "$n cells found and selected" }
+        return true
+    }
+    match id {
+        S_GOAL => {
+            let at = calc.cell_name(a.k.w.at.r, a.k.w.at.c)
+            let formula = if a.k.w.sheet().slot(a.k.w.at.r, a.k.w.at.c) is .Some(k) { k.f != 0 } else { false }
+            a.ask_for(id, "Find the number that gives a result", ["The cell with the formula", "The result it should give", "The cell whose number may change"], [if formula { at.clone() } else { "" }, "", if formula { "" } else { at.clone() }])
+        }
+        S_SUMMARY | S_SUBTOTALS => {
+            let z = a.list_at()?
+            let (x, y) = (a.col_said(z, a.k.w.at.c), a.col_said(z, a.k.w.number_col(z)))
+            if id == S_SUMMARY { a.ask_for(id, "Summary on a new sheet", ["A row for each value of the column", "Work out: sum, count, average, largest or smallest", "A column for each value of (may be empty)"], [x, "sum $y"]) } else { a.ask_for(id, "Subtotals", ["Sort by this column and total each group", "Work out: sum, count, average, largest or smallest"], [x, "sum $y"]) }
+        }
+        S_SPLIT_SHEETS => {
+            let z = a.list_at()?
+            a.ask_for(id, "One sheet for each value", ["The column whose values make the sheets"], [a.col_said(z, a.k.w.at.c)])
+        }
+        S_UNNAME => {
+            let n = a.k.w.drop_name(from16(a.fields[F_DEFINE.to_u64()].t).trim().clone())?
+            a.typing_in = .None
+            a.after()
+            a.note = "$n is no longer a name"
+        }
+        S_SUBTOTALS_OFF => {
+            let n = a.k.w.subtotals_off()?
+            a.after()
+            a.note = if n == 0 { "There are no subtotals on this sheet" } else { "Took out $n rows of totals" }
+        }
+        S_GROUP | S_UNGROUP => {
+            a.k.w.group(id == S_GROUP)?
+            a.after()
+            if id == S_GROUP { a.note = "Click the − beside the next row or column to fold the group" }
+        }
+        S_FOLD | S_UNFOLD => {
+            a.k.w.fold_all(id == S_FOLD)?
+            a.after()
+        }
+        S_SPECIAL => {
+            let (x, y) = a.menu_spot(id)
+            let l: Vec<(u32, u64, str)> = []
+            for t in ["Empty cells", "Formulas", "Typed values", "Numbers", "Text", "Errors", "Cells with notes", "Cells with colour rules", "Cells with rules for typing", "Values that repeat", "Only cells on show", "Cells unlike the one above"] { l.push((S_SPECIAL0 + l.len().to_u32(), 0, t.clone())) }
+            a.open_menu(x, y, 230, 0, move l)
+        }
+        S_EMPTY_ROWS => {
+            let n = a.k.w.drop_empty_rows()?
+            a.after()
+            a.note = if n == 0 { "There are no empty rows here" } else if n == 1 { "Removed 1 empty row" } else { "Removed $n empty rows" }
+        }
+        S_TITLES | S_TITLES_OFF => {
+            a.k.w.set_titles(id == S_TITLES)
+            a.after()
+            let z = a.k.w.zone()
+            a.note = if id == S_TITLES_OFF { "Nothing is repeated on the pages now" } else if z.all_rows() { "Columns ${calc.col_name(z.c0)} to ${calc.col_name(z.c1)} will be on every page" } else { "Rows ${z.r0 + 1} to ${z.r1 + 1} will be on every page" }
+        }
+        S_TICK => {
+            a.k.w.set_ticks()?
+            a.after()
+        }
+        S_JOIN_SHEETS => {
+            let n = a.k.w.join_sheets()?
+            a.sheet_moved()
+            a.note = "$n sheets are now one below another here"
+        }
+        S_USES => {
+            let was = a.k.w.id()
+            if !a.k.w.go_uses() { fail calc.Refused { why: "Select a cell with a formula that uses other cells" } }
+            if a.k.w.id() != was { a.sheet_moved() } else { a.after() }
+        }
+        S_USED_BY => {
+            let was = a.k.w.id()
+            let n = a.k.w.go_users()
+            if a.k.w.id() != was { a.sheet_moved() } else { a.after() }
+            a.note = if n == 0 { "No formula uses this cell" } else if n == 1 { "1 formula uses it" } else { "$n formulas use it" }
+        }
+        S_OPEN => {
+            let on = a.look_here().flags & calc.OPEN == 0
+            a.k.w.dress(.Flag { bit: calc.OPEN, on })?
+            a.after()
+            a.note = if on { "These cells can still be changed when the sheet is locked" } else { "These cells are locked with the sheet" }
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Finishes a command that asked for something. False when it was not one of these.
+pub fn App.list_done(mut a: App, what: u32, x: str, y: str, z: str) -> bool needs { All } fails { calc.Refused } {
+    match what {
+        S_GOAL => {
+            let .Some(v) = calc.typed_num(y, a.k.w.year) else { fail calc.Refused { why: "Write the result as a number" } }
+            let n = a.k.w.seek_goal(x, v.0, z)?
+            a.after()
+            a.note = "${calc.upper_str(z)} is now ${calc.general_in(n, 11)}"
+        }
+        S_SUMMARY => {
+            a.k.w.summary(x, y, z)?
+            a.sheet_moved()
+        }
+        S_SUBTOTALS => {
+            a.k.w.subtotals(x, y)?
+            a.after()
+        }
+        S_SPLIT_SHEETS => {
+            let n = a.k.w.split_sheets(x)?
+            a.sheet_moved()
+            a.note = if n == 1 { "Made 1 sheet" } else { "Made $n sheets" }
+        }
+        _ => return false
+    }
+    true
+}
+
+// ---- Folding ---------------------------------------------------------------------------------
+
+/// Where the − or + that folds a group is, beside the row or column after it.
+priv fn App.fold_box(a: App, col: bool, i: u32) -> Option<(Rect, bool)> {
+    let mark = a.k.w.sheet().fold_mark(col, i)
+    if mark == 0 { return .None }
+    let q = a.cells_box()
+    let n = a.px(11)
+    let (l, t) = if col { (a.col_x(i) + a.px(2), (a.bar_low() + q.t - n) / 2) } else { (a.left() + a.px(2), (a.row_y(i) + a.row_y(i + 1) - n) / 2) }
+    let b = Rect { l, t, r: l + n, b: t + n }
+    if (if col { l < q.l || a.col_x(i + 1) - a.col_x(i) < n } else { t < q.t || a.row_y(i + 1) - a.row_y(i) < n }) { return .None }
+    .Some((b, mark == 2))
+}
+
+pub fn App.draw_fold(mut a: App, col: bool, i: u32) {
+    if a.fold_box(col, i) is .Some(k) {
+        let ink = a.theme().accent
+        let (q, w) = (k.0, std.num.max(a.px(1), 1))
+        a.cv.fill(q, 0xFFFFFF)
+        a.cv.frame(q, w, ink)
+        let (x, y) = ((q.l + q.r) / 2, (q.t + q.b) / 2)
+        a.cv.fill(Rect { l: q.l + a.px(3), t: y - w / 2, r: q.r - a.px(3), b: y - w / 2 + w }, ink)
+        if k.1 { a.cv.fill(Rect { l: x - w / 2, t: q.t + a.px(3), r: x - w / 2 + w, b: q.b - a.px(3) }, ink) }
+    }
+}
+
+/// A click among the headings: folds a group if one's mark is there.
+pub fn App.fold_click(mut a: App, x: i32, y: i32) -> bool needs { Win, Measure } {
+    let q = a.cells_box()
+    let col = y < q.t
+    if a.k.on || (col && x < q.l) { return false }
+    let at = a.cell_at(std.num.max(x, q.l), std.num.max(y, q.t))
+    let i = if col { at.1 } else { at.0 }
+    if a.fold_box(col, i) is .Some(k) && k.0.pad(-a.px(2)).has(x, y) {
+        a.k.w.fold(col, i)
+        a.after()
+        return true
+    }
+    false
+}
+
+/// A click or the space bar on a tick box.
+pub fn App.tick(mut a: App, r: u32, c: u32) -> bool needs { Win, Measure } {
+    if !a.k.w.flip_tick(r, c) { return false }
+    a.after()
+    true
+}

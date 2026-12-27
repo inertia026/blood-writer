@@ -1,6 +1,108 @@
 /// What sits on or beside the cells: pictures, charts, notes, links, rules and printing settings.
 namespace calc
 
+/// Keeps the names of tables' columns the same as their headings, as files need them, and makes
+/// formulas that use a changed name follow. Belongs inside a change.
+pub fn Work.name_heads(mut w: Work) {
+    let l = w.b.tables.clone()
+    let any = false
+    let forms: Vec<(u32, Form)> = []
+    for i in 0..l.len() {
+        let z = l[i].zone
+        let k = w.b.find(z.s)
+        if !l[i].heads || k == NONE { continue }
+        for c in 0..std.num.min(l[i].cols.len(), z.w().to_u64()) {
+            let (r, col) = (z.r0, z.c0 + c.to_u32())
+            let there = if w.b.sheets[k.to_u64()].slot(r, col) is .Some(q) { q.f == 0 && (if q.v is .Text(t) { t == l[i].cols[c] } else { false }) } else { false }
+            if there { continue }
+            let look = w.b.sheets[k.to_u64()].look_at(r, col)
+            let slot = if w.b.sheets[k.to_u64()].slot(r, col) is .Some(q) { q.to_owned() } else { Slot { col } }
+            let v = if slot.f != 0 { w.c.fetch(w.b, z.s, r, col) } else { slot.v.clone() }
+            let s = if v is .Empty { "" } else { format(w.b.fmt_of(w.b.look(look).fmt).to_owned(), v, w.b.mac, 11).s.clone() }
+            if s == "" { s = l[i].cols[c].clone() }
+            // No two columns share a name.
+            let base = s.clone()
+            let no: u64 = 2
+            let again = true
+            while again {
+                again = false
+                for j in 0..l[i].cols.len() { if j != c && fold_str(l[i].cols[j]) == fold_str(s) { again = true } }
+                if again {
+                    s = "$base$no"
+                    no += 1
+                }
+            }
+            w.act(.Cells { s: z.s, l: [(r, col, [Slot { col, look, v: Val.Text(s.clone()) }])] })
+            if s == l[i].cols[c] { continue }
+            for f in 0..w.b.forms.len() {
+                let hit = false
+                let e = recalled(w.b.forms[f].ex, l[i].name, l[i].cols[c], s, mut hit)
+                if hit { forms.push((f.to_u32(), Form { ex: move e, ..w.b.forms[f].clone() })) }
+            }
+            if forms.len() > 0 { w.act(.Forms(std.mem.replace(mut forms, []))) }
+            l[i].cols[c] = move s
+            any = true
+        }
+    }
+    if any { w.act(.Names { names: w.b.names.clone(), tables: move l }) }
+}
+
+/// A formula with a table's column under another name.
+priv fn recalled(e: Ex, table: str, old: str, new: str, mut hit: bool) -> Ex {
+    match e {
+        .Table { name, part, c0, c1 } => {
+            if fold_str(name) != fold_str(table) { return e.clone() }
+            let (a, b) = (fold_str(c0) == fold_str(old), fold_str(c1) == fold_str(old))
+            if a || b { hit = true }
+            Ex.Table { name: name.clone(), part, c0: if a { new.clone() } else { c0.clone() }, c1: if b { new.clone() } else { c1.clone() } }
+        }
+        .Call { f, a } => Ex.Call { f, a: recalled_all(a, table, old, new, mut hit) }
+        .Named { name, a } => Ex.Named { name: name.clone(), a: recalled_all(a, table, old, new, mut hit) }
+        .Un { op, x } => {
+            let y = recalled(x, table, old, new, mut hit)
+            Ex.Un { op, x: move y }
+        }
+        .Bin { op, l, r } => {
+            let x = recalled(l, table, old, new, mut hit)
+            let y = recalled(r, table, old, new, mut hit)
+            Ex.Bin { op, l: move x, r: move y }
+        }
+        _ => e.clone()
+    }
+}
+
+priv fn recalled_all(a: Vec<Ex>, table: str, old: str, new: str, mut hit: bool) -> Vec<Ex> {
+    let out: Vec<Ex> = []
+    for x in a { out.push(recalled(x, table, old, new, mut hit)) }
+    out
+}
+
+/// Lets a table or filter reach down over the row just filled below it. Belongs inside a change.
+pub fn Work.reach_down(mut w: Work, r: u32, c: u32) {
+    if r == 0 || !w.any_at(r, c) { return }
+    let s = w.id()
+    let l = w.b.tables.clone()
+    let any = false
+    for i in 0..l.len() {
+        let z = l[i].zone
+        if z.s != s || l[i].totals || z.r1 + 1 != r || c < z.c0 || c > z.c1 { continue }
+        l[i].zone.r1 = r
+        for j in 0..l.len() { if j != i && l[j].zone.meets(l[i].zone) { return } }
+        any = true
+    }
+    if any { w.act(.Names { names: w.b.names.clone(), tables: move l }) }
+    let f = w.frame()
+    if f.filter is .Some(g0) {
+        let g = g0.clone()
+        for t in w.b.tables { if t.totals && t.zone.has(r, c) { return } }
+        if g.zone.r1 + 1 == r && c >= g.zone.c0 && c <= g.zone.c1 {
+            g.zone.r1 = r
+            f.filter = .Some(move g)
+            w.act(.Frame([move f]))
+        }
+    }
+}
+
 /// A value typed in a dialog as part of a formula: a number, a text or a formula after `=`.
 pub fn Work.operand(w: Work, t: str) -> Ex fails { Fault } {
     let e = entry_of(w.b, t, w.at.r, w.at.c, w.year, false)?
@@ -18,7 +120,7 @@ pub fn Work.add_cond(mut w: Work, move c: Cond) {
     let l: Vec<Cond> = [move c]
     l.append_move(std.mem.replace(mut f.conds, []))
     f.conds = move l
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 /// The parts of `z` that `o` leaves uncovered.
@@ -47,25 +149,22 @@ priv fn without(l: Vec<Zone>, cut: Vec<Zone>) -> Vec<Zone> {
 pub fn Work.clear_conds(mut w: Work, all: bool) {
     let f = w.frame()
     if all { f.conds = [] } else {
-        let cut = w.zones()
-        for i in 0..f.conds.len() { f.conds[i].zones = without(f.conds[i].zones, cut) }
-        f.conds.retain(|c| c.zones.len() > 0)
+        f.unrule(w.zones(), true, false)
     }
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 /// Sets what may be typed in the selected cells; `None` allows anything.
 pub fn Work.set_check(mut w: Work, move c: Option<Check>) {
     let f = w.frame()
     let cut = w.zones()
-    for i in 0..f.checks.len() { f.checks[i].zones = without(f.checks[i].zones, cut) }
-    f.checks.retain(|q| q.zones.len() > 0)
+    f.unrule(cut, false, true)
     if move c is .Some(q) {
         let one = q.clone()
         one.zones = move cut
         f.checks.push(move one)
     }
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 pub fn Work.note_at(w: Work, r: u32, c: u32) -> Option<u64> {
@@ -78,7 +177,7 @@ pub fn Work.set_note(mut w: Work, text: str) {
     let f = w.frame()
     f.notes.retain(|n| n.r != r || n.c != c)
     if text != "" { f.notes.push(Note { r, c, who: "", text: text.clone() }) }
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 pub fn Work.link_at(w: Work, r: u32, c: u32) -> Option<str> {
@@ -90,8 +189,10 @@ pub fn Work.link_at(w: Work, r: u32, c: u32) -> Option<str> {
 pub fn Work.set_url(mut w: Work, url: str) fails { Refused } {
     let z = w.zone()
     let f = w.frame()
-    f.links.retain(|k| !k.zone.meets(z))
-    if url != "" { f.links.push(Link { zone: z, url: url.clone() }) }
+    for q in w.zones() {
+        f.links.retain(|k| !k.zone.meets(q))
+        if url != "" { f.links.push(Link { zone: q, url: url.clone() }) }
+    }
     w.begin()
     w.act(.Frame([move f]))
     if url != "" {
@@ -124,7 +225,7 @@ pub fn Work.join(mut w: Work) {
 pub fn Work.set_floats(mut w: Work, move l: Vec<Float>) {
     let f = w.frame()
     f.floats = move l
-    w.reframe(move f)
+    w.remake(move f)
 }
 
 pub fn Work.add_picture(mut w: Work, kind: u32, move data: Vec<u8>, pw: i32, ph: i32) {
@@ -170,7 +271,9 @@ pub fn Work.add_chart(mut w: Work, kind: u8, stack: u8) fails { Refused } {
     let c = Chart { kind, stack, title_ex: move title, legend: if l.len() > 1 || kind == 3 || kind == 6 { if kind == 3 || kind == 6 { 1 } else { 2 } } else { 0 }, labels: kind == 3 || kind == 6, dots: kind != 2, series: move l }
     if c.title_ex is .Skip { c.title = "Chart title" }
     let all = w.sheet().floats.clone()
-    all.push(Float { seat: Seat { r: z.r0, c: std.num.min(z.c1 + 1, COLS - 9), x: 24, y: 6, w: 480, h: 290 }, chart: .Some(move c) })
+    // Beside the whole list, not over the part that was not selected.
+    let past = w.region(z.r0, z.c0).c1
+    all.push(Float { seat: Seat { r: z.r0, c: std.num.min(std.num.max(z.c1, past) + 1, COLS - 9), x: 24, y: 6, w: 480, h: 290 }, chart: .Some(move c) })
     w.set_floats(move all)
 }
 

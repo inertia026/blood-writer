@@ -1341,17 +1341,30 @@ pub fn App.open_print(mut a: App) needs { Win } {
 
 pub fn App.print_now(mut a: App) needs { Win, Measure } {
     a.l.update(mut a.d)
-    let paper = if a.cells { a.paper() } else { Paper {} }
-    let pages = if a.pdfs { a.pf.f.leaves.len().to_i32() } else if a.cells { paper.leaves.len().to_i32() } else { a.l.pages }
     let copies = std.num.clamp(whole(from16(a.fields[F_COPIES.to_u64()].t)).to_i32(), 1, 99)
     let range = from16(a.fields[F_RANGE.to_u64()].t)
     let who = a.printers[a.printer].clone()
-    let .Some(list) = page_list(if range.trim() == "" { "1-" } else { range }, std.num.max(pages, 0).to_u32()) else {
-        a.dialog.title = if pages < 2 { "There is only page 1" } else { "Pages go from 1 to $pages, such as 1-3, 5" }
-        a.type_into(F_RANGE)
-        return
+    let paper = Paper {}
+    let list: Vec<u32> = []
+    if a.cells && !a.pdfs {
+        // The sheet side reads the page numbers itself, and knows the selected cells.
+        a.close_dialog()
+        paper = a.paper(range) ?? Paper {}
+        if paper.leaves.len() == 0 {
+            a.no_pages()
+            return
+        }
+        for i in 0..paper.leaves.len() { list.push(i.to_u32()) }
+    } else {
+        let pages = if a.pdfs { a.pf.f.leaves.len().to_i32() } else { a.l.pages }
+        let .Some(got) = page_list(if range.trim() == "" { "1-" } else { range }, std.num.max(pages, 0).to_u32()) else {
+            a.dialog.title = if pages < 2 { "There is only page 1" } else { "Pages go from 1 to $pages, such as 1-3, 5" }
+            a.type_into(F_RANGE)
+            return
+        }
+        list = move got
+        a.close_dialog()
     }
-    a.close_dialog()
     let ok = a.print_pages(who, list, copies, paper)
     a.note = if ok { "Sent to $who" } else { "Printing stopped" }
     a.settle()

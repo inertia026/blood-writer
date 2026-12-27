@@ -38,11 +38,20 @@ pub fn App.switch(mut a: App, side: u32) needs { All } {
 /// After anything on the sheet changed or moved.
 @inline(never)
 pub fn App.after(mut a: App) needs { Win, Measure } {
+    let _ = a.say_locked(false)
     if a.k.float is .Some(i) && i >= a.k.w.sheet().floats.len() { a.k.float = .None }
     if a.k.float is .None { a.show_cell(a.k.w.at.r, a.k.w.at.c) }
     a.wake_caret()
     a.retitle()
     a.repaint()
+}
+
+/// Says so if the sheet's lock stopped the last change, or stops typing in the selected cell.
+pub fn App.say_locked(mut a: App, typing: bool) -> bool needs { Win } {
+    if !a.k.w.refused && !(typing && a.k.w.closed(a.k.w.at.r, a.k.w.at.c)) { return false }
+    a.k.w.refused = false
+    a.warn("This sheet is locked", "Only cells marked “Leave open” can be changed. To change the rest, turn off Lock sheet in the View tab first.")
+    true
 }
 
 /// Selects one cell and shows it.
@@ -68,7 +77,10 @@ pub fn App.sheet_run(mut a: App, id: u32) -> bool needs { All } {
         calc.Refused { why } => why
         calc.Fault { .. } => "That could not be worked out. Check the formula."
     }
-    if bad != "" { a.warn("That cannot be done", bad) }
+    if bad != "" {
+        a.k.w.abandon()
+        a.warn("That cannot be done", bad)
+    }
     true
 }
 
@@ -103,6 +115,7 @@ priv fn App.total(mut a: App, name: str) needs { All } fails { calc.Refused, cal
     let got = a.k.w.sum_range(r, c)
     if got is .Some(q) { t = "=$name(${calc.zone_name(q)})" }
     a.start_typing(t, true, false)
+    if !a.k.on { return }
     a.k.text.at = t.len() - 1
     a.k.text.from = if got is .Some(_) { name.len() + 2 } else { t.len() - 1 }
 }
@@ -256,6 +269,7 @@ priv fn App.put_function(mut a: App, n: u32) needs { All } {
     let name = calc.FUNCS[n.to_u64()].0.clone()
     let none = calc.FUNCS[n.to_u64()].2 == 0
     if !a.k.on { a.start_typing("=", true, false) }
+    if !a.k.on { return }
     if a.k.text.t.len() == 0 { a.k_put(0, 0, to16("=")) }
     let (lo, hi) = a.k.span()
     a.k_put(lo, hi, to16(if none { "$name()" } else { "$name(" }))
@@ -355,10 +369,42 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
         a.dress(.Across(if a.look_here().across == n { 0 } else { n }))?
         return true
     }
+    if a.list_do(id)? { return true }
+    match id {
+        S_OUT_ALL | S_OUT_PART => {
+            a.k.part = id == S_OUT_PART
+            a.fields[F_A.to_u64()] = Input.of("")
+            a.repaint()
+            return true
+        }
+        S_PRINT_PART => {
+            a.k.part = !a.k.part
+            a.repaint()
+            return true
+        }
+        S_PART_PDF => {
+            a.k.part = true
+            a.k.pages = ""
+            a.export_pdf()
+            return true
+        }
+        _ => {}
+    }
     // The same on both sides.
     if id >= C_FONT0 { return !(id == C_PENDING || (id >= C_THEME0 && id < C_THEME0 + 8) || (id >= C_RECENT0 && id < C_PLACE0 + 300) || id >= C_FILE0) }
     match id {
-        C_NEW | C_OPEN | C_EXIT | C_CLOSE | C_MIN | C_MAX | C_SAVE | C_SAVE_AS | C_COPY_AS | C_PDF | C_PRINT | C_PRINT_OK | C_AUTOSAVE | C_CANCEL | C_KEEP | C_LEAVE | C_FILE_OK | C_UP | C_SAVE_NOW | C_WRITE | C_BACK | C_MATCH_CASE | C_PICTURE | C_FOCUS | C_PENDING => return false
+        C_NEW | C_OPEN | C_EXIT | C_CLOSE | C_MIN | C_MAX | C_SAVE | C_SAVE_AS | C_COPY_AS | C_PRINT_OK | C_AUTOSAVE | C_CANCEL | C_KEEP | C_LEAVE | C_FILE_OK | C_UP | C_SAVE_NOW | C_WRITE | C_BACK | C_MATCH_CASE | C_PICTURE | C_FOCUS | C_PENDING => return false
+        C_PRINT => {
+            a.k.part = false
+            a.open_print()
+        }
+        C_PDF => {
+            a.k.part = false
+            a.fit_rows()
+            let n = a.k.paper().leaves.len()
+            a.ask_for(S_OUT_ALL, "Export as PDF", ["Or only these pages, such as  1-3, 5  (${if n == 1 { "there is 1 page" } else { "there are $n" }})"], [])
+            a.dialog.buttons = [(S_LINES_OK, "Export…"), (C_CANCEL, "Cancel")]
+        }
         C_UNDO | C_REDO => {
             if a.k.on { a.stop_typing() } else if a.k.w.step_back(id == C_REDO) {
                 a.k.float = .None
@@ -453,26 +499,12 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
                 a.warn("Summary of the selected cells", "Filled cells: $n\nNumbers: $m\nSum: $sum\nAverage: $mean\nSmallest: $lo\nLargest: $hi")
             }
         }
-        S_ROWS_IN => {
-            let z = a.k.w.zone()
-            a.k.w.insert_rows(z.r0, if z.all_rows() { 1 } else { z.h() })?
+        S_ROWS_IN | S_ROWS_OUT => {
+            a.k.w.lines(true, id == S_ROWS_IN)?
             a.after()
         }
-        S_COLS_IN => {
-            let z = a.k.w.zone()
-            a.k.w.insert_cols(z.c0, if z.all_cols() { 1 } else { z.w() })?
-            a.after()
-        }
-        S_ROWS_OUT => {
-            let z = a.k.w.zone()
-            if z.all_rows() { fail calc.Refused { why: "A sheet needs some rows. Clear the cells instead." } }
-            a.k.w.delete_rows(z.r0, z.h())?
-            a.after()
-        }
-        S_COLS_OUT => {
-            let z = a.k.w.zone()
-            if z.all_cols() { fail calc.Refused { why: "A sheet needs some columns. Clear the cells instead." } }
-            a.k.w.delete_cols(z.c0, z.w())?
+        S_COLS_IN | S_COLS_OUT => {
+            a.k.w.lines(false, id == S_COLS_IN)?
             a.after()
         }
         S_CELLS_RIGHT | S_CELLS_DOWN | S_CELLS_LEFT | S_CELLS_UP => {
@@ -501,8 +533,7 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
             a.after()
         }
         S_FIT_ROWS => {
-            let z = a.k.w.inside(a.k.w.zone())
-            a.k.w.set_height(z.r0, z.r1, 0)
+            a.k.w.set_heights(0)
             a.after()
         }
         S_HIDE_ROWS | S_SHOW_ROWS => {
@@ -519,7 +550,7 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
             a.after()
         }
         S_WIPE_ALL => {
-            a.k.w.clear(3)?
+            a.k.w.clear(7)?
             a.after()
         }
         S_FILL_DOWN | S_FILL_RIGHT => {
@@ -583,16 +614,15 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
             a.after()
         }
         S_SORT_UP | S_SORT_DOWN => {
-            let z = a.k.w.target()
+            let z = a.k.w.sort_zone()
             let c = a.k.w.at.c
-            if z.h() > 1 && a.k.w.has_heads(z) { z.r0 += 1 }
             let was = a.k.w.at.clone()
             let one = a.k.w.zone().one()
             a.k.w.sort(z, [(c, id == S_SORT_DOWN)])?
             if one { a.k.w.at = move was }
             a.after()
         }
-        S_SORT_BY => a.ask_for(id, "Sort by several columns", ["First by column (add  down  for Z to A)", "Then by", "Then by"], [calc.col_name(a.k.w.at.c)])
+        S_SORT_BY => a.ask_for(id, "Sort by several columns", ["First by heading or letter (add  down  for Z to A)", "Then by", "Then by"], [calc.col_name(a.k.w.at.c)])
         S_FILTER => {
             a.k.w.toggle_filter()?
             if a.k.w.sheet().filter is .Some(f) {
@@ -623,7 +653,14 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
             }
             a.after()
         }
-        S_FILTER_TEXT => a.ask_for(id, "Show rows where this column", ["is, or is  >  >=  <  <=  <>  something, such as  >100  or  *west*", "and also (may be empty)"], [])
+        S_FILTER_TEXT => {
+            let was: Vec<str> = []
+            if a.k.w.sheet().filter is .Some(f) { for q in f.rules { if q.col == a.k.filter_col && q.op != 0 {
+                was.push("${sign(q.op)}${q.a}")
+                if q.op2 != 0 { was.push("${sign(q.op2)}${q.b}") }
+            } } }
+            a.ask_for(id, "Show rows where this column", ["is, or is  >  >=  <  <=  <>  something, such as  >100  or  *west*", "and also (may be empty)"], was)
+        }
         S_REPEATS => {
             let z = a.k.w.target()
             let n = a.k.w.drop_repeats(z, a.k.w.has_heads(z))?
@@ -648,6 +685,7 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
         S_UNFREEZE => a.freeze(0, 0)
         S_LINES | S_HEADS | S_ZEROS | S_PRINT_LINES | S_LOCK => {
             let on = !a.sheet_lit(id)
+            if id == S_LOCK && !on && a.k.w.sheet().lock_as != "" { fail calc.Refused { why: "This sheet was locked with a password in another program. Take the lock off there" } }
             a.k.w.set_frame(match id { S_LINES => 0, S_HEADS => 1, S_ZEROS => 2, S_PRINT_LINES => 4, _ => 5 }, on)
             a.after()
             if id == S_LOCK { a.note = if on { "The sheet is locked; only open cells can be changed" } else { "The sheet can be changed again" } }
@@ -865,6 +903,20 @@ pub fn App.follow_cell_link(mut a: App, r: u32, c: u32) needs { Win, Measure } {
     }
 }
 
+/// Asks where the PDF goes, once there is something to put in it.
+priv fn App.export_pdf(mut a: App) needs { All } {
+    if a.paper(a.k.pages) is .Some(g) && g.leaves.len() > 0 {
+        a.pdf_out = true
+        a.ask_name("Export as PDF")
+    } else { a.no_pages() }
+}
+
+/// Says why there is nothing to print or export.
+pub fn App.no_pages(mut a: App) needs { Win } {
+    let n = a.k.paper().leaves.len()
+    if n == 0 { a.warn("Nothing to show", "The selected cells are all hidden.") } else { a.warn("Those pages are not there", "There ${if n == 1 { "is 1 page" } else { "are $n pages" }}. Write the ones you want such as  1-3, 5") }
+}
+
 /// The three text boxes of a dialog.
 priv fn App.told(a: App, i: u64) -> str { from16(a.fields[F_A.to_u64() + i].t).trim().clone() }
 
@@ -873,12 +925,17 @@ priv fn App.lines_done(mut a: App) needs { All } fails { calc.Refused, calc.Faul
     let what = a.dialog.what
     let (x, y, z) = (a.told(0), a.told(1), a.told(2))
     a.close_dialog()
+    if a.list_done(what, x, y, z)? { return }
     match what {
+        S_OUT_ALL => {
+            a.k.pages = x
+            if a.k.pages != "" { a.k.part = false }
+            a.export_pdf()
+        }
         S_CUSTOM => a.format_as(if x == "" { "General" } else { x })?
         S_ROW_H => {
             let v = calc.typed_num(x, 2025) ?? (15.0, "")
-            let q = a.k.w.inside(a.k.w.zone())
-            a.k.w.set_height(q.r0, q.r1, std.num.clamp((v.0 * 20.0).round().to_i32(), 0, 8190).to_u32())
+            a.k.w.set_heights(std.num.clamp((v.0 * 20.0).round().to_i32(), 0, 8190).to_u32())
             a.after()
         }
         S_COL_W => {
@@ -906,15 +963,15 @@ priv fn App.lines_done(mut a: App) needs { All } fails { calc.Refused, calc.Faul
             a.after()
         }
         S_SORT_BY => {
-            let q = a.k.w.target()
-            if q.h() > 1 && a.k.w.has_heads(q) { q.r0 += 1 }
+            let q = a.k.w.sort_zone()
+            let heads = if q.r0 > 0 { calc.Zone { r0: q.r0 - 1, ..q } } else { q }
             let keys: Vec<(u32, bool)> = []
             for t in [x, y, z] {
                 if t == "" { continue }
-                let one = pieces(t, ' ')
-                let name = calc.upper_str(one[0])
-                let .Some(k) = calc.area("${name}1", 0) else { fail calc.Refused { why: "Write a column's letter, such as  B  or  B down" } }
-                keys.push((k.c0, one.len() > 1))
+                let low = calc.fold_str(t)
+                let down = low.ends_with(" down")
+                let n = if down { 5u64 } else if low.ends_with(" up") { 3 } else { 0 }
+                keys.push((a.k.w.col_named(heads, t[..t.len() - n].clone())?, down))
             }
             if keys.len() > 0 { a.k.w.sort(q, keys)? }
             a.after()
@@ -977,6 +1034,8 @@ priv fn App.lines_done(mut a: App) needs { All } fails { calc.Refused, calc.Faul
         }
     }
 }
+
+priv fn sign(op: u8) -> str { match op { 4 => "<>", 5 => ">", 6 => "<", 7 => ">=", 8 => "<=", _ => "" } }
 
 /// A comparison's sign, as in `calc.Cond`, and what follows it.
 priv fn sign_of(t: str) -> (u8, str) {

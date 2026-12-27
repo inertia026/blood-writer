@@ -11,10 +11,13 @@ pub struct Lay {
     dh: f64 = 20.0
     /// Pixels to one at 96 dots an inch.
     sc: f64 = 1.0
+    /// Whether any rows are in groups, which need room for their marks.
+    marks: bool = false
 }
 
 pub fn lay_of(s: calc.Sheet, sc: f64, whole_px: bool) -> Lay {
     let l = Lay { sc }
+    for r in s.rows { if r.level > 0 { l.marks = true } }
     l.dw = snapped(s.def_w.to_f64() * sc, whole_px)
     l.dh = snapped(((s.def_h + 7) / 15).to_f64() * sc, whole_px)
     l.xs = Vec.with_capacity(s.cols.len() + 1)

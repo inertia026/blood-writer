@@ -8,6 +8,7 @@ pub fn Board.span(k: Board) -> (u64, u64) { (std.num.min(k.text.at, k.text.from)
 /// Starts typing in the selected cell. `inside` lets the arrows move in the text.
 pub fn App.start_typing(mut a: App, s: str, inside: bool, in_bar: bool) needs { Win, Measure } {
     a.k.float = .None
+    if a.say_locked(true) { return }
     a.k.on = true
     a.k.inside = inside
     a.k.in_bar = in_bar
@@ -109,6 +110,7 @@ pub fn App.end_typing(mut a: App, all: bool, block: bool) -> bool needs { Win, M
     a.k.on = false
     a.k.hints = []
     a.k.ref_on = false
+    let _ = a.say_locked(false)
     a.lay_sheet()
     a.retitle()
     a.repaint()
@@ -128,6 +130,7 @@ pub fn App.k_put(mut a: App, s: u64, e: u64, with: [u16]) needs { Win, Measure }
 /// Puts text in the cell being typed in, or in a new one.
 pub fn App.type_into_cell(mut a: App, s: str) needs { Win, Measure } {
     if !a.k.on { a.start_typing("", false, false) }
+    if !a.k.on { return }
     let (lo, hi) = a.k.span()
     a.k_put(lo, hi, to16(s))
     a.repaint()
@@ -258,7 +261,9 @@ priv fn App.turn_ref(mut a: App) needs { Win, Measure } {
 
 pub fn App.sheet_typed(mut a: App, c: u16) needs { Win, Measure } {
     if a.k.float is .Some(_) { a.k.float = .None }
+    if !a.k.on && c == ' ' && a.tick(a.k.w.at.r, a.k.w.at.c) { return }
     if !a.k.on { a.start_typing("", false, false) }
+    if !a.k.on { return }
     if a.k.text.t.len() >= 32000 { return }
     let (lo, hi) = a.k.span()
     a.k_put(lo, hi, [c])
@@ -427,6 +432,7 @@ pub fn App.sheet_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
         return
     }
     if x < a.left() || y >= a.bottom() || x >= q.r { return }
+    if (y < q.t || x < q.l) && a.fold_click(x, y) { return }
     if a.head_edge(x, y) is .Some(e) {
         if a.clicks == 2 {
             a.fit_line(e.0, e.1)
@@ -546,6 +552,17 @@ pub fn App.sheet_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
             return
         }
         if !a.end_typing(false, false) { return }
+    }
+    if !shift && !ctrl && a.k.w.is_tick(r, c) {
+        // The box itself is in the middle of the cell.
+        let b = a.zone_box(a.k.w.sheet().block(r, c))
+        let (dx, dy) = (x - (b.l + b.r) / 2, y - b.b + std.num.min(b.h() / 2, a.px(10)))
+        let near_by = near(9.0 * a.sheet_sc())
+        if dx.abs() <= near_by && dy.abs() <= near_by {
+            a.k.w.pick(r, c)
+            a.k.far = (r, c)
+            if a.tick(r, c) { return }
+        }
     }
     if a.clicks == 2 {
         a.edit_cell(false)
@@ -824,6 +841,7 @@ pub fn App.sheet_drop(mut a: App) needs { All } {
         }
         _ => {}
     }
+    let _ = a.say_locked(false)
     a.lay_sheet()
     a.retitle()
     a.repaint()
@@ -927,6 +945,7 @@ pub fn App.sheet_context(mut a: App, x: i32, y: i32) needs { Win, Measure } {
         m.append_move([(S_INSERT, I_ROWDOWN, "Insert…"), (S_DELETE, I_DELROW, "Delete…"), (S_WIPE, I_CLOSE, "Clear"), (0, 0, ""), (S_FORMATS, I_COMMA, "Number format"), (S_RULES, I_RULES, "Colour rules"), (0, 0, ""), (S_NOTE, I_NOTES, if a.k.w.note_at(r, c) is .Some(_) { "Change note…" } else { "Note…" })])
         if a.k.w.note_at(r, c) is .Some(_) { m.push((S_NOTE_OFF, I_CLOSE, "Remove note")) }
         m.push((C_LINK, I_LINK, "Link…"))
+        m.push((S_PART_PDF, I_PDF, "Selection as PDF…"))
         for t in a.k.w.b.tables { if t.zone.s == a.k.w.id() && t.zone.has(r, c) { m.append_move([(S_TABLE_TOTALS, I_SUM, "Table totals"), (S_TABLE_OFF, I_DELTABLE, "Back to plain cells")]) } }
     }
     a.menu_at = Point { x, y }

@@ -140,6 +140,11 @@ pub const S_GROUP0: u32 = 7400
 pub const S_FUN0: u32 = 7500
 pub const S_FILL0: u32 = 8100
 pub const S_TABCOL0: u32 = 8200
+/// Export and print: everything, or only the selected cells.
+pub const S_OUT_ALL: u32 = 8400
+pub const S_OUT_PART: u32 = 8401
+pub const S_PRINT_PART: u32 = 8402
+pub const S_PART_PDF: u32 = 8403
 /// The search box in a filter's list, its closing button, and its values.
 pub const S_SEEK: u32 = 200000
 pub const S_KEEP_OK: u32 = 200001
@@ -210,7 +215,7 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
             s.rows([(S_FILL_DOWN, I_ROWDOWN, "Down"), (S_FILL_RIGHT, I_COLRIGHT, "Right"), (S_SERIES, I_NUMBERS, "Series")])
         }
         3 => {
-            s.rows([(C_PICTURE, I_PICTURE, "Picture"), (C_LINK, I_LINK, "Link"), (S_NOTE, I_NOTES, "Note"), (S_TABLE, I_TABLE, "Table"), (S_NEW_SHEET, I_SHEET, "Sheet"), (S_FX, I_FX, "Function")])
+            s.rows([(C_PICTURE, I_PICTURE, "Picture"), (C_LINK, I_LINK, "Link"), (S_NOTE, I_NOTES, "Note"), (S_TABLE, I_TABLE, "Table"), (S_TICK, I_TICK, "Tick box"), (S_NEW_SHEET, I_SHEET, "Sheet"), (S_FX, I_FX, "Function")])
             s.head("Charts")
             let list: Vec<(u32, u64, str)> = []
             for i in 0..CHARTS.len() { list.push((S_CHART0 + i.to_u32(), CHARTS[i].1, CHARTS[i].0)) }
@@ -233,6 +238,8 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
             s.grid(.Button, 3, 30, [(C_MARGIN0, 0, "Narrow"), (C_MARGIN0 + 1, 0, "Normal"), (C_MARGIN0 + 2, 0, "Wide")])
             s.head("Fit")
             s.grid(.Row, 1, 32, [(S_WIDE_PAGE, I_FIT, "All columns on one page"), (S_ONE_PAGE, I_PORTRAIT, "Whole sheet on one page"), (S_REAL_SIZE, I_ZOOM, "Real size"), (S_PRINT_LINES, I_SHEET, "Print grid lines"), (S_PRINT_AREA, I_CHECK, "Print only the selection"), (S_PRINT_ALL, I_TEXT, "Print everything")])
+            s.head("Headings on every page")
+            s.rows([(S_TITLES, I_TITLES, "Repeat these"), (S_TITLES_OFF, I_CLOSE, "Nothing")])
             s.head("Top of each page")
             s.field(C_FIELD0 + F_HEAD, "Heading, &P for page number")
             s.head("Bottom of each page")
@@ -248,9 +255,11 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
             s.grid(.Button, 2, 30, list)
             s.head("Name these cells")
             s.field(C_FIELD0 + F_DEFINE, "Such as  Prices")
-            s.grid(.Button, 2, 32, [(S_DEFINE, 0, "Add name"), (S_NAMES, 0, "Go to name")])
+            s.grid(.Button, 2, 32, [(S_DEFINE, 0, "Add name"), (S_NAMES, 0, "Go to name"), (S_UNNAME, 0, "Remove name")])
             s.head("Checking")
-            s.grid(.Row, 1, 32, [(S_FORMULAS, I_FX, "Show formulas  Ctrl+`"), (S_ERRORS, I_NEXT, "Next cell with an error"), (S_AGAIN, I_REDO, "Work out again  F9")])
+            s.grid(.Row, 1, 32, [(S_FORMULAS, I_FX, "Show formulas  Ctrl+`"), (S_ERRORS, I_NEXT, "Next cell with an error"), (S_AGAIN, I_REDO, "Work out again  F9"), (S_USES, I_USES, "Cells this formula uses"), (S_USED_BY, I_USED, "Cells that use this one")])
+            s.head("Working backwards")
+            s.grid(.Row, 1, 32, [(S_GOAL, I_GOAL, "Find the number for a result…")])
         }
         6 => {
             s.head("Sort")
@@ -258,8 +267,13 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
             s.grid(.Row, 1, 32, [(S_SORT_BY, I_SORT, "Sort by several columns…")])
             s.head("Filter")
             s.rows([(S_FILTER, I_FILTER, "Filter"), (S_FILTER_CLEAR, I_CLEAR, "Show all")])
+            s.head("Groups and totals")
+            s.grid(.Row, 1, 32, [(S_SUMMARY, I_SUMMARY, "Summary on a new sheet…")])
+            s.rows([(S_SUBTOTALS, I_SUBTOTAL, "Subtotals…"), (S_SUBTOTALS_OFF, I_CLOSE, "Take out"), (S_GROUP, I_GROUP, "Group"), (S_UNGROUP, I_UNGROUP, "Ungroup"), (S_FOLD, I_FOLD, "Fold all"), (S_UNFOLD, I_UNFOLD, "Open all")])
+            s.head("Lists and sheets")
+            s.grid(.Row, 1, 32, [(S_SPLIT_SHEETS, I_SPLITS, "One sheet for each value…"), (S_JOIN_SHEETS, I_JOINS, "All sheets into one")])
             s.head("Tidy up")
-            s.grid(.Row, 1, 32, [(S_REPEATS, I_DELROW, "Remove repeated rows")])
+            s.grid(.Row, 1, 32, [(S_REPEATS, I_DELROW, "Remove repeated rows"), (S_EMPTY_ROWS, I_DELROW, "Remove empty rows")])
             s.rows([(S_UPPER, I_CASE, "UPPER"), (S_LOWER, I_CASE, "lower"), (S_PROPER, I_CASE, "Proper"), (S_TRIM, I_CLEAR, "Trim spaces")])
             s.head("Split text into columns at")
             s.grid(.Button, 4, 30, [(S_SPLIT_COMMA, 0, "Comma"), (S_SPLIT_SPACE, 0, "Space"), (S_SPLIT_SEMI, 0, "Semi ;"), (S_SPLIT_TAB, 0, "Tab")])
@@ -276,7 +290,7 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
             s.head("Show")
             s.rows([(S_LINES, I_SHEET, "Grid lines"), (S_HEADS, I_NUMBERS, "Headings"), (S_ZEROS, I_COMMA, "Zeros"), (S_FORMULAS, I_FX, "Formulas")])
             s.head("Zoom")
-            s.rows([(C_ZOOM_FIT, I_FIT, "Fit selection"), (C_ZOOM_100, I_ZOOM, "100%"), (C_FOCUS, I_FOCUS, "Focus  F11"), (S_LOCK, I_LOCK, "Lock sheet")])
+            s.rows([(C_ZOOM_FIT, I_FIT, "Fit selection"), (C_ZOOM_100, I_ZOOM, "100%"), (C_FOCUS, I_FOCUS, "Focus  F11"), (S_LOCK, I_LOCK, "Lock sheet"), (S_OPEN, I_UNLOCK, "Leave open")])
         }
         _ => {
             s.head("Find")
@@ -290,6 +304,7 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
             s.head("Go to")
             s.field(C_FIELD0 + F_PAGE, "Cell or name, such as  C12")
             s.grid(.Button, 1, 32, [(S_GO, 0, "Go")])
+            s.grid(.Row, 1, 32, [(S_SPECIAL, I_SPECIAL, "Select cells of one kind…")])
         }
     }
 }
@@ -327,7 +342,12 @@ pub fn App.sheet_lit(a: App, id: u32) -> bool {
         S_HEADS => s.heads
         S_ZEROS => s.zeros
         S_LOCK => s.lock
+        S_OPEN => k.flags & calc.OPEN != 0
+        S_TICK => a.k.w.is_tick(a.k.w.at.r, a.k.w.at.c)
         S_FORMULAS => a.k.formulas
+        S_OUT_ALL => !a.k.part && a.fields[F_A.to_u64()].t.len() == 0
+        S_OUT_PART => a.k.part && a.fields[F_A.to_u64()].t.len() == 0
+        S_PRINT_PART => a.k.part
         S_FILTER => s.filter is .Some(_)
         S_FREEZE_ROW => s.froze_r == 1 && s.froze_c == 0
         S_FREEZE_COL => s.froze_c == 1 && s.froze_r == 0
@@ -408,7 +428,7 @@ pub fn App.sheet_menu(mut a: App, id: u32) needs { Win, Measure } {
         S_DELETE => a.open_menu(x, y, 200, 0, [(S_ROWS_OUT, I_DELROW, "Rows"), (S_COLS_OUT, I_DELCOL, "Columns"), (0, 0, ""), (S_CELLS_LEFT, I_DELCOL, "Cells, moving others left"), (S_CELLS_UP, I_DELROW, "Cells, moving others up"), (0, 0, ""), (S_DROP_SHEET, I_DELTABLE, "This sheet")])
         S_SIZES => a.open_menu(x, y, 210, 0, [(S_ROW_H, I_ROWDOWN, "Row height…"), (S_COL_W, I_COLRIGHT, "Column width…"), (S_FIT_COLS, I_FIT, "Fit columns to what is in them"), (S_FIT_ROWS, I_EVEN, "Usual row height"), (0, 0, ""), (S_HIDE_ROWS, I_DELROW, "Hide rows"), (S_HIDE_COLS, I_DELCOL, "Hide columns"), (S_SHOW_ROWS, I_ROWDOWN, "Show hidden rows"), (S_SHOW_COLS, I_COLRIGHT, "Show hidden columns")])
         S_NAMES => {
-            for i in 0..std.num.min(a.k.w.b.names.len(), 90) { if !a.k.w.b.names[i].hide { l.push((S_NAME_BOX, 0, a.k.w.b.names[i].name.clone())) } }
+            for i in 0..std.num.min(a.k.w.b.names.len(), 90) { if !a.k.w.b.names[i].hide && !a.k.w.b.names[i].name.starts_with("_xlnm.") { l.push((S_NAME_BOX, 0, a.k.w.b.names[i].name.clone())) } }
             for t in a.k.w.b.tables { l.push((S_NAME_BOX, I_TABLE, t.name.clone())) }
             if l.len() == 0 { l.push((0, 0, "No names yet")) }
             a.open_menu(x, y, 220, 0, move l)
