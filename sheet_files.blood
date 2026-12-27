@@ -146,7 +146,7 @@ pub fn App.set_print_area(mut a: App, on: bool) needs { Win, Measure } {
     l.retain(|n| !(n.name == "_xlnm.Print_Area" && n.s == id))
     if on {
         let z = a.k.w.zone()
-        l.push(calc.Name { name: "_xlnm.Print_Area", s: id, ex: .Ref(calc.Ref { s: id, s2: id, r0: z.r0, c0: z.c0, r1: z.r1, c1: z.c1, lock: 15, kind: if z.one() { 0 } else { 1 } }) })
+        l.push(calc.Name { name: "_xlnm.Print_Area", s: id, ex: .Ref(calc.Ref { s: id, r0: z.r0, c0: z.c0, r1: z.r1, c1: z.c1, lock: 15, kind: if z.one() { 0 } else { 1 } }) })
     }
     a.k.w.begin()
     a.k.w.act(.Names { names: move l, tables: a.k.w.b.tables.clone() })

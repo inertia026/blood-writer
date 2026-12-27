@@ -325,7 +325,7 @@ priv fn off_line(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
 
 /// An icon as a picture `size` pixels square. `inks` are the ten colours `#0` to `#9` pick from.
 pub fn draw_icon(which: u64, size: i32, inks: [u32; 10]) -> Picture {
-    let s = ICONS[which]
+    let s = if which >= I_GOAL { SHEET_ICONS[which - I_GOAL] } else { ICONS[which] }
     let k = size.to_f64() / 24.0
     let red: Vec<f32> = Vec.filled((size * size).to_u64(), 0.0f32)
     let green = red.clone()

@@ -323,7 +323,13 @@ priv fn Desk.sheet(mut k: Desk, b: Book, c: Calc, at: u64) {
         o.push(" topLeftCell=\"${cell_name(std.num.max(s.top, s.froze_r), std.num.max(s.left, s.froze_c))}\" activePane=\"${pane}\" state=\"frozen\"/>")
     }
     let here = cell_name(s.cur_r, s.cur_c)
-    o.push("<selection${if froze { " pane=\"${pane}\"" } else { "" }} activeCell=\"${here}\" sqref=\"${here}\"/></sheetView></sheetViews><sheetFormatPr defaultColWidth=\"${letters_wide(s.def_w)}\" defaultRowHeight=\"${general(s.def_h.to_f64() / 20.0)}\"/>")
+    o.push("<selection${if froze { " pane=\"${pane}\"" } else { "" }} activeCell=\"${here}\" sqref=\"${here}\"/></sheetView></sheetViews><sheetFormatPr defaultColWidth=\"${letters_wide(s.def_w)}\" defaultRowHeight=\"${general(s.def_h.to_f64() / 20.0)}\"")
+    let (deep_r, deep_c) = (0u8, 0u8)
+    for r in s.rows { deep_r = std.num.max(deep_r, r.level) }
+    for q in s.cols { deep_c = std.num.max(deep_c, q.level) }
+    if deep_r > 0 { put_no(mut o, "outlineLevelRow", deep_r.to_u32()) }
+    if deep_c > 0 { put_no(mut o, "outlineLevelCol", deep_c.to_u32()) }
+    o.push("/>")
     if s.cols.len() > 0 {
         let any = false
         let i: u64 = 0

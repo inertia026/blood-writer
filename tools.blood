@@ -84,7 +84,10 @@ pub fn Work.region(mut w: Work, r: u32, c: u32) -> Zone {
 /// The selection, or the filled block around it when only one cell is selected.
 pub fn Work.target(mut w: Work) -> Zone {
     let z = w.zone()
-    if w.sheet().block(z.r0, z.c0) == z { w.region(z.r0, z.c0) } else { w.inside(z) }
+    if w.sheet().block(z.r0, z.c0) != z { return w.inside(z) }
+    // A table is known by its edges, and its totals are not part of the list.
+    for t in w.b.tables { if t.zone.s == z.s && t.zone.has(z.r0, z.c0) { return if t.totals && t.zone.h() > 1 { Zone { r1: t.zone.r1 - 1, ..t.zone } } else { t.zone } } }
+    w.region(z.r0, z.c0)
 }
 
 // ---- Series ----------------------------------------------------------------------------------
@@ -464,19 +467,7 @@ pub fn Work.choices(mut w: Work, c: u32) -> Vec<(str, bool)> {
         seen.insert(t.clone(), true)
         if vals.len() < 100000 { vals.push((w.c.fetch(w.b, z.s, r, c), move t)) }
     }
-    let key: Vec<Vec<Val>> = [[v.0.clone() for v in vals]]
-    let up: Vec<(u32, bool)> = [(0, false)]
-    let l: Vec<u64> = []
-    // Few enough for a plain insertion by halving.
-    for i in 0..vals.len() {
-        let (lo, hi) = (0u64, l.len())
-        while lo < hi {
-            let m = (lo + hi) / 2
-            if comes_after(key, up, i, l[m]) { lo = m + 1 } else { hi = m }
-        }
-        try { l.insert(lo, i)? } catch { std.NotFound {} => {} }
-    }
-    for i in l { out.push((vals[i].1.clone(), !any || keep.contains(vals[i].1))) }
+    for i in ranked([v.0.clone() for v in vals]) { out.push((vals[i].1.clone(), !any || keep.contains(vals[i].1))) }
     out
 }
 

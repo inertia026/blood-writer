@@ -65,7 +65,10 @@ pub fn App.sheet_run(mut a: App, id: u32) -> bool needs { All } {
         calc.Refused { why } => why
         calc.Fault { .. } => "That could not be worked out. Check the formula."
     }
-    if bad != "" { a.warn("That cannot be done", bad) }
+    if bad != "" {
+        a.k.w.abandon()
+        a.warn("That cannot be done", bad)
+    }
     true
 }
 
@@ -352,6 +355,7 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
         a.dress(.Across(if a.look_here().across == n { 0 } else { n }))?
         return true
     }
+    if a.list_do(id)? { return true }
     match id {
         S_OUT_ALL | S_OUT_PART => {
             a.k.part = id == S_OUT_PART
@@ -915,6 +919,7 @@ priv fn App.lines_done(mut a: App) needs { All } fails { calc.Refused, calc.Faul
     let what = a.dialog.what
     let (x, y, z) = (a.told(0), a.told(1), a.told(2))
     a.close_dialog()
+    if a.list_done(what, x, y, z)? { return }
     match what {
         S_OUT_ALL => {
             a.k.pages = x

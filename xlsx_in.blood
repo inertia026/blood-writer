@@ -160,10 +160,12 @@ priv fn read_parts(bytes: [u8]) -> Book fails { writer.BadPack } {
         if own != OWN { own = if own.to_u64() < files.len() { files[own.to_u64()].0 } else { OWN } }
         if n.0.starts_with("_xlnm.") && n.0 != "_xlnm.Print_Area" && n.0 != "_xlnm.Print_Titles" { continue }
         let raw = ""
-        let e = read_formula(b, n.3, 0, 0) catch { _ => {
+        // Several blocks stand here without the brackets a formula needs.
+        let e = read_formula(b, n.3, 0, 0) catch { _ => read_formula(b, "(${n.3})", 0, 0) catch { _ => {
             raw = n.3.clone()
             Ex.Err(E_NAME)
-        } }
+        } } }
+        if e is .Un { op, x: in } { if op == '(' { e = in.clone() } }
         if risky(raw) { continue }
         b.names.push(Name { name: n.0.clone(), s: own, ex: move e, raw, hide: n.2 })
     }
