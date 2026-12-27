@@ -697,7 +697,9 @@ pub fn App.more_run(mut a: App, id: u32) -> bool needs { All } {
         W_PICK_SENTENCE => a.d.pick_sentence()
         W_TICKS => a.d.tick()
         W_SIGN => {
-            a.d.insert_plain(to16("______________________________\nName and date"))
+            // It takes lines of its own.
+            let at = a.d.sel.lo()
+            a.d.insert_plain(to16(if at.i > 0 { "\n______________________________\nName and date" } else { "______________________________\nName and date" }))
         }
         W_HARD_SPACE => a.d.type_text([0xA0])
         W_DASH => a.d.type_text([0x2014])

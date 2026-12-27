@@ -202,3 +202,36 @@ test "capitals and letter spacing change the width" {
         assert d.style(d.paras[0].st[0]).flags == CAPS
     }
 }
+
+test "words typed over a selection are one step" {
+    let d = with_lines("one\ntwo\nthree")
+    pick(mut d, 0, 2)
+    for c in to16("new") { d.type_text([c]) }
+    assert lines_of(d) == "new"
+    assert d.undo_step()
+    assert lines_of(d) == "one|two|three"
+    assert d.redo_step()
+    assert lines_of(d) == "new"
+}
+
+test "a page break always makes a page, and a line stays under its paragraph" {
+    provide { Measure.Fixed } {
+        let d = with_lines("one\ntwo")
+        let l = Layout.new()
+        for k in 1..4i32 {
+            d.sel = caret_at(Pos {})
+            assert d.page_break(1)
+            l.update(mut d)
+            assert l.pages == k + 1
+        }
+        for _ in 0..3u32 { assert d.undo_step() }
+        assert lines_of(d) == "one|two" && d.paras[0].f.brk == 0
+        d.sel = caret_at(Pos { p: 0, i: 3 })
+        d.reformat(.Border(1))
+        d.newline()
+        assert d.paras[0].f.border == 1 && d.paras[1].f.border == 0
+        d.sel = caret_at(Pos { p: 0, i: 1 })
+        d.newline()
+        assert d.paras[0].f.border == 0 && d.paras[1].f.border == 1
+    }
+}

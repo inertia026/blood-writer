@@ -516,7 +516,7 @@ test "new paragraph settings and styles" {
     d.insert_plain(to16("\ny"))
     d.reformat(.Head(1))
     d.reformat(.Like(f))
-    assert d.paras[1].f.first == 720 && d.paras[1].f.head == 1
+    assert d.paras[1].f.first == 720 && d.paras[1].f.head == f.head
 }
 
 test "page settings, column widths and row heights can be undone" {

@@ -296,6 +296,8 @@ pub struct App {
     /// The pages a PDF is made of, counted from 0 and none for all, or whether it is the selection.
     pdf_pages: Vec<u32> = []
     pdf_part: bool = false
+    /// Where the caret was before going to a header or footer.
+    back_to: Pos = Pos {}
     /// The command a file is being chosen for, and the list letters are made from.
     pick_for: u32 = 0
     list: Vec<Vec<str>> = []
@@ -1153,6 +1155,7 @@ pub fn App.show_menu(mut a: App, id: u32) needs { Win, Measure } {
 @inline(never)
 pub fn App.edit_part(mut a: App, zone: u32) needs { Win, Measure } {
     let page = a.leaf()
+    if a.d.paras[a.d.sel.b.p].f.zone == BODY { a.back_to = a.d.sel.b }
     let p = a.d.open_zone(zone, a.here().part(zone))
     a.l.part_page = page
     let end = a.d.paras[p].text.len()
@@ -1168,6 +1171,9 @@ pub fn App.leave_part(mut a: App) needs { Win, Measure } {
     let y = s.y + a.l.band(page).0 + 10
     let note = a.d.paras[a.d.sel.b.p].f.note
     let to = a.l.hit(a.d, BODY, s.x + a.d.sheet(s.sect).left.to_i32(), y)
+    // Back to where the caret was, if that is on this page.
+    let was = a.back_to
+    if note == 0 && was.p < a.d.body() && was.i <= a.d.paras[was.p].text.len() && a.l.page_at(a.l.pl[was.p].lines[a.l.line_of(was)].y) == page { to = was }
     if note != 0 {
         for p in 0..a.d.body() { for i in 0..a.d.paras[p].text.len() { if a.d.style(a.d.paras[p].st[i]).note == note { to = Pos { p, i: i + 1 } } } }
     }

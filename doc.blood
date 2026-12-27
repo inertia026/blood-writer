@@ -767,8 +767,9 @@ pub fn Doc.type_text(mut d: Doc, s: [u16]) {
         try { d.paras[at.p].st.insert(at.i + k, id)? } catch { std.NotFound {} => {} }
     }
     d.close(at.p, 1, 1, caret_at(Pos { p: at.p, i: at.i + s.len() }))
+    // What is typed next is the same step, also after writing over a selection.
     let n = d.undo.len()
-    if d.undo[n - 1].old.len() == 1 { d.undo[n - 1].kind = .Typing }
+    d.undo[n - 1].kind = .Typing
 }
 
 /// Continues the previous undo step, inside it when it left exactly one paragraph at `p`.
@@ -801,6 +802,8 @@ pub fn Doc.newline(mut d: Doc) {
     if tail.text.len() == 0 { tail.end = id }
     tail.f.brk = 0
     tail.f.toc = 0
+    // A line under the paragraph stays under its end.
+    if tail.f.border == 1 { if at.i == n { tail.f.border = 0 } else { d.paras[at.p].f.border = 0 } }
     // A bookmark stays with its words.
     if at.i == 0 && n > 0 { d.paras[at.p].f.place = 0 } else { tail.f.place = 0 }
     if at.i == n && tail.f.head != 0 && tail.f.head != 7 {
@@ -1246,7 +1249,7 @@ pub fn Doc.reformat(mut d: Doc, op: ParaOp) {
             }
             .Break(x) => { if f.table == 0 && f.zone == BODY { f.brk = x } }
             .Keep(x) => { f.keep = if on { f.keep & ~x } else { f.keep | x } }
-            .Like(g) => { f = PFmt { align: g.align, keep: g.keep, list: g.list, mark: g.mark, indent: g.indent, space: g.space, before: g.before, after: g.after, first: g.first, shift: g.shift, right: g.right, tabs: g.tabs, shade: g.shade, border: g.border, ..f } }
+            .Like(g) => { f = PFmt { align: g.align, head: g.head, keep: g.keep, list: g.list, mark: g.mark, indent: g.indent, space: g.space, before: g.before, after: g.after, first: g.first, shift: g.shift, right: g.right, tabs: g.tabs, shade: g.shade, border: g.border, ..f } }
         }
         d.paras[p].f = f
     }
@@ -1734,7 +1737,9 @@ pub fn Doc.link_id(mut d: Doc, url: str) -> u32 {
 pub fn Doc.page_break(mut d: Doc, kind: u32) -> bool {
     let f = d.paras[d.sel.lo().p].f
     if f.table != 0 || f.zone != BODY { return false }
-    let split = !d.sel.is_empty() || d.sel.b.i > 0
+    // Where a page starts anyway an empty one is made.
+    let p = d.sel.b.p
+    let split = !d.sel.is_empty() || d.sel.b.i > 0 || p == 0 || f.brk != 0 || d.paras[p - 1].f.sect != f.sect
     if split {
         d.newline()
     }
