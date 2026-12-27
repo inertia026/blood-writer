@@ -297,8 +297,10 @@ priv fn App.sheet_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Ref
     if id >= S_CHART0 && id < S_CHART0 + 40 {
         if a.k.float is .Some(i) && i < a.k.w.sheet().floats.len() && a.k.w.sheet().floats[i].chart is .Some(_) { a.change_chart(id) } else {
             let q = CHARTS[(id - S_CHART0).to_u64()]
+            let had = a.k.w.sheet().floats.len()
             a.k.w.add_chart(q.2, q.3)?
-            a.k.float = .Some(a.k.w.sheet().floats.len() - 1)
+            // A locked sheet takes none.
+            if a.k.w.sheet().floats.len() > had { a.k.float = .Some(had) }
             a.after()
         }
         return true
@@ -1243,8 +1245,9 @@ priv fn App.paste_cells(mut a: App) needs { Win, Measure } fails { calc.Refused 
 /// Puts a picture on the sheet at the selected cell.
 pub fn App.picture_on_sheet(mut a: App, kind: u32, move data: Vec<u8>, w: i32, h: i32) needs { Win, Measure } {
     let f = std.f64.min(std.f64.min(640.0 / std.num.max(w, 1).to_f64(), 640.0 / std.num.max(h, 1).to_f64()), 1.0)
+    let had = a.k.w.sheet().floats.len()
     a.k.w.add_picture(kind, move data, std.num.max(near(w.to_f64() * f), 4), std.num.max(near(h.to_f64() * f), 4))
-    a.k.float = .Some(a.k.w.sheet().floats.len() - 1)
+    if a.k.w.sheet().floats.len() > had { a.k.float = .Some(had) }
     a.after()
 }
 
