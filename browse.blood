@@ -169,7 +169,7 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
         }
     }
     let x = ending(name)
-    let want: str = if a.pdfs { a.pf.kind.clone() } else if a.pdf_out { "pdf" } else { if a.cells { SHEET_KINDS[a.save_kind.to_u64()] } else { KINDS[a.save_kind.to_u64()] } }
+    let want: str = if a.pdfs { a.pf.kind.clone() } else if a.pdf_out { "pdf" } else if a.cells { SHEET_KINDS[a.save_kind.to_u64()].clone() } else { KINDS[a.save_kind.to_u64()].clone() }
     if x != want && !(want == "txt" && x == "log") && !(want == "md" && x == "markdown") && !(want == "csv" && x == "tsv") {
         // A name typed with another known ending wins over the buttons.
         if a.pdfs { name.push(".$want") } else if !a.pdf_out && a.cells && sheet_kind_of(x) < 9 { a.save_kind = sheet_kind_of(x) } else if !a.pdf_out && !a.cells && kind_of(x) < 9 { a.save_kind = kind_of(x) } else { name.push(".$want") }
