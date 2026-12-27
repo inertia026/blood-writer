@@ -365,6 +365,7 @@ pub fn page_list(text: str, count: u32) -> Option<Vec<u32>> {
     for part in text.replace(";", ",").replace("–", "-").split(",") {
         let t = part.trim()
         if t == "" { continue }
+        if t == "-" { return .None }
         let (lo, hi) = (0u32, 0u32)
         let dash = false
         for i in 0..t.len() {
