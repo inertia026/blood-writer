@@ -189,8 +189,10 @@ pub fn Work.link_at(w: Work, r: u32, c: u32) -> Option<str> {
 pub fn Work.set_url(mut w: Work, url: str) fails { Refused } {
     let z = w.zone()
     let f = w.frame()
-    f.links.retain(|k| !k.zone.meets(z))
-    if url != "" { f.links.push(Link { zone: z, url: url.clone() }) }
+    for q in w.zones() {
+        f.links.retain(|k| !k.zone.meets(q))
+        if url != "" { f.links.push(Link { zone: q, url: url.clone() }) }
+    }
     w.begin()
     w.act(.Frame([move f]))
     if url != "" {

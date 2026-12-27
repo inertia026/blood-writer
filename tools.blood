@@ -1018,6 +1018,23 @@ pub fn Work.name_block(mut w: Work, name: str) fails { Refused } {
     w.done()
 }
 
+/// Takes a name away, or with no name given, every name that stands for just the selected cells. Tells which went.
+pub fn Work.drop_name(mut w: Work, name: str) -> str fails { Refused } {
+    let low = fold_str(name)
+    let z = w.zone()
+    let l: Vec<Name> = []
+    let gone: Vec<str> = []
+    for n in w.b.names {
+        let mine = if n.hide || n.name.starts_with("_xlnm.") { false } else if low != "" { fold_str(n.name) == low } else if n.ex is .Ref(q) { q.s == z.s && q.r0 == z.r0 && q.c0 == z.c0 && q.r1 == z.r1 && q.c1 == z.c1 } else { false }
+        if mine { gone.push(n.name.clone()) } else { l.push(n.clone()) }
+    }
+    if gone.len() == 0 { fail Refused { why: if low == "" { "These cells have no name. Select them or write the name to remove" } else { "There is no name like that" } } }
+    w.begin()
+    w.act(.Names { names: move l, tables: w.b.tables.clone() })
+    w.done()
+    std.text.join(gone, ", ")
+}
+
 /// Goes to a cell, block or name typed in the name box. False when there is no such place.
 pub fn Work.go_to(mut w: Work, t: str) -> bool {
     let e = read_formula(w.b, if t.contains(",") { "($t)" } else { t.trim().clone() }, w.at.r, w.at.c) catch { Fault { .. } => .Skip }

@@ -21,6 +21,7 @@ pub const S_JOIN_SHEETS: u32 = 8445
 pub const S_USES: u32 = 8446
 pub const S_USED_BY: u32 = 8447
 pub const S_OPEN: u32 = 8448
+pub const S_UNNAME: u32 = 8449
 
 pub const I_GOAL: u64 = 200
 pub const I_SUMMARY: u64 = 201
@@ -92,6 +93,12 @@ pub fn App.list_do(mut a: App, id: u32) -> bool needs { All } fails { calc.Refus
         S_SPLIT_SHEETS => {
             let z = a.list_at()?
             a.ask_for(id, "One sheet for each value", ["The column whose values make the sheets"], [a.col_said(z, a.k.w.at.c)])
+        }
+        S_UNNAME => {
+            let n = a.k.w.drop_name(from16(a.fields[F_DEFINE.to_u64()].t).trim().clone())?
+            a.typing_in = .None
+            a.after()
+            a.note = "$n is no longer a name"
         }
         S_SUBTOTALS_OFF => {
             let n = a.k.w.subtotals_off()?

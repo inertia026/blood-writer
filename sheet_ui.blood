@@ -255,7 +255,7 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
             s.grid(.Button, 2, 30, list)
             s.head("Name these cells")
             s.field(C_FIELD0 + F_DEFINE, "Such as  Prices")
-            s.grid(.Button, 2, 32, [(S_DEFINE, 0, "Add name"), (S_NAMES, 0, "Go to name")])
+            s.grid(.Button, 2, 32, [(S_DEFINE, 0, "Add name"), (S_NAMES, 0, "Go to name"), (S_UNNAME, 0, "Remove name")])
             s.head("Checking")
             s.grid(.Row, 1, 32, [(S_FORMULAS, I_FX, "Show formulas  Ctrl+`"), (S_ERRORS, I_NEXT, "Next cell with an error"), (S_AGAIN, I_REDO, "Work out again  F9"), (S_USES, I_USES, "Cells this formula uses"), (S_USED_BY, I_USED, "Cells that use this one")])
             s.head("Working backwards")
@@ -428,7 +428,7 @@ pub fn App.sheet_menu(mut a: App, id: u32) needs { Win, Measure } {
         S_DELETE => a.open_menu(x, y, 200, 0, [(S_ROWS_OUT, I_DELROW, "Rows"), (S_COLS_OUT, I_DELCOL, "Columns"), (0, 0, ""), (S_CELLS_LEFT, I_DELCOL, "Cells, moving others left"), (S_CELLS_UP, I_DELROW, "Cells, moving others up"), (0, 0, ""), (S_DROP_SHEET, I_DELTABLE, "This sheet")])
         S_SIZES => a.open_menu(x, y, 210, 0, [(S_ROW_H, I_ROWDOWN, "Row height…"), (S_COL_W, I_COLRIGHT, "Column width…"), (S_FIT_COLS, I_FIT, "Fit columns to what is in them"), (S_FIT_ROWS, I_EVEN, "Usual row height"), (0, 0, ""), (S_HIDE_ROWS, I_DELROW, "Hide rows"), (S_HIDE_COLS, I_DELCOL, "Hide columns"), (S_SHOW_ROWS, I_ROWDOWN, "Show hidden rows"), (S_SHOW_COLS, I_COLRIGHT, "Show hidden columns")])
         S_NAMES => {
-            for i in 0..std.num.min(a.k.w.b.names.len(), 90) { if !a.k.w.b.names[i].hide { l.push((S_NAME_BOX, 0, a.k.w.b.names[i].name.clone())) } }
+            for i in 0..std.num.min(a.k.w.b.names.len(), 90) { if !a.k.w.b.names[i].hide && !a.k.w.b.names[i].name.starts_with("_xlnm.") { l.push((S_NAME_BOX, 0, a.k.w.b.names[i].name.clone())) } }
             for t in a.k.w.b.tables { l.push((S_NAME_BOX, I_TABLE, t.name.clone())) }
             if l.len() == 0 { l.push((0, 0, "No names yet")) }
             a.open_menu(x, y, 220, 0, move l)

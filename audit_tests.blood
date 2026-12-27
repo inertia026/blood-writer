@@ -278,3 +278,37 @@ test "a table's columns go by its headings" {
     let v = again(mut w)
     assert v.b.tables[0].cols[0] == "Count2" && look_at(mut v, "F1") == "13"
 }
+
+test "names go away, and print areas and links take several blocks" {
+    let w = made(["1|2|3", "4|5|6", "7|8|9"])
+    mark(mut w, "A1:A3")
+    w.name_block("Prices")?
+    mark(mut w, "C1")
+    w.enter(w.zones(), "=SUM(Prices)", false)?
+    assert look_at(mut w, "C1") == "12" && (try w.drop_name("")).is_err() && (try w.drop_name("Nothing")).is_err()
+    assert w.drop_name("prices")? == "Prices" && w.b.names.len() == 0 && look_at(mut w, "C1") == "#NAME?"
+    let _ = w.step_back(false)
+    assert look_at(mut w, "C1") == "12"
+    mark(mut w, "A1:A3")
+    assert w.drop_name("")? == "Prices"
+    assert w.go_to("A1:A2,C2:C3")
+    w.set_area(true)
+    w.set_url("https://a.b/")?
+    assert w.link_at(0, 0) is .Some(_) && w.link_at(2, 2) is .Some(_) && w.link_at(1, 1) is .None
+    let v = again(mut w)
+    let l: Vec<Zone> = []
+    for n in v.b.names { if n.name == "_xlnm.Print_Area" { refs_in(n.ex, v.id(), mut l) } }
+    assert l.len() == 2 && zone_name(l[0]) == "A1:A2" && zone_name(l[1]) == "C2:C3"
+    w.set_area(false)
+    assert w.b.names.len() == 0
+}
+
+test "rows hidden by hand under filter buttons stay hidden by hand" {
+    let w = made(["N", "1", "2", "3"])
+    mark(mut w, "A1:A4")
+    w.toggle_filter()?
+    mark(mut w, "A3")
+    w.hide_rows(true)
+    let v = again(mut w)
+    assert !v.sheet().sifted(2) && v.sheet().rows[2].hide
+}

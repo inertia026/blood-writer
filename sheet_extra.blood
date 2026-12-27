@@ -810,6 +810,24 @@ pub fn Work.flip_tick(mut w: Work, r: u32, c: u32) -> bool {
     true
 }
 
+/// Makes the selected blocks the only part that is printed, or prints everything again.
+pub fn Work.set_area(mut w: Work, on: bool) {
+    let id = w.id()
+    let l = w.b.names.clone()
+    l.retain(|n| !(n.name == "_xlnm.Print_Area" && n.s == id))
+    if on {
+        let ex: Ex = .Skip
+        for z in w.zones() {
+            let e: Ex = .Ref(Ref { s: id, r0: z.r0, c0: z.c0, r1: z.r1, c1: z.c1, lock: 15, kind: if z.one() { 0 } else if z.all_rows() { 2 } else if z.all_cols() { 3 } else { 1 } })
+            ex = if ex is .Skip { move e } else { .Bin { op: ',', l: move ex, r: move e } }
+        }
+        l.push(Name { name: "_xlnm.Print_Area", s: id, ex: move ex })
+    }
+    w.begin()
+    w.act(.Names { names: move l, tables: w.b.tables.clone() })
+    w.done()
+}
+
 /// Repeats the selected rows, or whole selected columns, on every printed page; or no longer.
 pub fn Work.set_titles(mut w: Work, on: bool) {
     let id = w.id()
