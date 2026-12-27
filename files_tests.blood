@@ -12,7 +12,10 @@ test "the logo goes into a program file once" {
     assert out.len() % 512 == 0 && out[70] == 2
     assert with_logo(out) is .None
     let p = draw_logo(48)
-    assert p.px[0] == 0 && p.px[48 * 28 + 16] == 0xFFFFFFFF && p.px[48 * 40 + 45] >> 8 & 255 > 100
+    // Clear corners, a beige tile, and the darkest stroke to the left of the brightest.
+    assert p.px[0] == 0 && p.px[48 * 24 + 4] == 0xFFF0E2C8
+    let (dark, bright) = (p.px[48 * 14 + 18], p.px[48 * 14 + 31])
+    assert (dark >> 16 & 255) + 60 < bright >> 16 & 255
 }
 
 /// A document using every feature the formats keep.
