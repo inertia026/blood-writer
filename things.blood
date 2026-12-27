@@ -47,9 +47,7 @@ priv fn without(l: Vec<Zone>, cut: Vec<Zone>) -> Vec<Zone> {
 pub fn Work.clear_conds(mut w: Work, all: bool) {
     let f = w.frame()
     if all { f.conds = [] } else {
-        let cut = w.zones()
-        for i in 0..f.conds.len() { f.conds[i].zones = without(f.conds[i].zones, cut) }
-        f.conds.retain(|c| c.zones.len() > 0)
+        f.unrule(w.zones(), true, false)
     }
     w.remake(move f)
 }
@@ -58,8 +56,7 @@ pub fn Work.clear_conds(mut w: Work, all: bool) {
 pub fn Work.set_check(mut w: Work, move c: Option<Check>) {
     let f = w.frame()
     let cut = w.zones()
-    for i in 0..f.checks.len() { f.checks[i].zones = without(f.checks[i].zones, cut) }
-    f.checks.retain(|q| q.zones.len() > 0)
+    f.unrule(cut, false, true)
     if move c is .Some(q) {
         let one = q.clone()
         one.zones = move cut

@@ -43,3 +43,99 @@ test "a locked sheet changes only in open cells" {
     v.enter(v.zones(), "7", false)?
     assert look_at(mut v, "A1") == "7"
 }
+
+/// The blocks of the first colour rule and of the first rule for typing, and where notes and links are.
+priv fn beside(w: Work) -> str {
+    let o = ""
+    let s = w.sheet()
+    for c in s.conds { for z in c.zones { o.push("${zone_name(z)} ") } }
+    o.push("| ")
+    for c in s.checks { for z in c.zones { o.push("${zone_name(z)} ") } }
+    o.push("| ")
+    for n in s.notes { o.push("${cell_name(n.r, n.c)} ") }
+    o.push("| ")
+    for l in s.links { o.push("${zone_name(l.zone)} ") }
+    o
+}
+
+priv fn dressed_up() -> Work {
+    let w = made(["1|x", "6|y", "9|z"])
+    mark(mut w, "A1:A3")
+    w.add_cond(Cond { kind: 1, a: w.operand("=A1>5") catch { _ => .Skip } })
+    w.set_check(.Some(Check { kind: 1, a: .Num(0.0), b: .Num(10.0) }))
+    mark(mut w, "A2")
+    w.set_note("hello")
+    try { w.set_url("#B1")? } catch { _ => {} }
+    w
+}
+
+test "notes, links and rules go along with cells" {
+    let w = dressed_up()
+    assert beside(w) == "A1:A3 | A1:A3 | A2 | A2 "
+    mark(mut w, "A2:A3")
+    let _ = w.take_copy(true)?
+    mark(mut w, "D5")
+    w.paste(.All)?
+    assert beside(w) == "A1 D5:D6 | A1 D5:D6 | D5 | D5 "
+    assert w.ruled(4, 3) && w.step_back(false) && beside(w) == "A1:A3 | A1:A3 | A2 | A2 "
+    // A copy leaves the first where it was.
+    mark(mut w, "A1:A2")
+    let _ = w.take_copy(false)?
+    mark(mut w, "C1:D2")
+    w.paste(.All)?
+    assert beside(w) == "A1:A3 C1:D2 | A1:A3 C1:D2 | A2 C2 D2 | A2 C2 D2 "
+    mark(mut w, "F1")
+    w.paste(.Values)?
+    assert beside(w) == "A1:A3 C1:D2 | A1:A3 C1:D2 | A2 C2 D2 | A2 C2 D2 "
+    // To another sheet, with the rule written for its new first cell.
+    w.new_sheet()
+    w.pick(9, 1)
+    w.paste(.All)?
+    assert beside(w) == "B10:B11 | B10:B11 | B11 | B11 "
+    assert formula_text(w.b, w.sheet().conds[0].a, false) == "B10>5"
+}
+
+test "rules keep their meaning when their first cell goes" {
+    let w = dressed_up()
+    w.delete_rows(0, 1)?
+    assert beside(w) == "A1:A2 | A1:A2 | A1 | A1 " && formula_text(w.b, w.sheet().conds[0].a, false) == "A1>5"
+    let v = dressed_up()
+    mark(mut v, "A1")
+    v.clear_conds(false)
+    assert formula_text(v.b, v.sheet().conds[0].a, false) == "A2>5"
+    let _ = v.step_back(false)
+    v.fill(Zone { s: v.id(), r0: 0, c0: 0, r1: 2, c1: 0 }, Zone { s: v.id(), r0: 0, c0: 0, r1: 4, c1: 0 }, false)?
+    assert beside(v) == "A1:A3 A4:A5 | A1:A3 A4:A5 | A2 | A2 "
+}
+
+test "rules follow cells on another sheet" {
+    let w = made(["Tea", "Oil", "Rice"])
+    w.new_sheet()
+    mark(mut w, "A1:A9")
+    w.set_check(.Some(Check { kind: 3, a: w.operand("=Sheet1!$$A$$1:$$A$$3")? }))
+    w.add_cond(Cond { kind: 0, op: 5, a: w.operand("=Sheet1!$$A$$2")? })
+    w.go_sheet(0)
+    w.insert_rows(0, 2)?
+    assert formula_text(w.b, w.b.sheets[1].checks[0].a, false) == "Sheet1!$$A$$3:$$A$$5"
+    mark(mut w, "A4")
+    let _ = w.take_copy(true)?
+    mark(mut w, "C1")
+    w.paste(.All)?
+    assert formula_text(w.b, w.b.sheets[1].conds[0].a, false) == "Sheet1!$$C$$1"
+}
+
+test "a filter's columns follow inserted and deleted ones" {
+    let w = made(["Shop|Item|N", "A|Tea|1", "B|Oil|2", "A|Oil|3"])
+    w.pick(0, 0)
+    w.toggle_filter()?
+    w.set_rule(1, .Some(Rule { col: 1, keep: ["Oil"] }))
+    assert w.sheet().sifted(1) && !w.sheet().sifted(2)
+    w.insert_cols(1, 1)?
+    assert (if w.sheet().filter is .Some(f) { f.rules[0].col } else { 9 }) == 2
+    w.delete_cols(2, 1)?
+    assert !w.sheet().sifted(1) && (if w.sheet().filter is .Some(f) { f.rules.len() } else { 9 }) == 0
+    let _ = w.step_back(false)
+    assert w.sheet().sifted(1)
+    w.delete_rows(0, 1)?
+    assert w.sheet().filter is .None && !w.sheet().sifted(0)
+}

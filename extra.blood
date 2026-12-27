@@ -446,7 +446,7 @@ priv fn join_zone(mut l: Vec<Zone>, z: Zone) {
     l.push(z)
 }
 
-priv fn Work.ruled(w: Work, r: u32, c: u32) -> bool {
+pub fn Work.ruled(w: Work, r: u32, c: u32) -> bool {
     for q in w.sheet().conds { for z in q.zones { if z.has(r, c) { return true } } }
     false
 }

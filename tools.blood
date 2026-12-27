@@ -233,6 +233,8 @@ pub fn Work.fill(mut w: Work, from: Zone, to: Zone, plain: bool) fails { Refused
         }
     }
     w.act(.Cells { s, l: move l })
+    let past = if down { if back { Zone { r1: from.r0 - 1, ..to } } else { Zone { r0: from.r1 + 1, ..to } } } else if back { Zone { c1: from.c0 - 1, ..to } } else { Zone { c0: from.c1 + 1, ..to } }
+    w.bring(from, past, true, false)
     w.at.sel = [to]
     w.done()
 }
