@@ -329,3 +329,14 @@ test "a table keeps its filter in the file" {
     let k = again(mut u)
     assert k.sheet().filter is .None && k.b.tables.len() == 1
 }
+
+test "sorting a filtered list leaves the hidden rows in place" {
+    let w = made(["K|N", "a|3", "b|9", "a|1", "b|8", "a|2"])
+    w.pick(0, 0)
+    w.toggle_filter()?
+    w.set_rule(0, .Some(Rule { col: 0, op: 3, a: "a" }))
+    let s = w.id()
+    w.sort(Zone { s, r0: 1, c0: 0, r1: 5, c1: 1 }, [(1, false)])?
+    assert look_at(mut w, "A2:B6") == "a|1/b|9/a|2/b|8/a|3"
+    assert w.step_back(false) && look_at(mut w, "A2:B6") == "a|3/b|9/a|1/b|8/a|2"
+}

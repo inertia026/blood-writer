@@ -344,9 +344,16 @@ pub fn Work.sort(mut w: Work, z: Zone, keys: Vec<(u32, bool)>) fails { Refused }
     for m in w.sheet().merges { if m.meets(z) { fail Refused { why: "Take the merged cells apart before sorting" } } }
     w.guard(z)?
     let s = z.s
-    let n = z.h()
+    // Rows a filter hides stay where they are.
+    let rows: Vec<u32> = []
+    for r in z.r0..z.r1 + 1 {
+        let hid = r.to_u64() < w.sheet().rows.len() && w.sheet().rows[r.to_u64()].sift
+        if !hid { rows.push(r) }
+    }
+    let n = rows.len().to_u32()
+    if n < 2 { return }
     let vals: Vec<Vec<Val>> = []
-    for k in keys { vals.push([w.c.fetch(w.b, s, r, k.0) for r in z.r0..z.r1 + 1]) }
+    for k in keys { vals.push([w.c.fetch(w.b, s, r, k.0) for r in rows]) }
     // Merge sort keeps equal rows in their order.
     let order0: Vec<u32> = [i for i in 0..n]
     let step: u64 = 1
@@ -374,8 +381,8 @@ pub fn Work.sort(mut w: Work, z: Zone, keys: Vec<(u32, bool)>) fails { Refused }
     w.begin()
     let l: Vec<(u32, u32, Vec<Slot>)> = []
     for i in 0..n {
-        let from = z.r0 + order0[i.to_u64()]
-        let to = z.r0 + i
+        let from = rows[order0[i.to_u64()].to_u64()]
+        let to = rows[i.to_u64()]
         if from == to { continue }
         for c in z.c0..z.c1 + 1 {
             let q: Vec<Slot> = []
@@ -392,8 +399,8 @@ pub fn Work.sort(mut w: Work, z: Zone, keys: Vec<(u32, bool)>) fails { Refused }
     if l.len() > 0 { w.act(.Cells { s, l: move l }) }
     // Notes and links stay with their cells.
     let f = w.frame()
-    let to: Vec<u32> = [0 for _ in 0..n]
-    for i in 0..n.to_u64() { to[order0[i].to_u64()] = z.r0 + i.to_u32() }
+    let to: Vec<u32> = [r for r in z.r0..z.r1 + 1]
+    for i in 0..n.to_u64() { to[(rows[order0[i].to_u64()] - z.r0).to_u64()] = rows[i] }
     let any = false
     for i in 0..f.notes.len() { if z.has(f.notes[i].r, f.notes[i].c) {
         f.notes[i].r = to[(f.notes[i].r - z.r0).to_u64()]

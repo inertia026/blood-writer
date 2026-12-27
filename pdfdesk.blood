@@ -1002,6 +1002,10 @@ priv fn App.pane_do(mut a: App, id: u32) -> bool needs { All } {
                 let i = a.pf.page
                 let c = a.in_sight(i)
                 a.drop_text(i, c.0 - 60.0, c.1 - 10.0, s.replace("\r\n", "\n"), a.pf.family.clone(), a.pf.flags, a.pf.size, a.pf.ink)
+            } else {
+                // A copied picture arrives as a bitmap without its file header.
+                let dib = a.clip_data(8)
+                if dib.len() > 40 { a.place_dib(dib) }
             }
         }
         P_LEFT | P_RIGHT | P_OVER => {
