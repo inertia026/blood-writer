@@ -19,14 +19,15 @@ pub enum Case { Sentence, Lower, Upper, Title, Toggle }
 pub fn Doc.change_case(mut d: Doc, how: Case) {
     let was = d.sel
     if d.sel.is_empty() { d.sel = d.word_at(d.sel.b) }
-    let a = d.sel.lo()
-    let b = d.sel.hi()
+    let r = d.reach()
+    let count = r.b - r.a + 1
     let sel = d.sel
-    if a == b { return }
-    d.open(a.p, b.p - a.p + 1, .Other)
-    for p in a.p..b.p + 1 {
+    if d.sel.is_empty() { return }
+    d.open(r.a, count, .Other)
+    for p in r.a..r.b + 1 {
         let start = true
-        for i in (if p == a.p { a.i } else { 0 })..(if p == b.p { b.i } else { d.paras[p].text.len() }) {
+        let .Some(part) = r.part(d, p) else { continue }
+        for i in part.0..part.1 {
             let c = d.paras[p].text[i]
             let low = fold(c)
             let up = raise(c)
@@ -39,7 +40,7 @@ pub fn Doc.change_case(mut d: Doc, how: Case) {
             if how == Case.Title { start = char_class(c) != 1 } else if char_class(c) == 1 { start = false } else if c == '.' || c == '!' || c == '?' { start = true }
         }
     }
-    d.close(a.p, b.p - a.p + 1, b.p - a.p + 1, if was.is_empty() { was } else { sel })
+    d.close(r.a, count, count, if was.is_empty() { was } else { sel })
 }
 
 /// Whether `a` sorts after `b`, ignoring case.

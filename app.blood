@@ -296,6 +296,8 @@ pub struct App {
     /// The pages a PDF is made of, counted from 0 and none for all, or whether it is the selection.
     pdf_pages: Vec<u32> = []
     pdf_part: bool = false
+    /// What is selected, for drawing.
+    picked: Reach = Reach {}
     /// Where the caret was before going to a header or footer.
     back_to: Pos = Pos {}
     /// The command a file is being chosen for, and the list letters are made from.

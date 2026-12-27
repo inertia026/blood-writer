@@ -707,7 +707,21 @@ pub fn Para.cut(mut p: Para, from: u64, to: u64) {
 /// selected from outside it.
 pub fn Doc.delete_sel(mut d: Doc) {
     if d.sel.is_empty() { return }
-    d.delete_range(d.sel.lo(), d.sel.hi(), .Other)
+    let r = d.reach()
+    if r.block is .None {
+        d.delete_range(r.lo, r.hi, .Other)
+        return
+    }
+    // The cells stay, each with one empty paragraph.
+    let count = r.b - r.a + 1
+    d.open(r.a, count, .Other)
+    let out: Vec<Para> = []
+    for p in r.a..r.b + 1 {
+        if r.part(d, p) is .None { out.push(d.paras[p].clone()) } else if out.len() == 0 || !out[out.len() - 1].f.same_cell(d.paras[p].f) { out.push(Para.empty(d.paras[p].f, d.paras[p].part(0, d.paras[p].text.len()).end)) }
+    }
+    let now = out.len()
+    let _ = splice<Para>(mut d.paras, r.a, count, move out)
+    d.close(r.a, count, now, caret_at(Pos { p: r.a, i: 0 }))
 }
 
 @inline(never)
@@ -1052,6 +1066,17 @@ pub fn Doc.copy_sel(d: Doc) -> Vec<Para> {
     let a = d.sel.lo()
     let b = d.sel.hi()
     let out: Vec<Para> = []
+    let r = d.reach()
+    if r.block is .Some(q) {
+        // A block of cells is copied as a table of its own.
+        for p in r.a..r.b + 1 {
+            if r.part(d, p) is .None { continue }
+            let c = d.paras[p].clone()
+            c.f = PFmt { zone: BODY, note: 0, grid: 0, row: c.f.row - q.0, col: c.f.col - q.2, cols: q.3 - q.2, ..c.f }
+            out.push(move c)
+        }
+        return out
+    }
     for p in a.p..b.p + 1 {
         let q = d.paras[p].part(if p == a.p { a.i } else { 0 }, if p == b.p { b.i } else { d.paras[p].text.len() })
         // Part of a table is copied as plain paragraphs; only whole tables keep their grid.
@@ -1139,18 +1164,17 @@ pub fn Doc.restyle(mut d: Doc, op: StyleOp) {
         }
         return
     }
-    let a = d.sel.lo()
-    let b = d.sel.hi()
+    let r = d.reach()
+    let count = r.b - r.a + 1
     let sel = d.sel
-    d.open(a.p, b.p - a.p + 1, .Other)
+    d.open(r.a, count, .Other)
     let from: u16 = 0
     let to: u16 = 0
     let known = false
-    for p in a.p..b.p + 1 {
+    for p in r.a..r.b + 1 {
         let n = d.paras[p].st.len()
-        let i0 = if p == a.p { a.i } else { 0 }
-        let i1 = if p == b.p { b.i } else { n }
-        for i in i0..i1 {
+        let .Some(part) = r.part(d, p) else { continue }
+        for i in part.0..part.1 {
             let id = d.paras[p].st[i]
             if !known || id != from {
                 from = id
@@ -1161,16 +1185,16 @@ pub fn Doc.restyle(mut d: Doc, op: StyleOp) {
         }
         if n == 0 { d.paras[p].end = d.style_id(d.style(d.paras[p].end).with(op)) }
     }
-    d.close(a.p, b.p - a.p + 1, b.p - a.p + 1, sel)
+    d.close(r.a, count, count, sel)
 }
 
 /// Whether every selected character has `flag`.
 pub fn Doc.has_flag(d: Doc, flag: u32) -> bool {
     if d.sel.is_empty() { return d.current().flags & flag != 0 }
-    let a = d.sel.lo()
-    let b = d.sel.hi()
-    for p in a.p..b.p + 1 {
-        for i in (if p == a.p { a.i } else { 0 })..(if p == b.p { b.i } else { d.paras[p].st.len() }) {
+    let r = d.reach()
+    for p in r.a..r.b + 1 {
+        let .Some(part) = r.part(d, p) else { continue }
+        for i in part.0..part.1 {
             if d.style(d.paras[p].st[i]).flags & flag == 0 { return false }
         }
     }
@@ -1209,13 +1233,14 @@ pub enum ParaOp {
 
 @inline(never)
 pub fn Doc.reformat(mut d: Doc, op: ParaOp) {
-    let a = d.sel.lo().p
-    let b = d.sel.hi().p
+    let r = d.reach()
+    let (a, b) = (r.a, r.b)
     let sel = d.sel
     let off = d.paras[a].f.list
     let on = if op is .Keep(x) { d.paras[a].f.keep & x != 0 } else { false }
     d.open(a, b - a + 1, .Other)
     for p in a..b + 1 {
+        if r.part(d, p) is .None { continue }
         let f = d.paras[p].f
         match op {
             .Align(x) => { f.align = x }
@@ -1466,6 +1491,42 @@ priv fn Doc.cells(d: Doc, a: u64, b: u64) -> Vec<Cell> {
 /// Whether rows `r0..r1` and columns `c0..c1` share any square with the cell.
 priv fn Cell.meets(c: Cell, r0: u32, r1: u32, c0: u32, c1: u32) -> bool {
     c.row < r1 && c.row + c.rs > r0 && c.col < c1 && c.col + c.cs > c0
+}
+
+/// What the selection covers: paragraphs `a` to `b`, or only the cells of `block` among them.
+@derive(Copy)
+pub struct Reach {
+    a: u64 = 0
+    b: u64 = 0
+    lo: Pos = Pos {}
+    hi: Pos = Pos {}
+    block: Option<(u32, u32, u32, u32)> = .None
+}
+
+/// A selection from one cell to another takes the whole cells of the rectangle between them.
+pub fn Doc.reach(d: Doc) -> Reach {
+    let r = Reach { a: d.sel.lo().p, b: d.sel.hi().p, lo: d.sel.lo(), hi: d.sel.hi() }
+    if d.paras[r.a].f.table == 0 || d.paras[r.a].f.same_cell(d.paras[r.b].f) { return r }
+    r.block = d.cell_block()
+    if r.block is .Some(_) {
+        let (a, b) = d.table_span(r.a)
+        while a < b && r.part(d, a) is .None { a += 1 }
+        while b > a + 1 && r.part(d, b - 1) is .None { b -= 1 }
+        r.a = a
+        r.b = b - 1
+    }
+    r
+}
+
+/// The part of paragraph `p` that is selected.
+pub fn Reach.part(r: Reach, d: Doc, p: u64) -> Option<(u64, u64)> {
+    let n = d.paras[p].text.len()
+    if r.block is .Some(q) {
+        let f = d.paras[p].f
+        return if f.row >= q.0 && f.row < q.1 && f.col >= q.2 && f.col < q.3 { .Some((0, n)) } else { .None }
+    }
+    if p < r.a || p > r.b { return .None }
+    .Some((if p == r.a { r.lo.i } else { 0 }, if p == r.b { r.hi.i } else { n }))
 }
 
 /// The block of cells the selection touches, grown until no merged cell sticks out of it.

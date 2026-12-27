@@ -235,3 +235,31 @@ test "a page break always makes a page, and a line stays under its paragraph" {
         assert d.paras[0].f.border == 0 && d.paras[1].f.border == 1
     }
 }
+
+test "a selection over cells takes the block between them" {
+    let d = with_lines("a\tb\tc\nd\te\tf\ng\th\ti")
+    pick(mut d, 0, 2)
+    assert d.to_table()
+    let was = lines_of(d)
+    // From b down to f: the cells a and d are not touched.
+    d.sel = Sel { a: Pos { p: 1, i: 0 }, b: Pos { p: 5, i: 1 } }
+    d.toggle(BOLD)
+    d.reformat(.Align(CENTER))
+    for p in 0..9u64 {
+        let on = p == 1 || p == 2 || p == 4 || p == 5
+        assert (d.style(d.paras[p].st[0]).flags & BOLD != 0) == on && (d.paras[p].f.align == CENTER) == on
+    }
+    assert d.has_flag(BOLD)
+    let c = d.copy_sel()
+    assert c.len() == 4 && c[0].f.cols == 2 && c[3].f.row == 1 && c[3].f.col == 1 && from16(plain_text(c)) == "b\tc\r\ne\tf"
+    // Backwards across the block it is the same.
+    d.sel = Sel { a: Pos { p: 7, i: 1 }, b: Pos { p: 3, i: 0 } }
+    d.delete_sel()
+    assert lines_of(d) == "a|b|c|||f|||i|"
+    assert d.undo_step()
+    assert lines_of(d) == was
+    d.type_text(['x'])
+    assert lines_of(d) == "a|b|c|x||f|||i|"
+    assert d.undo_step()
+    assert lines_of(d) == was
+}
