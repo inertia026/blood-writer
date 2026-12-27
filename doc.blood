@@ -1853,16 +1853,24 @@ pub fn Para.matches(p: Para, i: u64, what: [u16], exact: bool) -> bool {
     true
 }
 
+/// Whether paragraph `p` is in a footnote whose mark is gone.
+priv fn Doc.unseen(d: Doc, p: u64) -> bool {
+    let id = d.paras[p].f.note
+    if d.paras[p].f.zone != NOTE { return false }
+    for q in 0..d.body() { for k in 0..d.paras[q].text.len() { if d.paras[q].text[k] == OBJ && d.style(d.paras[q].st[k]).note == id { return false } } }
+    true
+}
+
 /// Finds `what` from `from`, going round the end of the document once.
 pub fn Doc.find(d: Doc, what: [u16], from: Pos, back: bool, exact: bool) -> Option<Sel> {
-    let n = d.body()
+    let n = d.paras.len()
     let m = what.len()
     if m == 0 { return .None }
     let from = if from.p < n { from } else { Pos {} }
     for step in 0..n + 1 {
         let p = if back { (from.p + n + n - step) % n } else { (from.p + step) % n }
         let len = d.paras[p].text.len()
-        if len < m { continue }
+        if len < m || d.unseen(p) { continue }
         if back {
             let i = len - m + 1
             if step == 0 { i = std.num.min(i, from.i) }
@@ -1885,7 +1893,7 @@ pub fn Doc.replace_all(mut d: Doc, what: [u16], with: [u16], exact: bool) -> u64
     if m == 0 { return 0 }
     let first: Option<u64> = .None
     let last: u64 = 0
-    for p in 0..d.body() {
+    for p in 0..d.paras.len() {
         for i in 0..d.paras[p].text.len() {
             if d.fits(p, i, what, exact) {
                 if first is .None { first = .Some(p) }

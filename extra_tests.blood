@@ -263,3 +263,26 @@ test "a selection over cells takes the block between them" {
     assert d.undo_step()
     assert lines_of(d) == was
 }
+
+test "finding and replacing reach headers and footnotes, and finding nothing changes nothing" {
+    let d = with_lines("cat one\ncat two")
+    d.sel = caret_at(Pos { p: 0, i: 7 })
+    d.insert_note()
+    d.type_text(to16("a cat below"))
+    d.sel = caret_at(Pos { p: d.open_zone(HEADER, 0), i: 0 })
+    d.type_text(to16("cat above"))
+    let from = Pos {}
+    let zones: Vec<u32> = []
+    for _ in 0..4u32 {
+        let .Some(s) = d.find(to16("cat"), from, false, true) else { break }
+        zones.push(d.paras[s.a.p].f.zone)
+        from = s.b
+    }
+    assert zones == [BODY, BODY, HEADER, NOTE]
+    assert d.replace_all(to16("cat"), to16("dog"), true) == 4
+    assert d.undo_step()
+    d.dirty = false
+    let steps = d.undo.len()
+    assert d.set_quotes(true) == 0 && d.drop_links() == 0 && d.mark_hits(to16("zebra"), false, .Some(1)) == 0 && d.replace_all(to16("zebra"), [], false) == 0
+    assert !d.dirty && d.undo.len() == steps && d.redo.len() > 0
+}

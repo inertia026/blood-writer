@@ -248,44 +248,47 @@ pub fn Doc.pick_sentence(mut d: Doc) {
 /// Changes quotation marks everywhere, or in the selection: curly or straight.
 pub fn Doc.set_quotes(mut d: Doc, curly: bool) -> u64 {
     let (a, b) = d.reached(true)
-    let sel = d.sel
-    d.open(a, b - a, .Other)
+    let out: Vec<Para> = []
     let hits: u64 = 0
     for p in a..b {
-        if d.paras[p].f.head == 7 { continue }
-        for i in 0..d.paras[p].text.len() {
-            let c = d.paras[p].text[i]
-            let before: u16 = if i == 0 { ' ' } else { d.paras[p].text[i - 1] }
+        let q = d.paras[p].clone()
+        for i in 0..if q.f.head == 7 { 0 } else { q.text.len() } {
+            let c = q.text[i]
+            let before: u16 = if i == 0 { ' ' } else { q.text[i - 1] }
             let opens = before == ' ' || before == 9 || before == 10 || before == '(' || before == '[' || before == 0x201C || before == 0x2014
             let to: u16 = if curly { if c == '"' { if opens { 0x201C } else { 0x201D } } else if c == 39 { if opens { 0x2018 } else { 0x2019 } } else { c } } else if c == 0x201C || c == 0x201D || c == 0x201E { '"' } else if c == 0x2018 || c == 0x2019 || c == 0x201A { 39 } else { c }
             if to != c {
-                d.paras[p].text[i] = to
+                q.text[i] = to
                 hits += 1
             }
         }
+        out.push(move q)
     }
-    d.close(a, b - a, b - a, sel)
+    let sel = d.sel
+    if hits > 0 { d.swap_paras(a, b, move out, sel) }
     hits
 }
 
 /// Takes web links off the text, keeping the words.
 pub fn Doc.drop_links(mut d: Doc) -> u64 {
     let (a, b) = d.reached(true)
-    let sel = d.sel
-    d.open(a, b - a, .Other)
+    let out: Vec<Para> = []
     let hits: u64 = 0
     for p in a..b {
+        let q = d.paras[p].clone()
         let last: u16 = 0
-        for i in 0..d.paras[p].st.len() {
-            let id = d.paras[p].st[i]
+        for i in 0..q.st.len() {
+            let id = q.st[i]
             let s = d.style(id)
             if s.link == 0 { continue }
             if id != last { hits += 1 }
             last = id
-            d.paras[p].st[i] = d.style_id(Style { link: 0, flags: s.flags & ~UNDERLINE, color: 0, ..s })
+            q.st[i] = d.style_id(Style { link: 0, flags: s.flags & ~UNDERLINE, color: 0, ..s })
         }
+        out.push(move q)
     }
-    d.close(a, b - a, b - a, sel)
+    let sel = d.sel
+    if hits > 0 { d.swap_paras(a, b, move out, sel) }
     hits
 }
 
@@ -313,9 +316,9 @@ pub fn Doc.tick(mut d: Doc) {
 /// Marks every match with a colour. Returns how many there are.
 pub fn Doc.mark_hits(mut d: Doc, what: [u16], exact: bool, hi: Option<u32>) -> u64 {
     let hits: u64 = 0
-    let n = d.body()
+    let n = d.paras.len()
     let m = what.len()
-    if m == 0 { return 0 }
+    if m == 0 || (hi is .Some(_) && d.mark_hits(what, exact, .None) == 0) { return 0 }
     let sel = d.sel
     if hi is .Some(_) { d.open(0, n, .Other) }
     for p in 0..n {

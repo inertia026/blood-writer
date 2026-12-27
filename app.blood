@@ -1003,6 +1003,15 @@ pub fn App.find_next(mut a: App, back: bool) needs { Win, Measure } {
             a.d.sel = s
             a.d.typing = .None
             a.note = ""
+            // A header or footer is shown on a page that has it.
+            let f = a.d.paras[s.a.p].f
+            if f.zone == HEADER || f.zone == FOOTER { for g in 0..a.l.pages {
+                if a.d.sheet(a.l.sheet(g).sect).part(f.zone) == f.sect && !(g == 0 && a.d.page.plain) {
+                    a.l.part_page = g
+                    a.l.show_parts(a.d, g)
+                    break
+                }
+            } }
             a.follow()
         }
         .None => {
@@ -1031,7 +1040,7 @@ pub fn App.replace_one(mut a: App) needs { Win, Measure } {
 pub fn App.replace_every(mut a: App) needs { Win, Measure } {
     let n = a.d.replace_all(a.fields[F_FIND.to_u64()].t.clone(), a.fields[F_WITH.to_u64()].t.clone(), a.match_case)
     a.edited()
-    a.note = if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
+    a.note = if n == 0 { "Not found" } else if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
     a.repaint()
 }
 
@@ -1039,7 +1048,7 @@ pub fn App.go_to_page(mut a: App) needs { Win, Measure } {
     let n = whole(from16(a.fields[F_PAGE.to_u64()].t)).to_i32()
     if n < 1 || n > a.l.pages {
         let pages = a.l.pages
-        a.note = "This document has $pages pages"
+        a.note = if pages == 1 { "This document has 1 page" } else { "This document has $pages pages" }
         a.repaint()
         return
     }
