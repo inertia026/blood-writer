@@ -1554,6 +1554,8 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
         a.menu_open = false
         if a.pane_run(id) { return }
     }
+    // The rest are for documents and sheets; what belongs to the PDF side means nothing there.
+    if id > P_SIDE && id < P_MARK0 + 10 { return }
     if a.cells {
         a.menu_open = false
         if a.sheet_run(id) { return }

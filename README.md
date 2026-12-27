@@ -1,12 +1,12 @@
 # RedInk Office
 
-**Word documents and Excel workbooks in one small program, a single file written from scratch in
+**Word documents, Excel workbooks and PDF files in one small program, a single file written from scratch in
 [Blood](https://github.com/anomalyco/blood).**
 
 Blood is a brand-new programming language, and it is amazing. RedInk Office (Blood Writer until now)
 was made to push it to its limit, and Blood kept up: no libraries, no framework, no installer. Just one
-small file that opens in the blink of an eye. The **Word / Excel** switch at the top left changes sides,
-and a file opens on the side it belongs to. Documents are blue and sheets are green. One slim
+small file that opens in the blink of an eye. The **Word / Excel / PDF** switch at the top left changes sides,
+and a file opens on the side it belongs to. Documents are blue, sheets are green and PDF files are red. One slim
 row at the top holds the switch, the file's name and the tabs, so the page or sheet gets the room.
 
 ### [Download RedInk Office.exe](https://github.com/inertia026/blood-writer/raw/main/RedInk%20Office.exe)
@@ -17,6 +17,8 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start worki
 
 ![The Excel side with a workbook open](images/sheet.png)
 
+![The PDF side with a file open](images/pdf.png)
+
 ## Lightning fast
 
 | | |
@@ -24,7 +26,7 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start worki
 | Size of the whole program | **2.77 MB** (2,771,456 bytes), logo and spelling dictionary included |
 | Opens in | **about 0.13 seconds** |
 | Opens a 393-page Word document in | **under 0.5 seconds** |
-| Memory in use after starting | **about 34 MB** |
+| Memory in use after starting | **about MEMO MB** |
 | Files to install | **none** |
 
 Measured on a 2019 laptop (Intel Core i7-8665U, Windows 11), from starting the program to a window
@@ -32,8 +34,8 @@ ready for typing.
 
 ## Why Blood is amazing
 
-- **Tiny programs.** A word processor and a spreadsheet with their own DOCX, DOC, XLSX, XLS, RTF, CSV,
-  Markdown and PDF code, 495 worksheet functions, charts, picture reading, font drawing, spelling
+- **Tiny programs.** A word processor, a spreadsheet and a PDF editor with their own DOCX, DOC, XLSX, XLS, RTF, CSV,
+  Markdown and PDF code (reading and writing), 495 worksheet functions, charts, picture reading, font drawing, spelling
   dictionary and interface fit in 2.77 MB.
 - **Real speed.** Blood compiles to native code and has no garbage collector to make it pause.
 - **It can do everything itself.** ZIP packing, PNG and JPEG reading, TrueType font drawing, page
@@ -55,9 +57,24 @@ all the more impressive.
 |---|---|
 | ![A sideways page with a table](images/pages.png) | ![The Midnight theme](images/dark.png) |
 
+## The PDF side
+- **Edit the text:** click a line, type, press Enter. Add new text anywhere, in any font, size and colour
+- **Pages:** see all pages small, drag them to a new place, delete, turn, double, crop, put them
+  backwards, add empty ones
+- **Merge:** add other PDF files, whole or only some of their pages, and also Word files, Excel files,
+  text files and pictures, before, after or between the pages
+- **Save only some pages:** the chosen ones as a new PDF, each page by itself, as PNG pictures, or only
+  the words. The text can also be opened in Word
+- **Mark:** highlight, underline, strike out, pen, lines, arrows, boxes, ovals
+- **Put on:** pictures, stamps such as PAID or DRAFT, ticks, crosses, the date; page numbers, a watermark
+  and lines at the top and foot of every page
+- **Erase area:** takes the words out of the file, not only out of sight
+- **Find** in the whole file, replace one or all, count and mark
+- Files locked with a password open once you type it. Undo works for everything
+
 ## The Excel side
 - **Files:** opens XLSX, XLSM (without its macros), older XLS, CSV and TSV; saves XLSX, CSV and TSV;
-  exports PDF, prints
+  exports PDF of the whole sheet, only the selected cells or only some pages, prints the same
 - **Formulas:** 495 functions, among them VLOOKUP, XLOOKUP, INDEX and MATCH, SUMIFS, COUNTIFS, FILTER,
   SORT, UNIQUE, LET, LAMBDA, dates, money, statistics and engineering. Results that spill over cells,
   names, tables and references to other sheets, hints while typing, F4 for $ signs
@@ -67,11 +84,15 @@ all the more impressive.
   other limits on what may be typed, find and replace
 - **Colour rules:** by value, text, top 10, average, repeats and formulas; colour scales, bars and icons
 - **Charts:** column, bar, line, area, pie, ring, scatter, bubble and radar
+- **Summaries:** a summary on a new sheet (totals for each value of a column), subtotals, groups that fold,
+  one sheet for each value, all sheets joined into one
+- **More:** find the number that gives a result, select cells of one kind, tick boxes, headings repeated on
+  every printed page, cells a formula uses and cells that use it, sheets locked except for open cells
 - **Sheets:** any number, named, coloured, copied, hidden, locked; frozen rows and columns; print area,
   fit to page, headers and footers
 
 ## The Word side
-- **Files:** opens and saves DOCX, RTF, TXT, CSV and Markdown (MD), opens the older Word DOC, exports PDF, prints, saves by itself every minute
+- **Files:** opens and saves DOCX, RTF, TXT, CSV and Markdown (MD), opens the older Word DOC, exports PDF of the whole document, only some pages or the selected text, prints the same, saves by itself every minute
   (off until you turn it on), recent files, drop a file on the window, insert text from a file
 - **Text:** fonts, sizes, bold, italic, underline, double underline, strikethrough, superscript,
   subscript, text colour, highlight, change case, clear formatting, copy formatting (the paint roller)
@@ -82,6 +103,10 @@ all the more impressive.
   time, contents list, headers, footers, page numbers, page count
 - **Tables:** drag any border to resize columns and rows, even sizes, rows and columns anywhere,
   merged and split cells, cell colours
+- **Longer texts:** captions that count themselves and a list of figures, bookmarks, watermark, line numbers,
+  paragraphs kept together, new column, title and author
+- **Letters from a list:** names from a CSV file or a table go into a letter, one letter for each
+- **Compare** with an older file: new words green, words taken out red
 - **Rulers:** across and down, in centimetres or inches; drag margins, indents, tab stops, table
   columns, header and footer
 - **Page:** size, direction, margins, upright and sideways pages in one document, one to three columns, paper colour, page border
@@ -142,9 +167,10 @@ Ctrl+L/E/R/J align, Ctrl+[ and ] size, Ctrl+1/2/3 headings, Ctrl+0 normal, Ctrl+
 Ctrl+M indent, Ctrl+K link, Ctrl+D date, Ctrl+Enter page break, Ctrl+Shift+C copy formatting,
 Ctrl+8 formatting marks, Ctrl+Space clear formatting, Shift+F3 change case, F7 next misspelled word,
 F11 focus mode, Ctrl+wheel zoom. Double-click a page's top or bottom to edit its header or footer;
-Esc goes back. Ctrl+click opens a link. Ctrl+Tab changes between Word and Excel. Alt+Shift+Up or Down moves
+Esc goes back. Ctrl+click opens a link. Ctrl+Tab goes round Word, Excel and PDF. Alt+Shift+Up or Down moves
 lines, Ctrl+Shift+D doubles them, Ctrl+T adds a tick box, Ctrl+Q works out a sum. The Excel side uses the
-keys known from Excel. Tab moves between table cells and adds a row at the end.
+keys known from Excel. Tab moves between table cells; after the last cell the cursor stands
+outside the table, where Enter adds a row and Tab goes on below. On the PDF side Ctrl+M adds another file.
 
 ## Limits
 - Opens the older `.doc` but saves it as a new DOCX or another kind, so the original stays as it is.
@@ -161,6 +187,9 @@ keys known from Excel. Tab moves between table cells and adds a row at the end.
 - No right-to-left or joined scripts such as Urdu and Arabic, and no OpenType CFF (.otf) fonts.
 - Excel files: pivot tables stay as plain cells, and small charts inside cells, slicers and links to other
   workbooks are not kept. Older XLS files are saved as XLSX. Password-protected files do not open.
+- PDF files: a changed line does not push the words after it to the next line. JPEG 2000 and JBIG2 pictures,
+  found in some scans, are not shown (they stay in the file). Words in scanned pages are pictures and cannot
+  be edited. A saved file has no password and no digital signature any more; the app asks first.
 - Spelling is English only.
 - Theme, background, recent files and added words are kept in `RedInk Office settings.txt` beside the
   program.
@@ -180,12 +209,14 @@ clipboard, the printer, handing web links to the browser, and the font files the
 
 ## Source
 `doc` document and editing, `smart` typing help and contents, `layout` line and page breaking,
-`rtf` `docx` `old` (DOC) `marks` (CSV and Markdown) `pdf` `build` file formats, `pack` packing, ZIP and XML, `photo` pictures, `font` fonts,
+`rtf` `docx` `old` (DOC) `marks` (CSV and Markdown) `pdf` (writing) `build` file formats, `pack` packing, ZIP and XML, `photo` pictures, `font` fonts,
 `pixel` drawing, `icons` `theme` `logo` looks, `spell` `squeeze` `dict` spelling, `win` Windows calls,
 `more` the newer document commands, `guard` file safety, `ui` panels and menus, `ruler` rulers and dragging edges, `draw` pages and printing, `browse` file window, `app` commands, `main` window
 and input. For the Excel side: `cells` `formula` `eval` `funcs` `fx_…` `numbers` the
 engine, `xlsx_…` `xls_in` `csv` its files, `edit` `change` `tools` `things` `rules` changes and undo, `grid`
-`chart` `board` `sheet_…` the screen, keys and commands. The word list comes from the English spelling file that ships with the Vim editor.
+`chart` `board` `sheet_…` the screen, keys and commands. For the PDF side: `pdfin` `pdfnames` `pdffont`
+`pdfscript` `pdfcolour` reading, `pdfdraw` `pdfrun` drawing, `pdfleaf` `pdfbook` changes and saving, `pdfpane`
+`pdfpanel` `pdfdesk` the screen, panels and commands. The word list comes from the English spelling file that ships with the Vim editor.
 
 ## Building it
 You need Linux or WSL with [Blood](https://github.com/anomalyco/blood) 0.0.20, and the Windows import

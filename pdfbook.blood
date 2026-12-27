@@ -22,6 +22,9 @@ pub struct Folio {
     /// How the next added thing is called: RI, or RM for marks that lie over text.
     tag: str = "RI"
     changes: u32 = 0
+    /// Words written in a font of this computer, and the form that shows them: what they are, the form
+    /// and how long they come out. The same words again use the same form.
+    laid: Vec<(str, u64, f64)> = []
     /// In the middle of a step made of many changes.
     busy: bool = false
 }
@@ -360,8 +363,16 @@ pub fn Folio.shape(mut f: Folio, i: u64, words: str, l: f64, t: f64, r: f64, b: 
 
 /// Adds the first page of a ready made PDF file; only the part inside the bounds counts.
 pub fn Folio.stamp(mut f: Folio, i: u64, move made: Vec<u8>, m: Shift, l: f64, b: f64, r: f64, t: f64) -> bool {
-    let .Some(o) = Folio.open(move made, "") else { return false }
-    if o.leaves.len() == 0 { return false }
+    let .Some(id) = f.make_form(move made, l, b, r, t) else { return false }
+    f.keep()
+    f.put_form(i, id, m)
+    true
+}
+
+/// The first page of a ready made PDF file as a form of this one.
+priv fn Folio.make_form(mut f: Folio, move made: Vec<u8>, l: f64, b: f64, r: f64, t: f64) -> Option<u64> {
+    let .Some(o) = Folio.open(move made, "") else { return .None }
+    if o.leaves.len() == 0 { return .None }
     let map: Vec<u64> = []
     let x = o.leaves[0].x
     let have = o.s.handed(x, "Resources")
@@ -370,9 +381,7 @@ pub fn Folio.stamp(mut f: Folio, i: u64, move made: Vec<u8>, m: Shift, l: f64, b
     let (x0, y0, x1, y1) = (cff_text(l), cff_text(b), cff_text(r), cff_text(t))
     let id = f.s.add_stream("/Type/XObject/Subtype/Form/BBox[$x0 $y0 $x1 $y1]", words)
     f.s.put(f.s.load(id), "Resources", res)
-    f.keep()
-    f.put_form(i, id, m)
-    true
+    .Some(id)
 }
 
 /// Leaves out letters, and moves or takes out things.
@@ -526,9 +535,33 @@ priv fn Folio.differs(f: Folio, r: TextRow, to: str) -> (u64, u64, str) {
     (a, z, to[i..j].clone())
 }
 
+/// What new text for lines of a page comes to: letters to take out, commands and fonts for the new ones,
+/// and forms to lay over where the file's own font will not do.
+priv struct Redo {
+    cuts: Vec<(u32, u32)> = []
+    words: str = ""
+    used: Vec<u32> = []
+    over: Vec<(u64, Shift)> = []
+}
+
 /// Changes the text of a line. What stays the same keeps its letters; the rest is written in the same
 /// font where that has the letters, and in the nearest one of this computer where not.
 pub fn Folio.retype(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str) -> bool needs { Measure } {
+    let w = Redo {}
+    f.plan(mut fonts, i, r, to, mut w) && f.carry(mut fonts, i, move w)
+}
+
+/// Changes many lines of a page at once, and tells for each whether it could be. The page must have
+/// been read, and the rows come from that reading.
+pub fn Folio.retype_all(mut f: Folio, mut fonts: Fonts, i: u64, rows: [TextRow], to: [(u64, str)]) -> Vec<bool> needs { Measure } {
+    let w = Redo {}
+    let out: Vec<bool> = []
+    for t in to { out.push(f.plan(mut fonts, i, rows[t.0], t.1, mut w)) }
+    if !out.contains(true) || f.carry(mut fonts, i, move w) { return out }
+    [false for _ in to]
+}
+
+priv fn Folio.plan(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str, mut w: Redo) -> bool needs { Measure } {
     if to == r.text || r.fixed { return false }
     let (a, z, middle) = f.differs(r, to)
     let n = r.letters.len()
@@ -562,8 +595,6 @@ pub fn Folio.retype(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str)
     let first = r.letters[0].a
     let at = (begin - first) * step
     let (x0, y0) = (p0.0 + dx * at, p0.1 + dy * at)
-    let words = ""
-    let used: Vec<u32> = []
     let gone = 0.0f64
     // Can the file's own font write it?
     let codes: Vec<u32> = []
@@ -572,23 +603,33 @@ pub fn Folio.retype(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str)
         let code = f.a.code_of(mut fonts, m.font, c)
         if code is .Some(v) { codes.push(v) } else { own = false }
     }
-    let overlay: Option<(Vec<u8>, f64)> = .None
+    let overlay: Option<u64> = .None
+    let size = std.f64.hypot(m.ux, m.uy)
     if middle != "" && own {
-        words.push(f.a.piece(m, x0, y0, codes))
-        used.push(m.font)
+        w.words.push(f.a.piece(m, x0, y0, codes))
+        if !w.used.contains(m.font) { w.used.push(m.font) }
         for c in codes { gone += f.a.step(mut fonts, m.font, c) * along }
     } else if middle != "" {
-        let size = std.f64.hypot(m.ux, m.uy)
-        let face = f.a.face_like(mut fonts, m.font)
-        let pdf = Pdf.new(4000.0, 2000.0)
-        let sizes = std.f64.max(size, 0.1)
-        for c in scalars(middle) {
-            let (file, g) = fonts.pick(face, c)
-            if !fonts.files[file].fixed && c > 32 { pdf.glyph(fonts.files, file, g, c, sizes, fonts.faces[face].fake, gone, 1000.0, m.colour) }
-            gone += fonts.advance(face, c) * size
+        let key = "${m.font} ${m.colour} $size $middle"
+        for q in f.laid { if q.0 == key {
+            overlay = .Some(q.1)
+            gone = q.2
+        } }
+        if overlay is .None {
+            let face = f.a.face_like(mut fonts, m.font)
+            let pdf = Pdf.new(4000.0, 2000.0)
+            let sizes = std.f64.max(size, 0.1)
+            for c in scalars(middle) {
+                let (file, g) = fonts.pick(face, c)
+                if !fonts.files[file].fixed && c > 32 { pdf.glyph(fonts.files, file, g, c, sizes, fonts.faces[face].fake, gone, 1000.0, m.colour) }
+                gone += fonts.advance(face, c) * size
+            }
+            pdf.end_page()
+            overlay = f.make_form(pdf.finish(fonts.files), -1.0, 1000.0 - size * 0.4, gone + size * 0.5, 1000.0 + size * 1.2)
+            let .Some(id) = overlay else { return false }
+            if f.laid.len() >= 200 { f.laid = [] }
+            f.laid.push((move key, id, gone))
         }
-        pdf.end_page()
-        overlay = .Some((pdf.finish(fonts.files), size))
     }
     // The end of the line follows, moved as one.
     if z > 0 {
@@ -597,35 +638,39 @@ pub fn Folio.retype(mut f: Folio, mut fonts: Fonts, i: u64, r: TextRow, to: str)
         for k in end..n {
             if r.letters[k].mark < 0 { continue }
             let q = f.a.marks[r.letters[k].mark.to_u64()]
-            words.push(f.a.piece(q, q.x + dx * by, q.y + dy * by, [q.code]))
-            if !used.contains(q.font) { used.push(q.font) }
+            w.words.push(f.a.piece(q, q.x + dx * by, q.y + dy * by, [q.code]))
+            if !w.used.contains(q.font) { w.used.push(q.font) }
         }
     }
+    for c in cuts { w.cuts.push(c) }
+    if overlay is .Some(o) {
+        let s = Shift { a: dx, b: dy, c: m.ux / size, d: m.uy / size, x: 0.0, y: 0.0 }
+        let foot = s.at(0.0, 1000.0)
+        w.over.push((o, Shift { x: x0 - foot.0, y: y0 - foot.1, ..s }))
+    }
+    true
+}
+
+/// Writes planned changes into the page, as one step.
+priv fn Folio.carry(mut f: Folio, mut fonts: Fonts, i: u64, move w: Redo) -> bool needs { Measure } {
     f.keep()
     let marks = std.mem.replace(mut f.a.marks, [])
-    if cuts.len() > 0 && !f.rework(mut fonts, i, move cuts, []) {
+    if w.cuts.len() > 0 && !f.rework(mut fonts, i, w.cuts.clone(), []) {
         f.a.marks = move marks
         f.unkeep()
         return false
     }
-    if words != "" {
+    if w.words != "" {
         let x = f.s.loose(f.leaves[i].x)
-        for u in used {
+        for u in w.used {
             let node = f.a.fonts[u.to_u64()].node
             let no = f.s.no_of(node)
             f.s.lend(x, "Font", "RIf$u", if no != 0 { f.s.t.ref_to(no) } else { node })
         }
-        f.append(x, words)
+        f.append(x, w.words)
         f.leaves[i].x = x
     }
-    if overlay is .Some(o) {
-        let was = std.mem.replace(mut f.busy, true)
-        let up = std.f64.hypot(m.ux, m.uy)
-        let s = Shift { a: dx, b: dy, c: m.ux / up, d: m.uy / up, x: 0.0, y: 0.0 }
-        let foot = s.at(0.0, 1000.0)
-        let _ = f.stamp(i, o.0.clone(), Shift { x: x0 - foot.0, y: y0 - foot.1, ..s }, -1.0, 1000.0 - o.1 * 0.4, gone + o.1 * 0.5, 1000.0 + o.1 * 1.2)
-        f.busy = was
-    }
+    for o in w.over { f.put_form(i, o.0, o.1) }
     true
 }
 

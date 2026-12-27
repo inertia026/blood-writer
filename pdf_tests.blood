@@ -129,3 +129,23 @@ test "a changed heading is read in its old place, and columns stay columns" {
     let c = PageText { x: 0, rows: [row_at(50.0, 250.0, 100.0), row_at(50.0, 250.0, 120.0), row_at(300.0, 500.0, 100.0), row_at(300.0, 500.0, 120.0)], parts: [], things: [] }
     assert c.reading_order() == [0, 1, 2, 3]
 }
+
+test "many lines of a page are changed in one go" {
+    provide { Measure.Fixed } {
+        let fonts = Fonts.new()
+        let f = book_of(1)
+        f.read(mut fonts, 0)
+        let r = f.rows(0)
+        let ok = f.retype_all(mut fonts, 0, r, [(0u64, "Page 9 of the story"), (1u64, r[1].text.clone()), (2u64, "First line here")])
+        assert ok.len() == 3 && ok[0] && !ok[1] && ok[2]
+        let g = again(mut f)
+        g.read(mut fonts, 0)
+        let l = PageText { x: 0, rows: g.rows(0), parts: [], things: [] }
+        let all = ""
+        for k in l.reading_order() { all.push("${l.rows[k].text}|") }
+        assert all == "Page 9 of the story|The gate is open|First line here|"
+        assert f.undo(false) && !f.undo(false)
+        f.read(mut fonts, 0)
+        assert f.rows(0)[2].text == "Last line here"
+    }
+}

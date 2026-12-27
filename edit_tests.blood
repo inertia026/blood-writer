@@ -154,7 +154,9 @@ test "sorting and filters" {
     let _ = w.step_back(false)
     assert look_at(mut w, "A2:A5") == "ann/Bob/Cy/Dee"
     w.sort(body, [(0u32, true)])?
-    assert !w.sheet().rows[1].sift && w.sheet().rows[2].sift && !w.sheet().rows[3].sift
+    // Only the rows in sight change places.
+    assert look_at(mut w, "A2:A5") == "ann/Dee/Cy/Bob"
+    assert w.sheet().rows[1].sift && !w.sheet().rows[2].sift && w.sheet().rows[3].sift
     w.sort(body, [(0u32, false)])?
     w.set_rule(0, .None)
     assert !w.sheet().rows[1].sift

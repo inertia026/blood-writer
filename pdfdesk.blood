@@ -723,17 +723,23 @@ priv fn App.pane_find(mut a: App, back: bool) needs { All } {
     a.repaint()
 }
 
-/// Changes one line of a page that was just read; what stands at `from`..`to` becomes `with`.
-priv fn App.swap_letters(mut a: App, i: u64, r: u64, hits: [(u64, u64)], with: str) -> bool needs { Measure } {
-    let k = a.leaf_of(i)
+/// A line's text with `with` in the place of each hit.
+priv fn PageText.with_letters(l: PageText, r: u64, hits: [(u64, u64)], with: str) -> str {
     let text = ""
     let at: u64 = 0
     for h in hits {
-        for g in at..h.0 { text.push(a.pf.leaves[k].parts[r][g]) }
+        for g in at..h.0 { text.push(l.parts[r][g]) }
         text.push(with)
         at = h.1
     }
-    for g in at..a.pf.leaves[k].parts[r].len() { text.push(a.pf.leaves[k].parts[r][g]) }
+    for g in at..l.parts[r].len() { text.push(l.parts[r][g]) }
+    text
+}
+
+/// Changes one line of a page; every hit becomes `with`.
+priv fn App.swap_letters(mut a: App, i: u64, r: u64, hits: [(u64, u64)], with: str) -> bool needs { Measure } {
+    let k = a.leaf_of(i)
+    let text = a.pf.leaves[k].with_letters(r, hits, with)
     a.pf.f.read(mut a.l.fonts, i)
     let rows = a.pf.f.rows(i)
     r < rows.len() && a.pf.f.retype(mut a.l.fonts, i, rows[r], text)
@@ -768,19 +774,20 @@ priv fn App.pane_replace_all(mut a: App) needs { All } {
     a.pf.f.begin()
     let (n, bad) = (0u64, 0u64)
     for i in 0..a.pf.f.leaves.len() {
-        // A changed line can move in the order of lines, so lines are found again after each change.
-        let left: Vec<str> = []
         let k = a.leaf_of(i)
-        for r in 0..a.pf.leaves[k].rows.len() { if a.pf.leaves[k].find_in(r, what, a.match_case).len() > 0 { left.push(a.pf.leaves[k].rows[r].text.clone()) } }
-        for line in left {
-            let m = a.leaf_of(i)
-            for r in 0..a.pf.leaves[m].rows.len() {
-                if a.pf.leaves[m].rows[r].text != line { continue }
-                let hits = a.pf.leaves[m].find_in(r, what, a.match_case)
-                if a.swap_letters(i, r, hits, with) { n += hits.len() } else { bad += hits.len() }
-                break
-            }
+        let list: Vec<(u64, str)> = []
+        let found: Vec<u64> = []
+        for r in 0..a.pf.leaves[k].rows.len() {
+            let hits = a.pf.leaves[k].find_in(r, what, a.match_case)
+            if hits.len() == 0 { continue }
+            list.push((r, a.pf.leaves[k].with_letters(r, hits, with)))
+            found.push(hits.len())
         }
+        if list.len() == 0 { continue }
+        a.pf.f.read(mut a.l.fonts, i)
+        let rows = a.pf.f.rows(i)
+        let ok = a.pf.f.retype_all(mut a.l.fonts, i, rows, list)
+        for j in 0..ok.len() { if ok[j] { n += found[j] } else { bad += found[j] } }
     }
     a.pf.f.done()
     a.pf.b = a.pf.a
