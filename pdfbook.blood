@@ -121,7 +121,9 @@ pub fn Folio.draw(mut f: Folio, mut fonts: Fonts, i: u64, w: i32, h: i32) -> Pic
     f.a.blind = false
     f.a.noting = false
     f.a.page(mut f.s, mut fonts, f.leaves[i].x, m, w, h)
-    Picture { w, h, px: std.mem.replace(mut f.a.px, []) }
+    let px = std.mem.replace(mut f.a.px, [])
+    for k in 0..px.len() { px[k] = px[k] | 0xFF000000 }
+    Picture { w, h, px: move px }
 }
 
 /// Reads where the letters of a page are, without drawing.

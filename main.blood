@@ -136,6 +136,7 @@ priv fn App.mouse_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
         a.pic_drag_w = a.pic_box.w()
         return
     }
+    a.d.past = .None
     let zone = a.click_zone(x, y, a.clicks == 2)
     if a.clicks == 2 && (zone == HEADER || zone == FOOTER) && a.d.paras[a.d.sel.b.p].f.zone != zone {
         let page = a.l.page_at(a.twips(x, y).1)
@@ -532,6 +533,26 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
     let lo = a.d.sel.lo()
     let hi = a.d.sel.hi()
     let collapse = !shift && !a.d.sel.is_empty()
+    if a.d.beyond() && vk != 0x10 && vk != 0x11 && vk != 0x12 {
+        // Outside the table's edge: Enter adds a row, Tab goes on under the table, and the way back
+        // is to the left.
+        if vk == 0x0D && !ctrl && !alt {
+            a.d.past = .None
+            a.d.table_op(.RowBelow)
+            a.edited()
+            return true
+        }
+        if (vk == 0x09 && !shift && !ctrl) || vk == 0x27 {
+            a.d.under_table()
+            a.follow()
+            return true
+        }
+        a.d.past = .None
+        if vk == 0x25 || vk == 0x09 || vk == 0x08 {
+            a.follow()
+            return true
+        }
+    }
     match vk {
         0x25 => {
             let to = if ctrl { a.d.word_left(at) } else if collapse { lo } else { a.d.left_of(at) }
@@ -671,6 +692,7 @@ priv fn App.typed(mut a: App, c: u16) needs { Win, Measure } {
         return
     }
     // A pair of units arrives as two messages; the caret never rests between them.
+    if a.d.beyond() { a.d.under_table() }
     a.d.type_text([c])
     if a.fix_on { a.d.correct(c) }
     a.edited()

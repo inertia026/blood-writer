@@ -110,6 +110,10 @@ pub fn App.draw_desk(mut a: App) needs { Win, Measure } {
 priv fn App.draw_caret(mut a: App, v: View) needs { Win, Measure } {
     if !a.caret_on || a.typing_in is .Some(_) || !a.d.sel.is_empty() || a.dialog.ask != Ask.None { return }
     let c = a.l.caret(a.d, a.d.sel.b)
+    if a.d.beyond() {
+        // Just outside the table's edge, as tall as a line of its last cell.
+        for b in a.l.cells { if a.d.sel.b.p >= b.p0 && a.d.sel.b.p < b.p1 { c.0 = b.x + b.w + 60 } }
+    }
     let x = near(v.x(c.0))
     let ink = if is_dark(a.d.page.paper) { 0xFFFFFF } else { 0x101010 }
     a.cv.fill(Rect { l: x, t: near(v.y(c.1)), r: x + std.num.max(a.px(1), 1) + (if a.dpi > 120 { 1 } else { 0 }), b: near(v.y(c.1 + c.2)) }, ink)

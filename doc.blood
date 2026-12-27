@@ -224,6 +224,8 @@ pub struct Doc {
     changes: Vec<Change>
     sel: Sel = Sel {}
     typing: Option<u16> = .None
+    /// Set to the caret's place when it stands outside the right edge of the table there.
+    past: Option<Pos> = .None
     dirty: bool = false
     /// Set when an opened file held things this app cannot keep.
     lossy: bool = false
@@ -1841,12 +1843,28 @@ pub fn Doc.next_cell(mut d: Doc, back: bool) {
     } else {
         while q < b && d.paras[q].f.same_cell(f) { q += 1 }
         if q == b {
-            d.table_op(.RowBelow)
+            // Out over the table's right edge; Enter adds a row from there.
+            d.sel = caret_at(Pos { p: b - 1, i: d.paras[b - 1].text.len() })
+            d.typing = .None
+            d.past = .Some(d.sel.b)
             return
         }
     }
     d.sel = caret_at(Pos { p: q, i: 0 })
     d.typing = .None
+}
+
+/// Whether the caret stands outside the right edge of a table, behind its last cell.
+pub fn Doc.beyond(d: Doc) -> bool { d.past == .Some(d.sel.b) && d.sel.is_empty() && d.sel.b.p < d.paras.len() && d.paras[d.sel.b.p].f.table != 0 }
+
+/// Goes on in the paragraph under the table.
+pub fn Doc.under_table(mut d: Doc) {
+    let b = d.table_span(d.sel.b.p).1
+    d.past = .None
+    if b < d.paras.len() && d.paras[b].f.same_zone(d.paras[d.sel.b.p].f) {
+        d.sel = caret_at(Pos { p: b, i: 0 })
+        d.typing = .None
+    }
 }
 
 // ---- Finding ---------------------------------------------------------------------------------

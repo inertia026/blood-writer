@@ -108,6 +108,29 @@ test "deleting across cells keeps the grid" {
     assert text_of(d) == "a"
 }
 
+test "Tab leaves the last cell and Enter there adds a row" {
+    let d = typed("ab")
+    d.insert_table(2, 3)
+    let n = d.paras.len()
+    for _ in 0..5u32 {
+        d.next_cell(false)
+        assert !d.beyond()
+    }
+    d.type_text(to16("end"))
+    let at = d.sel.b
+    d.next_cell(false)
+    // The caret is out over the edge; nothing was added yet.
+    assert d.beyond() && d.sel.b == at && d.paras.len() == n
+    d.table_op(.RowBelow)
+    assert !d.beyond() && d.paras.len() == n + 3 && d.paras[d.sel.b.p].f.table != 0 && d.sel.b.p == at.p + 1
+    let _ = d.undo_step()
+    assert d.paras.len() == n
+    d.sel = caret_at(at)
+    d.next_cell(false)
+    d.under_table()
+    assert !d.beyond() && d.paras[d.sel.b.p].f.table == 0
+}
+
 test "backspace never merges into a table" {
     let d = typed("ab")
     d.insert_table(1, 1)

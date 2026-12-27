@@ -129,7 +129,7 @@ pub fn App.pane_panel(a: App, mut s: Shelf) {
             s.head(some)
             s.rows([(P_DROP, I_CLOSE, "Delete"), (P_DOUBLE, I_COPY, "Double"), (P_LEFT, I_UNDO, "Turn left"), (P_RIGHT, I_REDO, "Turn right"), (P_OVER, I_EVEN, "Turn over"), (P_BACKWARDS, I_SORT, "Backwards")])
             s.head("Move")
-            s.rows([(P_EARLIER, I_UP, "Earlier"), (P_LATER, I_DOWN, "Later"), (P_FIRST, I_PREV, "To the start"), (P_LAST, I_NEXT, "To the end")])
+            s.rows([(P_EARLIER, I_UP, "Earlier"), (P_LATER, I_NEXT, "Later"), (P_FIRST, I_ROWUP, "To the start"), (P_LAST, I_ROWDOWN, "To the end")])
             s.head("Save the chosen pages")
             s.grid(.Row, 1, 32, [(P_SAVE_PICKS, I_PDF, "As a new PDF…"), (P_SPLIT, I_SPLIT, "Each page by itself…"), (P_AS_PNG, I_PICTURE, "As pictures…")])
             s.head("Add")

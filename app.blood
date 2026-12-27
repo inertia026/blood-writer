@@ -1525,6 +1525,7 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
 }
 
 pub fn App.run(mut a: App, id: u32) needs { All } {
+    a.d.past = .None
     let g = a.here()
     let (pw, ph) = (g.w, g.h)
     a.note = ""
