@@ -226,22 +226,7 @@ pub fn read_sheet(mut b: Book, mut p: Shop, z: writer.Zip, at: u64, path: str) f
                 if q is .Some(w) { if safe_link(url) { b.sheets[at].links.push(Link { zone: w, url }) } else if url != "" { p.lose("links to programs or files on a disk") } }
             }
             "autoFilter" => if area(x.attr(t, "ref"), id) is .Some(q) { b.sheets[at].filter = .Some(Filter { zone: q }) }
-            "filterColumn" => { rule = Rule { col: count(x.attr(t, "colId"), 0) } }
-            "filters" => if yes(x.attr(t, "blank")) { rule.keep.push("") }
-            // Kinds of filter that are not known here keep the rows that are on show.
-            "dateGroupItem" | "top10" | "dynamicFilter" | "colorFilter" | "iconFilter" => { rule.op = 255 }
-            "filter" => rule.keep.push(x.attr(t, "val"))
-            "customFilters" => { rule.both = yes(x.attr(t, "and")) }
-            "customFilter" => {
-                let o = std.num.max(op_no(x.attr(t, "operator")), 3)
-                if rule.op == 0 {
-                    rule.op = o
-                    rule.a = x.attr(t, "val")
-                } else {
-                    rule.op2 = o
-                    rule.b = x.attr(t, "val")
-                }
-            }
+            "filterColumn" | "filters" | "dateGroupItem" | "top10" | "dynamicFilter" | "colorFilter" | "iconFilter" | "filter" | "customFilters" | "customFilter" => rule_part(mut rule, x, t, n)
             "pageMargins" => { b.sheets[at].margin = [inch(x.attr(t, "left")), inch(x.attr(t, "right")), inch(x.attr(t, "top")), inch(x.attr(t, "bottom"))] }
             "pageSetup" => {
                 b.sheets[at].wide = x.attr(t, "orientation") == "landscape"
@@ -271,18 +256,9 @@ pub fn read_sheet(mut b: Book, mut p: Shop, z: writer.Zip, at: u64, path: str) f
     for t in l { if t.kind == "comments" && !t.out && z.has(t.to) { read_notes(mut b, at, z.read(t.to)?)? } }
     // Colours that tables give their cells are drawn, so nothing is stored for them.
     b.sheets[at].trim()
-    let given = b.sheets[at].filter is .Some(_)
-    if !given { for t in b.tables { if t.zone.s == id && t.heads {
-        let q = t.zone
-        if t.totals && q.r1 > q.r0 { q.r1 -= 1 }
-        for r in q.r0 + 1..q.r1 + 1 { if r.to_u64() < b.sheets[at].rows.len() && b.sheets[at].rows[r.to_u64()].hide {
-            b.sheets[at].filter = .Some(Filter { zone: q })
-            break
-        } }
-    } } }
     if b.sheets[at].filter is .Some(f) {
         // Rows hidden while no filter has a rule were hidden by hand.
-        if given && f.rules.len() == 0 { return }
+        if f.rules.len() == 0 { return }
         let q = f.clone()
         for i in 0..q.rules.len() { if q.rules[i].op == 255 {
             q.rules[i] = Rule { col: q.rules[i].col, keep: on_show(b, at, q.zone, q.zone.c0 + q.rules[i].col) }
@@ -309,6 +285,29 @@ priv fn on_show(b: Book, at: u64, z: Zone, c: u32) -> Vec<str> {
         }
     }
     l
+}
+
+/// Adds one part of a filter, of a sheet or a table, to the rule being read.
+pub fn rule_part(mut rule: Rule, x: writer.Xml, t: writer.Bit, n: str) {
+    match n {
+        "filterColumn" => { rule = Rule { col: count(x.attr(t, "colId"), 0) } }
+        "filters" => if yes(x.attr(t, "blank")) { rule.keep.push("") }
+        // Kinds of filter that are not known here keep the rows that are on show.
+        "dateGroupItem" | "top10" | "dynamicFilter" | "colorFilter" | "iconFilter" => { rule.op = 255 }
+        "filter" => rule.keep.push(x.attr(t, "val"))
+        "customFilters" => { rule.both = yes(x.attr(t, "and")) }
+        "customFilter" => {
+            let o = std.num.max(op_no(x.attr(t, "operator")), 3)
+            if rule.op == 0 {
+                rule.op = o
+                rule.a = x.attr(t, "val")
+            } else {
+                rule.op2 = o
+                rule.b = x.attr(t, "val")
+            }
+        }
+        _ => {}
+    }
 }
 
 /// What a formula filled belongs to the formula.

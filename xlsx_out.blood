@@ -674,8 +674,10 @@ priv fn Desk.table(mut k: Desk, b: Book, t: Table) {
         if t.totals && q.r1 > q.r0 { q.r1 -= 1 }
         let own = Filter { zone: q }
         let at = b.find(z.s)
-        if at != NONE { if b.sheets[at.to_u64()].filter is .Some(f) { if f.zone.meets(q) { own.rules = f.rules.clone() } } }
-        put_filter(mut o, own, q)
+        if at != NONE { if b.sheets[at.to_u64()].filter is .Some(f) {
+            if f.zone.meets(q) { own.rules = f.rules.clone() }
+            put_filter(mut o, own, q)
+        } }
     }
     o.push("<tableColumns count=\"${t.cols.len()}\">")
     for i in 0..t.cols.len() {

@@ -312,3 +312,20 @@ test "rows hidden by hand under filter buttons stay hidden by hand" {
     let v = again(mut w)
     assert !v.sheet().sifted(2) && v.sheet().rows[2].hide
 }
+
+test "a table keeps its filter in the file" {
+    let w = made(["N|C", "1|a", "2|b", "3|a"])
+    mark(mut w, "A1:B4")
+    w.make_table(0x4472C4)?
+    w.set_rule(1, .Some(Rule { col: 1, keep: ["a"] }))
+    assert w.sheet().sifted(2)
+    let v = again(mut w)
+    assert v.sheet().sifted(2) && v.sifters() == 1
+    v.set_rule(1, .None)
+    assert !v.sheet().sifted(2) && !v.sheet().rows[2].hide
+    let u = again(mut v)
+    assert u.sheet().filter is .Some(_) && u.sifters() == 0
+    u.toggle_filter()?
+    let k = again(mut u)
+    assert k.sheet().filter is .None && k.b.tables.len() == 1
+}
