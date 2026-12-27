@@ -980,7 +980,8 @@ pub fn Doc.insert_paras(mut d: Doc, move ins: Vec<Para>) {
     let n = d.paras[at.p].text.len()
     let tail = d.paras[at.p].part(at.i, n)
     tail.f.brk = 0
-    let was_empty = n == 0
+    // With nothing before it, the first of several paragraphs brings its own look.
+    let was_empty = n == 0 || (at.i == 0 && list.len() > 1)
     d.paras[at.p].cut(at.i, n)
     let first_plain = list[0].f.table == here.table
     let start: u64 = 0

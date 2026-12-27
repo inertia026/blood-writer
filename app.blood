@@ -724,7 +724,7 @@ pub fn App.insert_from(mut a: App, path: str) needs { All } {
     let .Some(bytes) = a.fetch_file(path) else { return }
     let .Some(got) = a.read_doc(path, bytes) else { return }
     a.d.seal()
-    a.paste_doc(got.0)
+    a.paste_doc(got.0, true)
     a.edited()
 }
 
@@ -864,7 +864,7 @@ pub fn App.paste(mut a: App, plain: bool) needs { Win, Measure } {
         let rtf = a.clip_data(Win.clip_format(wide("Rich Text Format")))
         if rtf.len() > 0 {
             if (try read_rtf(rtf)).ok() is .Some(src) {
-                a.paste_doc(src)
+                a.paste_doc(src, false)
                 a.edited()
                 return
             }
@@ -898,7 +898,7 @@ pub fn App.place_dib(mut a: App, dib: [u8]) needs { Win, Measure } {
 priv fn word_at4(d: [u8], i: u64) -> u32 { d[i].to_u32() | d[i + 1].to_u32() << 8 | d[i + 2].to_u32() << 16 | d[i + 3].to_u32() << 24 }
 
 /// Brings another document's paragraphs in, translating its styles, fonts and pictures.
-pub fn App.paste_doc(mut a: App, src: Doc) {
+pub fn App.paste_doc(mut a: App, src: Doc, apart: bool) {
     let map: Vec<u16> = []
     let blob0 = a.d.blobs.len().to_u32()
     for b in src.blobs { let _ = a.d.add_blob(b.kind, b.data.clone()) }
@@ -923,12 +923,20 @@ pub fn App.paste_doc(mut a: App, src: Doc) {
         while k < p.text.len() { if p.text[k] == OBJ && src.style(p.st[k]).note != 0 { p.cut(k, k + 1) } else { k += 1 } }
         for k in 0..p.st.len() { p.st[k] = map[p.st[k].to_u64()] }
         p.end = map[p.end.to_u64()]
+        p.f.place = a.d.word_no(src.word(p.f.place))
         if p.f.table != 0 { p.f.table += shift }
         if p.f.grid != 0 { p.f.grid = list_no(mut a.d.grids, src.grids[p.f.grid.to_u64() - 1]) }
         if p.f.tabs != 0 { p.f.tabs = list_no(mut a.d.tabs, src.tabs[p.f.tabs.to_u64() - 1]) }
         ps.push(move p)
     }
     a.d.next_table += src.next_table + 1
+    if apart && a.d.sel.is_empty() {
+        // A whole file does not run into the paragraph the caret is in.
+        let at = a.d.sel.b
+        let q = a.d.paras[at.p].part(0, 0)
+        if at.i > 0 && ps[0].f.table == 0 { let _ = splice<Para>(mut ps, 0, 0, [q.clone()]) }
+        if at.i < a.d.paras[at.p].text.len() && ps[ps.len() - 1].f.table == 0 { ps.push(move q) }
+    }
     a.d.insert_paras(move ps)
 }
 

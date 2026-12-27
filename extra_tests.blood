@@ -286,3 +286,13 @@ test "finding and replacing reach headers and footnotes, and finding nothing cha
     assert d.set_quotes(true) == 0 && d.drop_links() == 0 && d.mark_hits(to16("zebra"), false, .Some(1)) == 0 && d.replace_all(to16("zebra"), [], false) == 0
     assert !d.dirty && d.undo.len() == steps && d.redo.len() > 0
 }
+
+test "paragraphs pasted before a heading keep their look, and the heading its own" {
+    let d = with_lines("Heading")
+    d.reformat(.Head(1))
+    d.sel = caret_at(Pos {})
+    d.insert_paras([Para.empty(PFmt { align: RIGHT }, 0), Para.empty(PFmt { align: CENTER }, 0), Para.empty(d.paras[0].f, 0)])
+    assert d.paras.len() == 3
+    assert d.paras[0].f.align == RIGHT && d.paras[0].f.head == 0 && d.paras[1].f.align == CENTER
+    assert d.paras[2].f.head == 1 && from16(d.paras[2].text) == "Heading"
+}
