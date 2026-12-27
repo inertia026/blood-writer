@@ -675,6 +675,13 @@ pub fn Doc.join_edit(mut d: Doc) {
 
 // ---- Editing ---------------------------------------------------------------------------------
 
+/// The words, without the places of pictures, notes and numbers.
+pub fn Para.words(p: Para) -> str {
+    let t: Vec<u16> = []
+    for c in p.text { if c != OBJ { t.push(c) } }
+    from16(t).trim().clone()
+}
+
 /// Copies units `from..to` of a paragraph.
 pub fn Para.part(p: Para, from: u64, to: u64) -> Para {
     let text: Vec<u16> = Vec.with_capacity(to - from)

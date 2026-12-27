@@ -1093,6 +1093,7 @@ pub fn App.find_next(mut a: App, back: bool) needs { Win, Measure } {
 pub fn App.replace_one(mut a: App) needs { Win, Measure } {
     let what = a.fields[F_FIND.to_u64()].t.clone()
     let lo = a.d.sel.lo()
+    let did = false
     // Replace only when the selection is a match, then move to the next one.
     if a.d.find(what, lo, false, a.match_case) is .Some(s) && s.a == lo && s.b == a.d.sel.hi() {
         let with = a.fields[F_WITH.to_u64()].t.clone()
@@ -1102,8 +1103,10 @@ pub fn App.replace_one(mut a: App) needs { Win, Measure } {
             a.d.seal()
         }
         a.edited()
+        did = true
     }
     a.find_next(false)
+    if did && a.note == "Not found" { a.note = "Replaced. There are no more" }
 }
 
 pub fn App.replace_every(mut a: App) needs { Win, Measure } {
