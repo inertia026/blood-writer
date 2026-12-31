@@ -41,7 +41,7 @@ pub fn Canvas.limit(mut c: Canvas, q: Rect) -> Rect {
     old
 }
 
-priv fn Canvas.inside(c: Canvas, q: Rect) -> Rect {
+pub fn Canvas.inside(c: Canvas, q: Rect) -> Rect {
     Rect { l: std.num.max(c.clip.l, q.l), t: std.num.max(c.clip.t, q.t), r: std.num.min(c.clip.r, q.r), b: std.num.min(c.clip.b, q.b) }
 }
 

@@ -964,6 +964,14 @@ priv fn start() -> u8 needs { All } {
     for _ in 0..24u32 { fields.push(Input { t: [] }) }
     let a = App { hwnd, d: Doc.blank(), l: Layout.new(), cv: Canvas { px: [] }, pdf: Pdf.new(1.0, 1.0), menu: Menu { items: [] }, dialog: Dialog.none(), pf: PdfPane.new(), fields: move fields, icons: [], pics: [], decoded: [], sized: [], speller: Speller.new(DICT), fixes: [], places: [], files: [], recent: [], learned: [], printers: [], k: Board.of(calc.Work.of(calc.Book.new())) }
     a.dpi = Win.dpi(hwnd).to_i32()
+    // The same smoothing of letters as the rest of Windows.
+    let ask = Rect {}
+    let _ = Win.system_rect(0x200A, 0, mut ask, 0)
+    if ask.l == 2 {
+        ask = Rect { l: 1 }
+        let _ = Win.system_rect(0x2012, 0, mut ask, 0)
+        a.l.fonts.stripes = if ask.l == 0 { 2 } else { 1 }
+    }
     a.ui = a.l.fonts.face("Segoe UI", 0)
     a.ui_bold = a.l.fonts.face("Segoe UI", BOLD)
     a.load_settings()

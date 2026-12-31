@@ -94,6 +94,8 @@ pub struct FontFile {
     desc: f64 = 0.2
     /// Height of a small x, as a part of the size.
     xh: f64 = 0.5
+    /// Heights of small letters, capitals, tall letters and tails.
+    tall: [f64; 4] = [0.5, 0.7, 0.75, 0.21]
     glyf: u64 = 0
     loca: u64 = 0
     long_loca: bool = false
@@ -116,7 +118,9 @@ pub fn FontFile.table(f: FontFile, tag: u64) -> (u64, u64) {
 /// Opens a TrueType file; `None` if it is missing parts this reader needs.
 pub fn FontFile.open(move data: Vec<u8>) -> Option<FontFile> {
     let .Some(f) = FontFile.open_part(move data) else { return .None }
-    if f.cmap == 0 { .None } else { .Some(move f) }
+    if f.cmap == 0 { return .None }
+    f.tall = f.heights()
+    .Some(move f)
 }
 
 /// Opens a TrueType file that may lack the table from characters to glyphs, as those in PDF files do.
@@ -343,6 +347,8 @@ pub struct Glyph {
     x: i32 = 0
     y: i32 = 0
     mask: Vec<u8>
+    /// Three values to a dot, one for each colour.
+    stripes: bool = false
 }
 
 /// A font as text asks for it: a file, plus bold or slant drawn by the app if there is no such file.
@@ -359,6 +365,10 @@ pub struct Fonts {
     faces: Vec<Face1>
     names: Vec<FontName>
     scanned: bool = false
+    /// How the screen's dots are made; see `FontFile.sharp`.
+    stripes: u32 = 0
+    /// Plain dots for now, for pictures that may be kept or turned.
+    grey: bool = false
     glyphs: Vec<Glyph>
     keys: Vec<u64>
     slots: Vec<u32>
@@ -467,7 +477,7 @@ pub fn Fonts.forget(mut f: Fonts) {
 /// The mask for a character `px` pixels tall, `sub` quarters of a pixel to the right. `crisp` fits
 /// small letters to whole pixels, for screens.
 pub fn Fonts.glyph(mut f: Fonts, face: u64, c: u32, px: f64, sub: u32, crisp: bool) -> u64 needs { Measure } {
-    let key = (c.to_u64() << 40) | (face << 28) | ((px * 32.0).to_u64() << 4) | (sub.to_u64() << 2) | (if crisp { 2 } else { 0 }) | 1
+    let key = (c.to_u64() << 40) | (face << 28) | ((px * 32.0).to_u64() << 4) | (sub.to_u64() << 2) | (if crisp { 2 } else { 0 }) | (if crisp && f.grey { 1u64 << 27 } else { 0 }) | 1
     if f.glyphs.len() > 6000 { f.forget() }
     if f.keys.len() == 0 {
         f.keys = Vec.filled(16384, 0)
@@ -480,23 +490,19 @@ pub fn Fonts.glyph(mut f: Fonts, face: u64, c: u32, px: f64, sub: u32, crisp: bo
         at = (at + 1) & 16383
     }
     let (i, g) = f.pick(face, c)
-    let made = f.files[i].draw(g, px, sub.to_f64() / 4.0, f.faces[face].fake, crisp)
+    let made = f.files[i].draw(g, px, sub.to_f64() / 4.0, f.faces[face].fake, crisp, if f.grey { 0 } else { f.stripes })
     f.glyphs.push(move made)
     f.keys[at] = key
     f.slots[at] = f.glyphs.len().to_u32() - 1
     f.glyphs.len() - 1
 }
 
-priv fn FontFile.draw(f: FontFile, g: u32, px: f64, shift: f64, fake: u32, crisp: bool) -> Glyph {
+priv fn FontFile.draw(f: FontFile, g: u32, px: f64, shift: f64, fake: u32, crisp: bool, stripes: u32) -> Glyph {
     let (at, _) = f.outline(g)
     if f.fixed || at == 0 { return Glyph { mask: [] } }
+    if crisp && px < 60.0 { return f.sharp(g, px, shift, fake, stripes) }
     let s = px / f.em
     let sy = s
-    if crisp && px < 60.0 && f.xh > 0.2 {
-        // Small letters end exactly on a pixel row, which keeps text sharp.
-        let tall = f.xh * px
-        sy = s * std.f64.max((tall + 0.5).to_i32().to_f64(), 1.0) / tall
-    }
     let slant = if fake & ITALIC != 0 { 0.2 * s } else { 0.0 }
     let x0 = get16s(f.data, at + 2).to_f64()
     let y0 = get16s(f.data, at + 4).to_f64()
@@ -532,7 +538,7 @@ pub fn Fonts.put(mut f: Fonts, mut c: Canvas, face: u64, ch: u32, px: f64, x: f6
     let at = floor(x)
     let sub = ((x - at.to_f64()) * 4.0).to_u32() & 3
     let g = f.glyph(face, ch, px, sub, crisp)
-    if f.glyphs[g].w > 0 { c.stamp(at + f.glyphs[g].x, y + f.glyphs[g].y, f.glyphs[g].w, f.glyphs[g].h, f.glyphs[g].mask, colour) }
+    if f.glyphs[g].stripes { c.stamp_stripes(at + f.glyphs[g].x, y + f.glyphs[g].y, f.glyphs[g].w, f.glyphs[g].h, f.glyphs[g].mask, colour) } else if f.glyphs[g].w > 0 { c.stamp(at + f.glyphs[g].x, y + f.glyphs[g].y, f.glyphs[g].w, f.glyphs[g].h, f.glyphs[g].mask, colour) }
 }
 
 /// Draws a large character that leans up to the right, half way to upright, its pen at `x`, `y`.

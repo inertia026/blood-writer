@@ -115,7 +115,7 @@ priv fn App.words_at(mut a: App, x: f64, y: f64, px: f64, bold: bool, side: i32,
     let w = a.l.fonts.wide(face, px, s)
     let pen = (if side == 0 { x } else if side == 1 { x - w / 2.0 } else { x - w }).round()
     for c in scalars(s) {
-        a.l.fonts.put(mut a.cv, face, c, px, pen, near(y), colour, false)
+        a.l.fonts.put(mut a.cv, face, c, px, pen, near(y), colour, true)
         pen += a.l.fonts.advance(face, c) * px
     }
 }
@@ -158,7 +158,9 @@ pub fn App.chart_picture(mut a: App, ch: calc.Chart, w: i32, h: i32, sc: f64) ->
     let screen = std.mem.replace(mut a.cv, Canvas.new(w, h))
     a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, 0xFFFFFF)
     a.cv.frame(Rect { l: 0, t: 0, r: w, b: h }, 1, 0xD0D4DC)
+    let was = std.mem.replace(mut a.l.fonts.grey, true)
     if w > 30 && h > 24 { a.chart_inside(ch, w.to_f64(), h.to_f64(), sc) }
+    a.l.fonts.grey = was
     let c = std.mem.replace(mut a.cv, move screen)
     let px = c.px.clone()
     for i in 0..px.len() { px[i] = px[i] | 0xFF000000 }

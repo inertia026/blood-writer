@@ -387,6 +387,7 @@ pub fn draw_icon(which: u64, size: i32, inks: [u32; 10]) -> Picture {
             continue
         }
         let half = width / 2.0
+        snap(what, mut v, k, mut half)
         // Arcs become short lines.
         if what == 'A' {
             let pts: Vec<f64> = []
@@ -463,6 +464,31 @@ pub fn draw_icon(which: u64, size: i32, inks: [u32; 10]) -> Picture {
         px.push(if a < 0.003f32 { 0 } else { (a * 255.0f32 + 0.5f32).to_u32() << 24 | (red[i] / a).to_u32() << 16 | (green[i] / a).to_u32() << 8 | (blue[i] / a).to_u32() })
     }
     Picture { w: size, h: size, px: move px }
+}
+
+/// Moves level and upright strokes so their edges fall between dots, which keeps small icons sharp.
+priv fn snap(what: u8, mut v: Vec<f64>, k: f64, mut half: f64) {
+    if k > 4.0 { return }
+    if what == 'B' || what == 'R' {
+        // Blocks end between dots; outlines run where their stroke fills whole dots.
+        let wide = std.f64.max(floor(half * 2.0 * k + 0.5).to_f64(), 1.0)
+        let to = if what == 'R' && wide.to_i32() % 2 == 1 { 0.5 } else { 0.0 }
+        let r = floor((v[0] + v[2]) * k - to + 0.5).to_f64() + to
+        let b = floor((v[1] + v[3]) * k - to + 0.5).to_f64() + to
+        v[0] = (floor(v[0] * k - to + 0.5).to_f64() + to) / k
+        v[1] = (floor(v[1] * k - to + 0.5).to_f64() + to) / k
+        v[2] = std.f64.max(r / k - v[0], 1.0 / k)
+        v[3] = std.f64.max(b / k - v[1], 1.0 / k)
+        if what == 'R' { half = wide / k / 2.0 }
+        return
+    }
+    if what != 'L' || v.len() < 4 { return }
+    let n = v.len() / 2
+    for i in 0..n - 1 { if v[i * 2] != v[i * 2 + 2] && v[i * 2 + 1] != v[i * 2 + 3] { return } }
+    let wide = std.f64.max(floor(half * 2.0 * k + 0.5).to_f64(), 1.0)
+    let to = if wide.to_i32() % 2 == 1 { 0.5 } else { 0.0 }
+    for i in 0..v.len() { v[i] = (floor(v[i] * k - to + 0.5).to_f64() + to) / k }
+    half = wide / k / 2.0
 }
 
 /// Cosine, close enough for icon curves.
