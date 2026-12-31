@@ -153,6 +153,11 @@ pub struct Easel {
     seeing: bool = false
     traces: Vec<Trace>
     drops: Vec<u32>
+    /// With `ruling` too, straight lines, filled boxes with their colour, and other drawings are kept.
+    ruling: bool = false
+    rules: Vec<(f64, f64, f64, f64)>
+    fills: Vec<(f64, f64, f64, f64, u32)>
+    arts: Vec<(f64, f64, f64, f64)>
     /// Inside a part the file calls a watermark.
     wet: bool = false
     /// Text commands of the page itself; later ones belong to notes and form fields.
@@ -164,7 +169,7 @@ pub struct Easel {
 pub struct Thing { no: u32, picture: bool, own: u32 = 0, l: f64, b: f64, r: f64, t: f64 }
 
 pub fn Easel.new() -> Easel {
-    Easel { px: [], marks: [], fonts: [], paints: Paints.new(), letters: Letters.new(), dashes: [[]], masks: [Cover { q: Rect {}, m: [] }], softs: [[]], seen: [], home: Shift.none(), off: [], shapes: [], keys: [], slots: [], sizes: [], sharp: [], sharp_at: std.Map.new<u64, u64>(), soft_from: (0, 0.0, 0.0), things: [], cuts: [], moves: [], made: [], fresh: [], traces: [], drops: [] }
+    Easel { px: [], marks: [], fonts: [], paints: Paints.new(), letters: Letters.new(), dashes: [[]], masks: [Cover { q: Rect {}, m: [] }], softs: [[]], seen: [], home: Shift.none(), off: [], shapes: [], keys: [], slots: [], sizes: [], sharp: [], sharp_at: std.Map.new<u64, u64>(), soft_from: (0, 0.0, 0.0), things: [], cuts: [], moves: [], made: [], fresh: [], traces: [], drops: [], rules: [], fills: [], arts: [] }
 }
 
 // ---- Shapes to coverage ----------------------------------------------------------------------

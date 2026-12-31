@@ -1,0 +1,1078 @@
+/// Turns the pages of a PDF into a Word document: lines become paragraphs again, ruled lines tables,
+/// and what stands on every page the header and footer.
+namespace writer
+
+/// A stretch of letters on one line, in points from the top left of the page.
+pub struct Snip {
+    l: f64
+    r: f64
+    base: f64
+    size: f64
+    /// Room above and below the line in its font.
+    up: f64
+    down: f64
+    text: Vec<u16>
+    st: Vec<u16>
+    xs: Vec<f64>
+}
+
+priv struct Shot { l: f64, t: f64, r: f64, b: f64, blob: u32 }
+
+@derive(Copy)
+priv struct Band { l: f64, t: f64, r: f64, b: f64, c: u32 }
+
+/// What stands on a page.
+priv struct Scene {
+    w: f64
+    h: f64
+    bits: Vec<Snip>
+    side: Vec<Snip>
+    pics: Vec<Shot>
+    rules: Vec<Band>
+    fills: Vec<Band>
+}
+
+/// A table found from its lines: where columns and rows start, and the cells.
+priv struct Lattice { xs: Vec<f64>, ys: Vec<f64>, cells: Vec<Square1> }
+@derive(Copy)
+priv struct Square1 { r: u64, c: u64, rs: u64, cs: u64 }
+
+/// A paragraph being put together from lines.
+priv struct Knit {
+    p: Para
+    ends: Vec<(f64, f64)>
+    first: f64
+    left: f64
+    base: f64
+    pitch: f64
+    size: f64
+    up: f64
+    down: f64
+    solid: bool = false
+    top: f64 = 0.0
+}
+
+pub struct Weaver {
+    d: Doc
+    blobs: Vec<(u64, u32)>
+    /// Left and right margin of the page being written.
+    left: f64 = 72.0
+    right: f64 = 540.0
+}
+
+priv const FAR: f64 = 1000000000.0
+
+priv fn twips(v: f64) -> i32 { near(std.f64.clamp(v, -1500.0, 1500.0) * 20.0) }
+
+// ---- Lines and shapes ------------------------------------------------------------------------
+
+/// Sorts a drawn path into straight lines, filled boxes and other drawings.
+pub fn Easel.rule_path(mut a: Easel, p: Path, g: Brush, stroke: bool) {
+    if a.rules.len() + a.fills.len() > 20000 || a.arts.len() > 40000 { return }
+    let whole = (FAR, FAR, -FAR, -FAR)
+    let odd = false
+    let found: Vec<(f64, f64, f64, f64)> = []
+    for part in p.parts {
+        let box = (FAR, FAR, -FAR, -FAR)
+        let pts: Vec<(f64, f64)> = []
+        for c in part {
+            let z = a.home.at(c.0, c.1)
+            pts.push(z)
+            box = (std.f64.min(box.0, z.0), std.f64.min(box.1, z.1), std.f64.max(box.2, z.0), std.f64.max(box.3, z.1))
+        }
+        if pts.len() == 0 { continue }
+        whole = (std.f64.min(whole.0, box.0), std.f64.min(whole.1, box.1), std.f64.max(whole.2, box.2), std.f64.max(whole.3, box.3))
+        let straight = true
+        for i in 1..pts.len() { if std.f64.abs(pts[i].0 - pts[i - 1].0) > 0.6 && std.f64.abs(pts[i].1 - pts[i - 1].1) > 0.6 { straight = false } }
+        if !straight || pts.len() > 12 {
+            odd = true
+            continue
+        }
+        if stroke {
+            for i in 1..pts.len() {
+                let (q, z) = (pts[i - 1], pts[i])
+                if std.f64.hypot(q.0 - z.0, q.1 - z.1) > 2.0 { found.push((std.f64.min(q.0, z.0), std.f64.min(q.1, z.1), std.f64.max(q.0, z.0), std.f64.max(q.1, z.1))) }
+            }
+        } else if box.2 - box.0 < 2.6 || box.3 - box.1 < 2.6 { found.push(box) } else if pts.len() <= 6 {
+            if g.ink & 0xFFFFFF != 0xFFFFFF { a.fills.push((box.0, box.1, box.2, box.3, g.ink & 0xFFFFFF)) }
+        } else { odd = true }
+    }
+    if whole.0 > whole.2 { return }
+    if odd { a.arts.push(whole) } else { for q in found { a.rules.push(q) } }
+}
+
+priv fn Shift.span(m: Shift, q: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let (a, b) = (m.at(q.0, q.1), m.at(q.2, q.3))
+    (std.f64.min(a.0, b.0), std.f64.min(a.1, b.1), std.f64.max(a.0, b.0), std.f64.max(a.1, b.1))
+}
+
+/// Joins boxes that lie within `gap` of each other.
+priv fn in_groups(list: [Band], gap: f64) -> Vec<Band> {
+    let out: Vec<Band> = []
+    for q0 in list {
+        let q = q0
+        loop {
+            let hit: Option<u64> = .None
+            for k in 0..out.len() { if q.l - gap <= out[k].r && q.r + gap >= out[k].l && q.t - gap <= out[k].b && q.b + gap >= out[k].t {
+                hit = .Some(k)
+                break
+            } }
+            let .Some(k) = hit else { break }
+            let o = out[k]
+            q = Band { l: std.f64.min(q.l, o.l), t: std.f64.min(q.t, o.t), r: std.f64.max(q.r, o.r), b: std.f64.max(q.b, o.b), c: q.c + o.c }
+            out[k] = out[out.len() - 1]
+            let _ = out.pop() ?? q
+        }
+        out.push(q)
+    }
+    out
+}
+
+priv fn Band.holds(q: Band, x: f64, y: f64) -> bool { x >= q.l && x <= q.r && y >= q.t && y <= q.b }
+priv fn Snip.mid(b: Snip) -> (f64, f64) { ((b.l + b.r) / 2.0, b.base - b.size * 0.3) }
+
+// ---- Reading a page --------------------------------------------------------------------------
+
+/// The name a font of the file would have in Word.
+priv fn font_name(f: Script, fonts: Fonts) -> str {
+    let s = f.name.clone()
+    if s.len() > 7 && s.byte(6) == '+' { s = s[7..].clone() }
+    for k in 1..s.len() { if s.byte(k) == '-' || s.byte(k) == ',' {
+        s = s[..k].clone()
+        break
+    } }
+    let want = lower_ascii(s).replace(" ", "")
+    if want.len() > 3 { for n in fonts.names { if lower_ascii(n.name).replace(" ", "") == want { return n.name.clone() } } }
+    f.family()
+}
+
+priv fn Weaver.scene(mut w: Weaver, mut f: Folio, mut fonts: Fonts, i: u64) -> Scene needs { Measure } {
+    f.a.seeing = true
+    f.a.ruling = true
+    f.a.rules = []
+    f.a.fills = []
+    f.a.arts = []
+    f.read(mut fonts, i)
+    f.a.seeing = false
+    f.a.ruling = false
+    let (pw, ph) = f.size(i)
+    let o = Scene { w: pw, h: ph, bits: [], side: [], pics: [], rules: [], fills: [] }
+    let m = f.shown(i, 1.0)
+    let rows = f.rows(i)
+    let marks = std.mem.replace(mut f.a.marks, [])
+    let traces = std.mem.replace(mut f.a.traces, [])
+    // Web links lie over the page as boxes.
+    let webs: Vec<(f64, f64, f64, f64, u32)> = []
+    for x in f.s.items(f.s.get(f.leaves[i].x, "Annots")) {
+        if f.s.text(f.s.get(x, "Subtype")) != "Link" { continue }
+        let url = f.s.text(f.s.get(f.s.get(x, "A"), "URI"))
+        let r = f.s.numbers(f.s.get(x, "Rect"))
+        if url == "" || r.len() != 4 { continue }
+        let q = m.span((r[0], r[1], r[2], r[3]))
+        webs.push((q.0, q.1, q.2, q.3, w.d.web_link(url)))
+    }
+    let all1 = std.mem.replace(mut f.a.rules, [])
+    for q in move all1 {
+        let z = m.span(q)
+        o.rules.push(Band { l: z.0, t: z.1, r: z.2, b: z.3, c: 0 })
+    }
+    let all2 = std.mem.replace(mut f.a.fills, [])
+    for q in move all2 {
+        let z = m.span((q.0, q.1, q.2, q.3))
+        if (z.2 - z.0) * (z.3 - z.1) < pw * ph * 0.8 { o.fills.push(Band { l: z.0, t: z.1, r: z.2, b: z.3, c: q.4 }) }
+    }
+    let faces: Vec<(u32, u32, u32, f64, f64)> = []
+    for r in rows {
+        if r.letters.len() == 0 { continue }
+        let b = Snip { l: r.l, r: r.r, base: r.oy, size: r.size, up: r.size * 0.95, down: r.size * 0.25, text: [], st: [], xs: [] }
+        let style = Style {}
+        let tall = 0.0f64
+        for g in r.letters {
+            if g.mark >= 0 {
+                let q = marks[g.mark.to_u64()]
+                let face: Option<u64> = .None
+                for k in 0..faces.len() { if faces[k].0 == q.font { face = .Some(k) } }
+                if face is .None {
+                    let k = q.font.to_u64()
+                    let name = font_name(f.a.fonts[k], fonts)
+                    let flags = f.a.fonts[k].flags & (BOLD | ITALIC)
+                    let at = fonts.face(name, flags)
+                    let v = fonts.vertical(at)
+                    faces.push((q.font, w.d.font_id(name), flags, v.0, v.1))
+                    face = .Some(faces.len() - 1)
+                }
+                let z = faces[face ?? 0]
+                let size = std.f64.hypot(q.ux, q.uy)
+                style = Style { font: z.1, size: std.num.clamp(near(size * 2.0), 2, 800).to_u32(), flags: z.2, color: if q.unseen { 0 } else { q.colour & 0xFFFFFF } }
+                if size > tall && g.sign != 32 {
+                    tall = size
+                    b.up = z.3 * size
+                    b.down = z.4 * size
+                }
+                let at = m.at(q.x, q.y)
+                for e in webs { if at.0 >= e.0 - 1.0 && at.0 < e.2 && at.1 >= e.1 - 1.0 && at.1 <= e.3 + 1.0 { style.link = e.4 } }
+            }
+            let s = ""
+            f.say_letter(g, mut s)
+            let id = w.d.style_id(style)
+            // Places are told along the line, which starts at the row's own beginning.
+            let x = r.ox + (g.a - r.letters[0].a)
+            for u in to16(s) {
+                if u == 0xFFFD || (u < 32 && u != 9) { continue }
+                b.text.push(if u == 0xA0 { 32 } else { u })
+                b.st.push(id)
+                b.xs.push(x)
+            }
+        }
+        while b.text.len() > 0 && b.text[b.text.len() - 1] == 32 {
+            let _ = (b.text.pop() ?? 0, b.st.pop() ?? 0, b.xs.pop() ?? 0.0)
+        }
+        while b.text.len() > 0 && b.text[0] == 32 {
+            b.text = b.text.view_of()[1..].to_vec()
+            b.st = b.st.view_of()[1..].to_vec()
+            b.xs = b.xs.view_of()[1..].to_vec()
+        }
+        if b.text.len() == 0 { continue }
+        b.l = b.xs[0]
+        b.r = std.f64.max(r.r, b.l + 1.0)
+        b.size = tall
+        if r.dx > 0.99 { o.bits.push(move b) } else {
+            let way = near(std.f64.atan2(r.dy, r.dx) * 57.29577951308232 / 3.0)
+            if way % 30 == 0 || way % 30 == -30 { o.side.push(move b) } else if w.d.page.water == 0 && b.text.len() < 60 && r.size > 14.0 { w.d.page.water = w.d.word_no(from16(b.text)) }
+        }
+    }
+    // Pictures as they are where they stand upright; others are copied off the drawn page.
+    let arts: Vec<Band> = []
+    let all3 = std.mem.replace(mut f.a.arts, [])
+    for q in move all3 {
+        let z = m.span(q)
+        arts.push(Band { l: std.f64.max(z.0, 0.0), t: std.f64.max(z.1, 0.0), r: std.f64.min(z.2, pw), b: std.f64.min(z.3, ph), c: 1 })
+    }
+    let n: u64 = 0
+    for q in traces { if q.kind == 1 && q.picture { n += 1 } }
+    for q in traces {
+        if q.kind != 1 || !q.picture { continue }
+        let z = m.span((q.l, q.b, q.r, q.t))
+        let (l, t, r, b) = (std.f64.max(z.0, 0.0), std.f64.max(z.1, 0.0), std.f64.min(z.2, pw), std.f64.min(z.3, ph))
+        if r - l < 5.0 || b - t < 5.0 { continue }
+        if (r - l) * (b - t) > pw * ph * 0.55 && o.bits.len() > 4 {
+            w.d.lossy = true
+            continue
+        }
+        let level = f.s.page_turn(f.leaves[i].x) == 0
+        if n > 12 || q.turned || !level || z.0 < -1.0 || z.1 < -1.0 || z.2 > pw + 1.0 || z.3 > ph + 1.0 {
+            arts.push(Band { l, t, r, b, c: 2 })
+            continue
+        }
+        if w.picture(mut f, q.obj) is .Some(blob) { o.pics.push(Shot { l, t, r, b, blob }) }
+    }
+    w.copy_arts(mut f, mut fonts, i, mut o, in_groups(arts, 4.0))
+    o
+}
+
+/// Copies drawings off the page as pictures, with the words in them.
+priv fn Weaver.copy_arts(mut w: Weaver, mut f: Folio, mut fonts: Fonts, i: u64, mut o: Scene, list: Vec<Band>) needs { Measure } {
+    let p = Picture { w: 0, h: 0, px: [] }
+    let k = std.f64.min(2.5, 5000.0 / std.f64.max(o.w, o.h))
+    for q in list {
+        if q.r - q.l < 14.0 || q.b - q.t < 14.0 || (q.r - q.l) * (q.b - q.t) < 500.0 { continue }
+        let inside: u64 = 0
+        for b in o.bits { let c = b.mid(); if q.holds(c.0, c.1) { inside += 1 } }
+        if inside > 24 || (inside > 4 && (q.r - q.l) * (q.b - q.t) > o.w * o.h * 0.6) { continue }
+        if p.w == 0 { p = f.draw(mut fonts, i, std.num.max(near(o.w * k), 1), std.num.max(near(o.h * k), 1)) }
+        let (l, t) = (std.num.max(near(q.l * k) - 2, 0), std.num.max(near(q.t * k) - 2, 0))
+        let (r, b) = (std.num.min(near(q.r * k) + 2, p.w), std.num.min(near(q.b * k) + 2, p.h))
+        if r <= l || b <= t { continue }
+        let c = Picture { w: r - l, h: b - t, px: Vec.with_capacity(((r - l) * (b - t)).to_u64()) }
+        for y in t..b { for x in l..r { c.px.push(p.px[(y * p.w + x).to_u64()]) } }
+        let blob = w.d.add_blob(1, write_png(c))
+        o.pics.push(Shot { l: q.l, t: q.t, r: q.r, b: q.b, blob })
+        let left: Vec<Snip> = []
+        let all4 = std.mem.replace(mut o.bits, [])
+        for b in move all4 {
+            let c = b.mid()
+            if !q.holds(c.0, c.1) { left.push(move b) }
+        }
+        o.bits = move left
+        o.rules = outside(o.rules, q)
+        o.fills = outside(o.fills, q)
+    }
+}
+
+priv fn outside(list: [Band], q: Band) -> Vec<Band> {
+    let out: Vec<Band> = []
+    for b in list { if !q.holds((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) { out.push(b) } }
+    out
+}
+
+/// A picture of the file in a form Word takes: photos as they are, others as PNG.
+priv fn Weaver.picture(mut w: Weaver, mut f: Folio, x: u64) -> Option<u32> {
+    for q in w.blobs { if q.0 == x { return .Some(q.1) } }
+    let (d, kind, _) = f.s.data_until(x)
+    let blob: Option<u32> = .None
+    if (kind == "DCTDecode" || kind == "DCT") && f.s.get(x, "SMask") == 0 && f.s.get(x, "Mask") == 0 && f.s.get(x, "Decode") == 0 && image_kind(d) == 2 && inks_of(d) != 4 {
+        let sort = f.s.text(f.s.get(x, "ColorSpace"))
+        if sort == "DeviceRGB" || sort == "DeviceGray" || f.s.text(f.s.first_item(f.s.get(x, "ColorSpace"))) == "ICCBased" { blob = .Some(w.d.add_blob(2, d.clone())) }
+    }
+    if blob is .None { if f.a.paints.image(mut f.s, x, 0, 0, 0) is .Some(p) { if p.w > 1 || p.h > 1 { blob = .Some(w.d.add_blob(1, write_png(p))) } else { w.d.lossy = true } } }
+    if blob is .Some(b) { w.blobs.push((x, b)) }
+    blob
+}
+
+priv fn Sheaf.first_item(mut s: Sheaf, x: u64) -> u64 {
+    let l = s.items(x)
+    if l.len() > 0 { l[0] } else { 0 }
+}
+
+/// How many inks a JPEG file is made of.
+priv fn inks_of(d: [u8]) -> u32 {
+    let i: u64 = 2
+    while i + 9 < d.len() && d[i] == 0xFF {
+        let m = d[i + 1]
+        if m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC { return d[i + 9].to_u32() }
+        i += 2 + d[i + 2].to_u64() * 256 + d[i + 3].to_u64()
+    }
+    0
+}
+
+// ---- Tables ----------------------------------------------------------------------------------
+
+/// Places close to each other count as one.
+priv fn stops_of(list0: Vec<f64>) -> Vec<f64> {
+    let list = list0.clone()
+    list.sort_by({ x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+    let out: Vec<f64> = []
+    for v in list { if out.len() == 0 || v - out[out.len() - 1] > 4.0 { out.push(v) } }
+    out
+}
+
+priv fn has_line(rules: [Band], down: bool, at: f64, mid: f64) -> bool {
+    for q in rules {
+        let standing = q.b - q.t > q.r - q.l
+        if standing != down { continue }
+        if down { if std.f64.abs((q.l + q.r) / 2.0 - at) < 4.0 && q.t <= mid && q.b >= mid { return true } } else if std.f64.abs((q.t + q.b) / 2.0 - at) < 4.0 && q.l <= mid && q.r >= mid { return true }
+    }
+    false
+}
+
+/// Finds the tables that lines on the page draw, and takes those lines away.
+priv fn Scene.lattices(mut o: Scene) -> Vec<Lattice> {
+    let out: Vec<Lattice> = []
+    if o.rules.len() < 3 { return out }
+    for q in in_groups(o.rules, 3.0) {
+        let own: Vec<Band> = []
+        for r in o.rules { if q.holds((r.l + r.r) / 2.0, (r.t + r.b) / 2.0) { own.push(r) } }
+        let (vs, hs): (Vec<f64>, Vec<f64>) = ([], [])
+        for r in own { if r.b - r.t > r.r - r.l { vs.push((r.l + r.r) / 2.0) } else { hs.push((r.t + r.b) / 2.0) } }
+        if vs.len() == 0 || hs.len() == 0 { continue }
+        // Sides that are left open still close the table.
+        vs.push(q.l)
+        vs.push(q.r)
+        hs.push(q.t)
+        hs.push(q.b)
+        let (xs, ys) = (stops_of(vs), stops_of(hs))
+        if xs.len() < 2 || ys.len() < 2 || xs.len() > 60 || ys.len() > 400 { continue }
+        let (nc, nr) = (xs.len() - 1, ys.len() - 1)
+        let words: u64 = 0
+        for b in o.bits { let c = b.mid(); if q.holds(c.0, c.1) { words += 1 } }
+        if nc * nr == 1 && (words == 0 || (q.r - q.l) * (q.b - q.t) > o.w * o.h * 0.5) {
+            if words > 0 { o.rules = outside(o.rules, q) }
+            continue
+        }
+        if words == 0 { continue }
+        let taken: Vec<bool> = Vec.filled(nc * nr, false)
+        let cells: Vec<Square1> = []
+        for r in 0..nr { for c in 0..nc {
+            if taken[r * nc + c] { continue }
+            let my = (ys[r] + ys[r + 1]) / 2.0
+            let cs: u64 = 1
+            while c + cs < nc && !taken[r * nc + c + cs] && !has_line(own, true, xs[c + cs], my) { cs += 1 }
+            let rs: u64 = 1
+            while r + rs < nr {
+                let open = true
+                for k in c..c + cs { if taken[(r + rs) * nc + k] || has_line(own, false, ys[r + rs], (xs[k] + xs[k + 1]) / 2.0) { open = false } }
+                let y1 = (ys[r + rs] + ys[r + rs + 1]) / 2.0
+                for k in c + 1..c + cs { if has_line(own, true, xs[k], y1) { open = false } }
+                if !open { break }
+                rs += 1
+            }
+            for a in r..r + rs { for k in c..c + cs { taken[a * nc + k] = true } }
+            cells.push(Square1 { r, c, rs, cs })
+        } }
+        o.rules = outside(o.rules, Band { l: q.l - 1.0, t: q.t - 1.0, r: q.r + 1.0, b: q.b + 1.0, c: 0 })
+        out.push(Lattice { xs: move xs, ys: move ys, cells: move cells })
+    }
+    out
+}
+
+priv fn Snip.piece(b: Snip, from: u64, to0: u64) -> Snip {
+    let (a, to) = (from, to0)
+    while a < to && b.text[a] == 32 { a += 1 }
+    while to > a && b.text[to - 1] == 32 { to -= 1 }
+    let r = if to >= b.text.len() { b.r } else { b.xs[to] }
+    Snip { l: if a < b.xs.len() { b.xs[a] } else { b.r }, r, base: b.base, size: b.size, up: b.up, down: b.down, text: b.text.view_of()[a..to].to_vec(), st: b.st.view_of()[a..to].to_vec(), xs: b.xs.view_of()[a..to].to_vec() }
+}
+
+/// Writes a table with what stands in its cells, and takes that off the page.
+priv fn Weaver.table(mut w: Weaver, mut o: Scene, t: Lattice, sect: u32) -> Vec<Para> {
+    let (nc, nr) = (t.xs.len() - 1, t.ys.len() - 1)
+    let box = Band { l: t.xs[0], t: t.ys[0], r: t.xs[nc], b: t.ys[nr], c: 0 }
+    let inner: Vec<Scene> = []
+    for _ in t.cells { inner.push(Scene { w: o.w, h: o.h, bits: [], side: [], pics: [], rules: [], fills: [] }) }
+    // The cell over each square.
+    let map: Vec<u64> = Vec.filled(nc * nr, 0)
+    for k in 0..t.cells.len() {
+        let q = t.cells[k]
+        for r in q.r..q.r + q.rs { for c in q.c..q.c + q.cs { map[r * nc + c] = k } }
+    }
+    let rest: Vec<Snip> = []
+    let all5 = std.mem.replace(mut o.bits, [])
+    for b in move all5 {
+        let m = b.mid()
+        if m.1 < box.t || m.1 > box.b || b.r < box.l || b.l > box.r || !(m.0 >= box.l - 2.0 && m.0 <= box.r + 2.0) {
+            rest.push(move b)
+            continue
+        }
+        let r: u64 = 0
+        while r + 1 < nr && m.1 > t.ys[r + 1] { r += 1 }
+        let from: u64 = 0
+        let was: Option<u64> = .None
+        for i in 0..b.text.len() {
+            let x = (b.xs[i] + (if i + 1 < b.xs.len() { b.xs[i + 1] } else { b.r })) / 2.0
+            let c: u64 = 0
+            while c + 1 < nc && x > t.xs[c + 1] { c += 1 }
+            let k = map[r * nc + c]
+            if was is .Some(z) && z != k && b.text[i] != 32 {
+                let p = b.piece(from, i)
+                if p.text.len() > 0 { inner[z].bits.push(move p) }
+                from = i
+                was = .Some(k)
+            } else if was is .None { was = .Some(k) }
+        }
+        if was is .Some(z) {
+            let p = b.piece(from, b.text.len())
+            if p.text.len() > 0 { inner[z].bits.push(move p) }
+        }
+    }
+    o.bits = move rest
+    let shots: Vec<Shot> = []
+    let all6 = std.mem.replace(mut o.pics, [])
+    for p in move all6 {
+        let (x, y) = ((p.l + p.r) / 2.0, (p.t + p.b) / 2.0)
+        if !box.holds(x, y) {
+            shots.push(move p)
+            continue
+        }
+        let (r, c) = (0u64, 0u64)
+        while r + 1 < nr && y > t.ys[r + 1] { r += 1 }
+        while c + 1 < nc && x > t.xs[c + 1] { c += 1 }
+        inner[map[r * nc + c]].pics.push(move p)
+    }
+    o.pics = move shots
+    let no = w.d.next_table
+    w.d.next_table += 1
+    let grid: Vec<i32> = [twips(box.l - w.left)]
+    for c in 0..nc { grid.push(std.num.max(twips(t.xs[c + 1] - t.xs[c]), 120)) }
+    let id = list_no(mut w.d.grids, grid)
+    let out: Vec<Para> = []
+    for k in 0..t.cells.len() {
+        let q = t.cells[k]
+        let (l, r, top, foot) = (t.xs[q.c], t.xs[q.c + q.cs], t.ys[q.r], t.ys[q.r + q.rs])
+        let fill = NO_COLOR
+        for z in o.fills { if z.l < l + 4.0 && z.r > r - 4.0 && z.t < top + 4.0 && z.b > foot - 4.0 { fill = z.c } }
+        let (was_l, was_r) = (w.left, w.right)
+        w.left = l + 5.4
+        w.right = r - 5.4
+        let list = w.flow(mut inner[k], [], w.left, w.right, top, sect, true)
+        w.left = was_l
+        w.right = was_r
+        if list.len() == 0 { list.push(Para.empty(PFmt { after: 0, space: 100 }, 0)) }
+        for p in mut list {
+            p.f.before = std.num.min(p.f.before, 400)
+            p.f = PFmt { table: no, row: q.r.to_u32(), col: q.c.to_u32(), cols: nc.to_u32(), cs: q.cs.to_u32(), rs: q.rs.to_u32(), fill, grid: id, tall: std.num.max(twips(t.ys[q.r + 1] - t.ys[q.r]), 0).to_u32(), sect, ..p.f }
+        }
+        out.append_move(move list)
+    }
+    o.fills = outside(o.fills, box)
+    out
+}
+
+// ---- Paragraphs ------------------------------------------------------------------------------
+
+/// Whether a text starts with a list mark: 1 a bullet, 2 a number; and how long that is.
+priv fn list_mark(s: [u16]) -> (u32, u64) {
+    if s.len() == 0 { return (0, 0) }
+    let c = s[0].to_u32()
+    let ends = s.len() == 1 || s[1] == 32
+    if ends && (c == 0x2022 || c == 0x25CF || c == 0x25E6 || c == 0x25CB || c == 0x25AA || c == 0x25A0 || c == 0x2023 || c == 0x27A4 || c == 0x2713 || c == 0x2714 || c == 0xB7 || (c >= 0xF000 && c < 0xF100)) { return (1, 1) }
+    let i: u64 = if c == '(' { 1 } else { 0 }
+    let from = i
+    while i < s.len() && i - from < 3 && s[i] >= '0' && s[i] <= '9' { i += 1 }
+    if i == from { while i < s.len() && i - from < 4 && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z')) { i += 1 } }
+    if i == from || i >= s.len() || !(s[i] == '.' || s[i] == ')') { return (0, 0) }
+    // A word before a full stop is no number, unless it is one letter or in Roman numerals.
+    if i - from > 1 && s[from] > '9' { for k in from..i { let r = s[k]; if !(r == 'i' || r == 'v' || r == 'x' || r == 'I' || r == 'V' || r == 'X') { return (0, 0) } } }
+    i += 1
+    if i == s.len() || s[i] == 32 { (2, i) } else { (0, 0) }
+}
+
+/// Room the first word of a text takes.
+priv fn Snip.first_word(b: Snip) -> f64 {
+    for i in 0..b.text.len() { if b.text[i] == 32 { return b.xs[i] - b.l } }
+    b.r - b.l
+}
+
+/// Lines as lists of stretches, from the top down and left to right.
+priv fn snip_lines(bits: Vec<Snip>) -> Vec<Vec<u64>> {
+    let order: Vec<u64> = []
+    for i in 0..bits.len() { order.push(i) }
+    order.sort_by({ x, y => if bits[x].base < bits[y].base { .Less } else if bits[x].base > bits[y].base { .Greater } else { .Equal } })
+    let out: Vec<Vec<u64>> = []
+    let base = -FAR
+    let size = 0.0f64
+    for k in order {
+        let b = bits[k]
+        if out.len() > 0 && b.base - base < 0.35 * std.f64.min(std.f64.max(size, 1.0), b.size) {
+            let n = out.len() - 1
+            out[n].push(k)
+            continue
+        }
+        out.push([k])
+        base = b.base
+        size = b.size
+    }
+    for l in mut out { l.sort_by({ x, y => if bits[x].l < bits[y].l { .Less } else if bits[x].l > bits[y].l { .Greater } else { .Equal } }) }
+    out
+}
+
+/// Ends a paragraph: finds how it is set between `l` and `r`, and how far its lines are apart.
+priv fn Weaver.knot(w: Weaver, move k: Knit, l: f64, r: f64) -> Para {
+    let q = move k
+    let n = q.ends.len()
+    let natural = std.f64.max(q.up + q.down, 1.0)
+    let f = q.p.f
+    f.space = if n > 1 { std.num.clamp(near(q.pitch / natural * 100.0), 60, 400).to_u32() } else { 100 }
+    if q.solid || f.list != 0 { 
+        q.p.f = f
+        return move q.p
+    }
+    let (mid, right, even) = (true, true, n > 1)
+    let far = -FAR
+    for e in q.ends { far = std.f64.max(far, e.1) }
+    let inset = FAR
+    for i in 0..n {
+        let e = q.ends[i]
+        inset = std.f64.min(inset, e.0 - l)
+        if std.f64.abs((e.0 + e.1) / 2.0 - (l + r) / 2.0) > 3.0 { mid = false }
+        if std.f64.abs(e.1 - r) > 3.0 { right = false }
+        if i + 1 < n && std.f64.abs(e.1 - far) > 1.5 { even = false }
+    }
+    if mid && inset > 5.0 {
+        f.align = CENTER
+        f.shift = 0
+        f.first = 0
+    } else if right && inset > (r - l) * 0.15 && f.first == 0 {
+        f.align = RIGHT
+        f.shift = 0
+    } else {
+        if even && (n > 2 || std.f64.abs(far - r) < 2.0) { f.align = JUSTIFY }
+        // Lines that all stop early are held back from the right.
+        if n > 2 && r - far > 24.0 { f.right = std.num.max(twips(r - far - 6.0), 0) }
+    }
+    q.p.f = f
+    move q.p
+}
+
+/// Turns what stands between `l` and `r` into paragraphs, with the tables where they belong.
+priv fn Weaver.flow(mut w: Weaver, mut o: Scene, move tables: Vec<(f64, f64, Vec<Para>)>, l: f64, r: f64, top: f64, sect: u32, cell: bool) -> Vec<Para> {
+    let out: Vec<Para> = []
+    let bits = std.mem.replace(mut o.bits, [])
+    let lines = snip_lines(bits)
+    // Everything by its top: a line, a picture or a table.
+    let list: Vec<(f64, u32, u64)> = []
+    for i in 0..lines.len() { let b = bits[lines[i][0]]; list.push((b.base - b.up, 0, i)) }
+    for i in 0..o.pics.len() { list.push((o.pics[i].t, 1, i)) }
+    for i in 0..tables.len() { list.push((tables[i].0, 2, i)) }
+    if !cell { for i in 0..o.rules.len() { if o.rules[i].r - o.rules[i].l > (r - l) * 0.3 && o.rules[i].b - o.rules[i].t < 5.0 && o.rules[i].r > l && o.rules[i].l < r { list.push((o.rules[i].t, 3, i)) } } }
+    list.sort_by({ x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal } })
+    let far = if cell { r } else { -FAR }
+    if !cell { for b in bits { far = std.f64.max(far, b.r) } }
+    let knit: Option<Knit> = .None
+    // Where the last thing ended.
+    let down = top
+    for e in list {
+        if e.1 != 0 {
+            if knit is .Some(_) { if std.mem.replace(mut knit, .None) is .Some(k) {
+                down = k.base + k.down
+                out.push(w.knot(move k, l, r))
+            } }
+            let gap = std.f64.max(e.0 - down, 0.0)
+            if e.1 == 3 {
+                // A line across the text belongs to the paragraph above it.
+                let n = out.len()
+                if n > 0 && out[n - 1].f.table == 0 && gap < 16.0 { out[n - 1].f.border = 1 } else {
+                    let s = w.d.style_id(Style { size: 4 })
+                    out.push(Para.empty(PFmt { after: 0, space: 100, border: 1, before: std.num.max(twips(gap - 3.0), 0).to_u32(), sect }, s))
+                }
+                down = std.f64.max(down, e.0)
+                continue
+            }
+            if e.1 == 2 {
+                let n = out.len()
+                if n == 0 || out[n - 1].f.table != 0 || gap > 3.0 {
+                    let s = w.d.style_id(Style { size: 4 })
+                    out.push(Para.empty(PFmt { after: 0, space: 100, before: std.num.max(twips(gap - 3.0), 0).to_u32(), sect }, s))
+                }
+                out.append_move(std.mem.replace(mut tables[e.2].2, []))
+                down = tables[e.2].1
+                continue
+            }
+            let p = o.pics[e.2]
+            let id = w.d.pic_style(Pic { blob: p.blob, w: std.num.max(twips(p.r - p.l), 20).to_u32(), h: std.num.max(twips(p.b - p.t), 20).to_u32() }, w.d.styles[0])
+            let n = out.len()
+            // Pictures side by side share a line.
+            if n > 0 && out[n - 1].text.len() > 0 && out[n - 1].text[0] == OBJ && out[n - 1].f.table == 0 && p.t < down - (p.b - p.t) * 0.5 {
+                out[n - 1].text.push(32)
+                out[n - 1].st.push(0)
+                out[n - 1].text.push(OBJ)
+                out[n - 1].st.push(id)
+                down = std.f64.max(down, p.b)
+                continue
+            }
+            let f = PFmt { after: 0, space: 100, before: std.num.max(twips(gap), 0).to_u32(), sect }
+            if std.f64.abs((p.l + p.r) / 2.0 - (l + r) / 2.0) < 4.0 && p.l - l > 6.0 { f.align = CENTER } else if std.f64.abs(p.r - r) < 4.0 && p.l - l > 20.0 { f.align = RIGHT } else { f.shift = std.num.max(twips(p.l - w.left), 0) }
+            out.push(Para { text: [OBJ], st: [id], end: 0, f })
+            down = std.f64.max(down, p.b)
+            continue
+        }
+        let line = lines[e.2].clone()
+        let b = bits[line[0]]
+        let last = bits[line[line.len() - 1]]
+        let mark = list_mark(b.text)
+        let marked = mark.0 != 0 && (line.len() == 1 && b.text.len() > mark.1 + 1 || line.len() == 2 && b.text.len() == mark.1)
+        let goes_on = false
+        if knit is .Some(k) {
+            let step = b.base - k.base
+            let n = k.ends.len()
+            let same = std.f64.abs(b.size - k.size) < 0.12 * k.size + 0.3
+            let close_by = step > 0.0 && step < (if n > 1 { k.pitch * 1.12 + 0.5 } else { std.f64.max(k.up + k.down, k.size) * 1.75 })
+            let level = std.f64.abs(b.l - (if n > 1 || k.p.f.list != 0 || k.p.f.first != 0 { k.left } else { b.l })) < 2.5
+            let lead = n > 1 || std.f64.abs(b.l - k.left) < 2.5 || (k.left - b.l > 0.0 && k.left - b.l < 60.0)
+            let full = k.ends[n - 1].1 + b.first_word() + k.size * 0.2 > (if cell { r } else { far }) - 1.0
+            goes_on = line.len() == 1 && !marked && same && close_by && level && lead && full && !k.solid
+        }
+        if goes_on {
+            if knit is .Some(_) { if std.mem.replace(mut knit, .None) is .Some(k0) {
+                let k = move k0
+                let step = b.base - k.base
+                let n = k.ends.len()
+                if n == 1 && k.p.f.list == 0 && k.p.f.first == 0 && std.f64.abs(b.l - k.left) >= 2.5 {
+                    // The first line was set in.
+                    k.p.f.first = twips(k.left - b.l)
+                    k.p.f.shift = twips(b.l - w.left)
+                    k.left = b.l
+                }
+                k.pitch = if n == 1 { step } else { (k.pitch * (n - 1).to_f64() + step) / n.to_f64() }
+                let m = k.p.text.len()
+                let dash = m > 0 && (k.p.text[m - 1] == '-' || k.p.text[m - 1] == 0x2010 || k.p.text[m - 1] == 0xAD)
+                if dash && k.p.text[m - 1] != '-' { let _ = (k.p.text.pop() ?? 0, k.p.st.pop() ?? 0) } else if !dash {
+                    k.p.text.push(32)
+                    k.p.st.push(k.p.st[m - 1])
+                }
+                for u in b.text { k.p.text.push(u) }
+                for s in b.st { k.p.st.push(s) }
+                k.ends.push((b.l, b.r))
+                k.base = b.base
+                knit = .Some(move k)
+            } }
+            continue
+        }
+        let gap = b.base - b.up - down
+        if knit is .Some(_) { if std.mem.replace(mut knit, .None) is .Some(k) {
+            gap = b.base - b.up - k.base - k.down
+            out.push(w.knot(move k, l, r))
+        } }
+        let f = PFmt { after: 0, space: 100, before: std.num.max(twips(gap), 0).to_u32(), shift: twips(b.l - w.left), sect }
+        let p = Para { text: [], st: [], end: b.st[0], f }
+        let left = b.l
+        let solid = false
+        if marked {
+            // The mark, and where the words after it start.
+            let from = mark.1
+            while from < b.text.len() && b.text[from] == 32 { from += 1 }
+            let rest = if line.len() == 2 { bits[line[1]].clone() } else { b.piece(from, b.text.len()) }
+            left = rest.l
+            p.f.shift = twips(left - w.left)
+            if mark.0 == 1 {
+                p.f.list = 1
+                p.f.mark = bullet_mark(b.text[0].to_u32())
+                p.f.shift -= 360
+            } else {
+                p.f.first = twips(b.l - left)
+                for u in 0..mark.1 {
+                    p.text.push(b.text[u])
+                    p.st.push(b.st[u])
+                }
+                p.text.push(9)
+                p.st.push(b.st[0])
+            }
+            for u in rest.text { p.text.push(u) }
+            for s in rest.st { p.st.push(s) }
+        } else {
+            let stops: Vec<i32> = []
+            for z in 0..line.len() {
+                let q = bits[line[z]]
+                if z > 0 {
+                    p.text.push(9)
+                    p.st.push(p.st[p.st.len() - 1])
+                    let at = twips(q.l - w.left)
+                    if at > 0 && (stops.len() == 0 || at * 4 > stops[stops.len() - 1]) { stops.push(at * 4) }
+                }
+                for u in q.text { p.text.push(u) }
+                for s in q.st { p.st.push(s) }
+            }
+            if line.len() > 1 {
+                solid = true
+                if stops.len() > 0 && stops.len() < 60 { p.f.tabs = list_no(mut w.d.tabs, stops) }
+            }
+        }
+        if p.f.shift < 0 && p.f.shift > -40 { p.f.shift = 0 }
+        // A coloured band behind the words.
+        for z in o.fills { let c = b.mid(); if z.holds(c.0, c.1) && z.b - z.t < b.size * 6.0 { p.f.shade = z.c } }
+        let foot = std.f64.max(b.down, last.down)
+        let end = last.r
+        knit = .Some(Knit { p: move p, ends: [(b.l, end)], first: b.l, left, base: b.base, pitch: 0.0, size: b.size, up: b.up, down: foot, solid })
+    }
+    if std.mem.replace(mut knit, .None) is .Some(k) { out.push(w.knot(move k, l, r)) }
+    out
+}
+
+// ---- Pages -----------------------------------------------------------------------------------
+
+/// Lines under words become underlining, lines through them strike them out.
+priv fn Weaver.underlines(mut w: Weaver, mut o: Scene) {
+    let left: Vec<Band> = []
+    for q in o.rules {
+        let used = false
+        if q.r - q.l > q.b - q.t { for k in 0..o.bits.len() {
+            let y = (q.t + q.b) / 2.0 - o.bits[k].base
+            let s = o.bits[k].size
+            if q.r < o.bits[k].l + 1.0 || q.l > o.bits[k].r - 1.0 || y > s * 0.3 || y < -s * 0.45 || (y < -0.5 && y > -s * 0.18) { continue }
+            if q.r - q.l > (o.bits[k].r - o.bits[k].l) * 1.3 + 12.0 { continue }
+            let flag = if y > -0.5 { UNDERLINE } else { STRIKE }
+            for i in 0..o.bits[k].text.len() { if o.bits[k].xs[i] >= q.l - 1.0 && o.bits[k].xs[i] < q.r - 0.5 {
+                let t = w.d.style(o.bits[k].st[i])
+                t.flags = t.flags | flag
+                o.bits[k].st[i] = w.d.style_id(t)
+                used = true
+            } }
+        } }
+        if !used { left.push(q) }
+    }
+    o.rules = move left
+}
+
+/// Where the page falls into columns: the places between them.
+priv fn gutters(bits: Vec<Snip>, l: f64, r: f64, deep: u32) -> Vec<f64> {
+    if r - l < 180.0 || bits.len() < 16 || deep > 2 { return [] }
+    let best: Option<(u64, f64)> = .None
+    let x = l + (r - l) * 0.22
+    while x < l + (r - l) * 0.78 {
+        let cross: u64 = 0
+        for b in bits { if b.l < x - 1.0 && b.r > x + 1.0 && b.l >= l - 2.0 && b.r <= r + 2.0 { cross += 1 } }
+        if best is .None { best = .Some((cross, x)) } else if best is .Some(z) && cross < z.0 { best = .Some((cross, x)) }
+        x += 3.0
+    }
+    let .Some(z) = best else { return [] }
+    let (nl, nr) = (0u64, 0u64)
+    let (wl, wr) = (0.0f64, 0.0f64)
+    let (el, er) = (l, r)
+    for b in bits {
+        if b.r <= z.1 + 1.0 && b.l >= l - 2.0 {
+            nl += 1
+            wl += b.r - b.l
+            el = std.f64.max(el, b.r)
+        } else if b.l >= z.1 - 1.0 && b.r <= r + 2.0 {
+            nr += 1
+            wr += b.r - b.l
+            er = std.f64.min(er, b.l)
+        }
+    }
+    // Both sides have to be full of text, or it is a list with gaps.
+    if nl < 7 || nr < 7 || z.0 * 6 > nl + nr || er - el < 8.0 { return [] }
+    if wl / nl.to_f64() < (el - l) * 0.55 || wr / nr.to_f64() < (r - er) * 0.5 { return [] }
+    let at = (el + er) / 2.0
+    let out = gutters(bits, l, at, deep + 1)
+    out.push(at)
+    for g in gutters(bits, at, r, deep + 1) { out.push(g) }
+    out
+}
+
+/// Text with every number made alike.
+priv fn no_digits(s: [u16]) -> str {
+    let o: Vec<u16> = []
+    for u in s { if u >= '0' && u <= '9' { if o.len() == 0 || o[o.len() - 1] != '#' { o.push('#') } } else { o.push(u) } }
+    from16(o)
+}
+
+/// Puts the page number and count in place of the numbers that stand for them.
+priv fn Weaver.fields(mut w: Weaver, mut p: Para, no: u64, count: u64) {
+    let (a, b) = (to16("$no"), to16("$count"))
+    let (text, st): (Vec<u16>, Vec<u16>) = ([], [])
+    let i: u64 = 0
+    let done = false
+    while i < p.text.len() {
+        let j = i
+        while j < p.text.len() && p.text[j] >= '0' && p.text[j] <= '9' { j += 1 }
+        let kind: u32 = if j == i { 0 } else if p.text.view_of()[i..j].to_vec() == a && !done { 1 } else if p.text.view_of()[i..j].to_vec() == b { 2 } else { 0 }
+        if kind != 0 {
+            if kind == 1 { done = true }
+            text.push(OBJ)
+            let s = w.d.style(p.st[i])
+            s.field = kind
+            st.push(w.d.style_id(s))
+            i = j
+            continue
+        }
+        let to = std.num.max(j, i + 1)
+        for k in i..to {
+            text.push(p.text[k])
+            st.push(p.st[k])
+        }
+        i = to
+    }
+    p.text = move text
+    p.st = move st
+}
+
+/// Finds what is the same at the top and foot of most pages and makes it the header and footer.
+priv fn Weaver.edges_of(mut w: Weaver, mut all: Vec<Scene>) {
+    let n = all.len()
+    if n < 2 { return }
+    let seen: Vec<(str, f64, bool, Vec<u32>)> = []
+    for i in 0..n { for b in all[i].bits {
+        let up = b.base < all[i].h * 0.11
+        if !up && b.base - b.size < all[i].h * 0.89 { continue }
+        let s = no_digits(b.text)
+        let at: Option<u64> = .None
+        for k in 0..seen.len() { if seen[k].2 == up && std.f64.abs(seen[k].1 - b.base) < 3.0 && seen[k].0 == s { at = .Some(k) } }
+        if at is .Some(k) { if !seen[k].3.contains(i.to_u32()) { seen[k].3.push(i.to_u32()) } } else if seen.len() < 400 { seen.push((move s, b.base, up, [i.to_u32()])) }
+    } }
+    let least = std.num.max(n * 6 / 10, 2)
+    let taken: Vec<(Vec<Snip>, u64)> = [([], 0), ([], 0)]
+    let first = false
+    for zone in 0..2u64 {
+        // The page that shows most of it stands for all.
+        let best: (u64, u64) = (0, 0)
+        for i in 0..n {
+            let c: u64 = 0
+            for q in seen { if q.2 == (zone == 0) && q.3.len() >= least && q.3.contains(i.to_u32()) { c += 1 } }
+            if c > best.0 { best = (c, i) }
+        }
+        if best.0 == 0 { continue }
+        for i in 0..n {
+            let left: Vec<Snip> = []
+            let all7 = std.mem.replace(mut all[i].bits, [])
+            for b in move all7 {
+                let up = b.base < all[i].h * 0.11
+                let s = no_digits(b.text)
+                let hit = false
+                for q in seen { if up == (zone == 0) && q.2 == up && q.3.len() >= least && std.f64.abs(q.1 - b.base) < 3.0 && q.0 == s { hit = true } }
+                if !hit { left.push(move b) } else {
+                    if i == 0 { first = true }
+                    if i == best.1 { taken[zone].0.push(move b) }
+                }
+            }
+            all[i].bits = move left
+        }
+        taken[zone].1 = best.1
+    }
+    for zone in 0..2u64 {
+        let bits = std.mem.replace(mut taken[zone].0, [])
+        if bits.len() == 0 { continue }
+        let i = taken[zone].1
+        let (top, foot) = (FAR, 0.0f64)
+        for b in bits {
+            top = std.f64.min(top, b.base - b.up)
+            foot = std.f64.max(foot, b.base + b.down)
+        }
+        if zone == 0 { w.d.page.head = std.num.clamp(twips(top), 200, 2000).to_u32() } else { w.d.page.foot = std.num.clamp(twips(all[i].h - foot), 200, 2000).to_u32() }
+        let o = Scene { w: all[i].w, h: all[i].h, bits: move bits, side: [], pics: [], rules: [], fills: [] }
+        for q in w.flow(mut o, [], w.left, w.right, top, 0, false) {
+            let p = q.clone()
+            w.fields(mut p, i + 1, n)
+            p.f.zone = if zone == 0 { HEADER } else { FOOTER }
+            w.d.paras.push(move p)
+        }
+        w.d.page.plain = !first
+    }
+}
+
+/// The whole file as a document.
+pub fn Folio.to_doc(mut f: Folio, mut fonts: Fonts) -> Doc needs { Measure } {
+    fonts.scan()
+    let w = Weaver { d: Doc.for_load(), blobs: [] }
+    let all: Vec<Scene> = []
+    for i in 0..f.leaves.len() {
+        let o = w.scene(mut f, mut fonts, i)
+        all.push(move o)
+    }
+    let tables: Vec<Vec<Lattice>> = []
+    for i in 0..all.len() {
+        tables.push(all[i].lattices())
+        w.underlines(mut all[i])
+        // Filled boxes without words are a drawing, such as the bars of a chart.
+        let art: Vec<Band> = []
+        for z in all[i].fills {
+            let inside = false
+            for b in all[i].bits { let c = b.mid(); if z.holds(c.0, c.1) { inside = true } }
+            for t in tables[i] { if z.l > t.xs[0] - 5.0 && z.r < t.xs[t.xs.len() - 1] + 5.0 && z.t > t.ys[0] - 5.0 && z.b < t.ys[t.ys.len() - 1] + 5.0 { inside = true } }
+            if !inside { art.push(Band { c: 1, ..z }) }
+        }
+        let big: Vec<Band> = []
+        for z in in_groups(art, 24.0) { if z.c > 2 || (z.r - z.l > 28.0 && z.b - z.t > 12.0) { big.push(z) } }
+        if big.len() > 0 { w.copy_arts(mut f, mut fonts, i, mut all[i], big) }
+    }
+    // The margins leave room for the widest page of each size.
+    let kinds: Vec<Extent> = []
+    let kind_of: Vec<u64> = []
+    for o in all {
+        let at: Option<u64> = .None
+        for k in 0..kinds.len() { if std.f64.abs(kinds[k].w - o.w) < 1.5 && std.f64.abs(kinds[k].h - o.h) < 1.5 { at = .Some(k) } }
+        if at is .None { kinds.push(Extent { w: o.w, h: o.h, l: o.w, t: o.h, r: 0.0, b: 0.0 }) }
+        kind_of.push(at ?? kinds.len() - 1)
+    }
+    for i in 0..all.len() { kinds[kind_of[i]].widen(all[i], tables[i], true) }
+    for k in 0..kinds.len() {
+        let q = kinds[k]
+        kinds[k].l = std.f64.clamp(q.l, 14.0, q.w * 0.3)
+        kinds[k].r = std.f64.clamp(q.r + 3.0, q.w * 0.7, q.w - 14.0)
+    }
+    if kinds.len() > 0 {
+        w.left = kinds[0].l
+        w.right = kinds[0].r
+    }
+    w.edges_of(mut all)
+    for i in 0..all.len() { kinds[kind_of[i]].widen(all[i], tables[i], false) }
+    let sheets: Vec<Page> = []
+    for q in kinds {
+        let foot = if q.b < 1.0 { 72.0 } else { std.f64.clamp(q.h - q.b - 24.0, 14.0, q.h * 0.3) }
+        let g = w.d.page
+        g.w = twips_of(q.w)
+        g.h = twips_of(q.h)
+        g.left = twips_of(q.l)
+        g.right = twips_of(q.w - q.r)
+        g.top = twips_of(std.f64.clamp(q.t, 14.0, q.h * 0.3))
+        g.bottom = twips_of(foot)
+        sheets.push(g)
+    }
+    if sheets.len() > 0 { w.d.page = sheets[0] }
+    let was: Option<u32> = .None
+    for i in 0..all.len() {
+        let q = kinds[kind_of[i]]
+        let g = sheets[kind_of[i]]
+        w.left = q.l
+        w.right = q.r
+        let cuts = gutters(all[i].bits, q.l, q.r, 0)
+        if cuts.len() > 0 { g.cols = cuts.len().to_u32() + 1 }
+        let sect = w.d.sect_of(g)
+        let top = g.top.to_f64() / 20.0
+        let done: Vec<(f64, f64, f64, Vec<Para>)> = []
+        for t in tables[i] {
+            let list = w.table(mut all[i], t, sect)
+            done.push((t.ys[0], t.ys[t.ys.len() - 1], (t.xs[0] + t.xs[t.xs.len() - 1]) / 2.0, move list))
+        }
+        let list: Vec<Para> = []
+        for k in 0..cuts.len() + 1 {
+            let (l, r) = (if k == 0 { 0.0 } else { cuts[k - 1] }, if k == cuts.len() { q.w } else { cuts[k] })
+            let part = Scene { w: q.w, h: q.h, bits: [], side: [], pics: [], rules: all[i].rules.clone(), fills: all[i].fills.clone() }
+            let left: Vec<Snip> = []
+            let all8 = std.mem.replace(mut all[i].bits, [])
+            for b in move all8 { if b.l < r - 1.0 { part.bits.push(move b) } else { left.push(move b) } }
+            all[i].bits = move left
+            let shots: Vec<Shot> = []
+            let all9 = std.mem.replace(mut all[i].pics, [])
+            for p in move all9 { if (p.l + p.r) / 2.0 < r { part.pics.push(move p) } else { shots.push(move p) } }
+            all[i].pics = move shots
+            let own: Vec<(f64, f64, Vec<Para>)> = []
+            for z in 0..done.len() { if done[z].2 >= l && done[z].2 < r { own.push((done[z].0, done[z].1, std.mem.replace(mut done[z].3, []))) } }
+            if cuts.len() > 0 {
+                w.left = r
+                for b in part.bits { w.left = std.f64.min(w.left, b.l) }
+                w.right = w.left
+                for b in part.bits { if b.r < r + 2.0 { w.right = std.f64.max(w.right, b.r) } }
+            }
+            let (from, to) = (w.left, w.right)
+            let made = w.flow(mut part, move own, from, to, top, sect, false)
+            if k > 0 && made.len() > 0 {
+                if made[0].f.table != 0 { put_first(mut made, small_line(sect)) }
+                made[0].f.brk = 2
+            }
+            list.append_move(move made)
+        }
+        for b in all[i].side { list.push(Para { text: b.text.clone(), st: b.st.clone(), end: b.st[0], f: PFmt { after: 0, space: 100, sect } }) }
+        if list.len() == 0 { list.push(Para.empty(PFmt { after: 0, space: 100, sect }, 0)) }
+        if was is .Some(s) && s == sect {
+            if list[0].f.table != 0 { put_first(mut list, small_line(sect)) }
+            list[0].f.brk = 1
+        }
+        was = .Some(sect)
+        w.d.paras.append_move(move list)
+    }
+    w.headings()
+    w.d.finish_load()
+    w.d
+}
+
+priv fn twips_of(v: f64) -> u32 { std.num.clamp(near(v * 20.0), 0, 31000).to_u32() }
+priv fn small_line(sect: u32) -> Para { Para.empty(PFmt { after: 0, space: 100, sect }, 0) }
+priv fn put_first(mut list: Vec<Para>, move p: Para) { let _ = splice<Para>(mut list, 0, 0, [move p]) }
+
+/// How far things reach on the pages of one size.
+@derive(Copy)
+priv struct Extent { w: f64, h: f64, l: f64, t: f64, r: f64, b: f64 }
+
+priv fn Extent.widen(mut q: Extent, o: Scene, tables: Vec<Lattice>, across: bool) {
+    for b in o.bits { q.take(b.l, b.base - b.up, b.r, b.base + b.down, across) }
+    for p in o.pics { q.take(p.l, p.t, p.r, p.b, across) }
+    for t in tables { q.take(t.xs[0], t.ys[0], t.xs[t.xs.len() - 1], t.ys[t.ys.len() - 1], across) }
+}
+priv fn Extent.take(mut q: Extent, l: f64, t: f64, r: f64, b: f64, across: bool) {
+    if across {
+        q.l = std.f64.min(q.l, l)
+        q.r = std.f64.max(q.r, r)
+    } else {
+        q.t = std.f64.min(q.t, t)
+        q.b = std.f64.max(q.b, b)
+    }
+}
+
+/// Short lines in letters bigger than the rest are headings.
+priv fn Weaver.headings(mut w: Weaver) {
+    let sizes: Vec<(u32, u64)> = []
+    for p in w.d.paras { for s in p.st {
+        let z = w.d.style(s).size
+        let at: Option<u64> = .None
+        for k in 0..sizes.len() { if sizes[k].0 == z { at = .Some(k) } }
+        if at is .Some(k) { sizes[k].1 += 1 } else { sizes.push((z, 1)) }
+    } }
+    let body: (u32, u64) = (0, 0)
+    for z in sizes { if z.1 > body.1 { body = z } }
+    let big: Vec<u32> = []
+    for pass in 0..2u32 { for k in 0..w.d.paras.len() {
+        let f = w.d.paras[k].f
+        let n = w.d.paras[k].text.len()
+        if f.table != 0 || f.zone != BODY || f.list != 0 || n < 2 || n > 160 || w.d.paras[k].text[0] == OBJ || w.d.paras[k].text.contains(9) { continue }
+        let z = w.d.style(w.d.paras[k].st[0]).size
+        if z * 100 < body.0 * 118 { continue }
+        if pass == 0 { if !big.contains(z) { big.push(z) } } else {
+            for j in 0..big.len() { if big[j] == z { w.d.paras[k].f.head = std.num.min(j.to_u32() + 1, 3) } }
+            w.d.paras[k].f.keep = 1
+        }
+    }
+        if pass == 0 {
+            big.sort()
+            big.reverse()
+        }
+    }
+}

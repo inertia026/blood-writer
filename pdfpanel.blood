@@ -55,6 +55,7 @@ pub const P_WASH_ALL: u32 = 8686
 pub const P_WASH0: u32 = 8687
 pub const P_INK0: u32 = 8700
 pub const P_MARK0: u32 = 8730
+pub const P_AS_DOCX: u32 = 8738
 
 /// Text boxes: which pages, and the one that opens on a page.
 pub const F_PICKS: u32 = 16
@@ -107,7 +108,7 @@ pub fn App.pane_panel(a: App, mut s: Shelf) {
                 s.field(C_FIELD0 + F_ONLY, "Pages, such as 1-3, 5")
                 s.grid(.Row, 1, 32, [(P_SAVE_PICKS, I_PDF, "Save these pages as PDF…"), (P_SPLIT, I_SPLIT, "Save each page by itself…")])
                 s.head("Save as something else")
-                s.grid(.Row, 1, 32, [(P_AS_PNG, I_PICTURE, "Pages as pictures…"), (P_AS_TXT, I_TEXT, "The text…"), (P_TO_WORD, I_FILE, "Open the text in Word")])
+                s.grid(.Row, 1, 32, [(P_AS_DOCX, I_FILE, "Word document (docx)…"), (P_AS_PNG, I_PICTURE, "Pages as pictures…"), (P_AS_TXT, I_TEXT, "The text…"), (P_TO_WORD, I_FILE, "Open it on the Word side")])
                 s.head("This file")
                 s.grid(.Row, 1, 32, [(P_ABOUT, I_COUNT, "About this file")])
             }

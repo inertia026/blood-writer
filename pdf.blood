@@ -395,10 +395,13 @@ priv fn Pdf.put_font(mut p: Pdf, f: FontFile, k: u64) -> u64 {
     let map = p.reserve_object()
     let id = p.reserve_object()
     let glyphs = p.fonts[k].glyphs.clone()
+    let name = f.own_name()
+    if name == "" { name = "F$k" }
+    let lean = if name.ends_with("Italic") || name.ends_with("Oblique") { "-12" } else { "0" }
     p.packed(file, "", f.subset(p.fonts[k].used))
     let up = num(f.asc * 1000.0)
     let down = num(-f.desc * 1000.0)
-    p.object(about, "<</Type/FontDescriptor/FontName/BWFONT+F$k/Flags 4/FontBBox[-500 $down 1500 $up]/ItalicAngle 0/Ascent $up/Descent $down/CapHeight $up/StemV 80/FontFile2 $file 0 R>>")
+    p.object(about, "<</Type/FontDescriptor/FontName/BWFONT+$name/Flags 4/FontBBox[-500 $down 1500 $up]/ItalicAngle $lean/Ascent $up/Descent $down/CapHeight $up/StemV 80/FontFile2 $file 0 R>>")
     let widths = ""
     let pairs = ""
     let n: u64 = 0
@@ -422,12 +425,12 @@ priv fn Pdf.put_font(mut p: Pdf, f: FontFile, k: u64) -> u64 {
         pairs.push("<$code> <$c>\n")
     }
     if n > 0 { pairs.push("endbfchar\n") }
-    p.object(inner, "<</Type/Font/Subtype/CIDFontType2/BaseFont/BWFONT+F$k/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor $about 0 R/CIDToGIDMap/Identity/W[$widths]>>")
+    p.object(inner, "<</Type/Font/Subtype/CIDFontType2/BaseFont/BWFONT+$name/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor $about 0 R/CIDToGIDMap/Identity/W[$widths]>>")
     let text: Vec<u8> = []
     text.push_str("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /F def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n$pairs")
     text.push_str("endcmap CMapName currentdict /CMap defineresource pop end end")
     p.packed(map, "", text)
-    p.object(id, "<</Type/Font/Subtype/Type0/BaseFont/BWFONT+F$k/Encoding/Identity-H/DescendantFonts[$inner 0 R]/ToUnicode $map 0 R>>")
+    p.object(id, "<</Type/Font/Subtype/Type0/BaseFont/BWFONT+$name/Encoding/Identity-H/DescendantFonts[$inner 0 R]/ToUnicode $map 0 R>>")
     id
 }
 

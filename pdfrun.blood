@@ -579,6 +579,10 @@ pub fn Easel.run(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, d: [u8], res: u64
             "n" | "f" | "F" | "f*" | "S" | "s" | "B" | "B*" | "b" | "b*" => {
                 if op == "s" || op == "b" || op == "b*" { p.close() }
                 if a.seeing && shape && !a.hush { a.trace_path(p, g, track, a.wet) }
+                if a.ruling && shape && !a.hush && !a.wet {
+                    if op != "S" && op != "s" { a.rule_path(p, g, false) }
+                    if op != "f" && op != "F" && op != "f*" { a.rule_path(p, g, true) }
+                }
                 let even = op == "f*" || op == "B*" || op == "b*"
                 if op != "n" && op != "S" && op != "s" && !a.blind && !a.hush && p.parts.len() > 0 {
                     if a.colouring(mut s, mut fonts, g, false, res, base, deep) is .Some(ink) {
@@ -733,10 +737,11 @@ pub fn Easel.run(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, d: [u8], res: u64
                     } else if image { a.show_image(mut s, mut fonts, q, g, res, base, deep, true) } else if s.kind(q) == Sort.Stream { a.form(mut s, mut fonts, q, res, g, deep + 1) }
                     if a.seeing && !a.hush && a.traces.len() < 20000 {
                         let z = a.thing(mut s, q, 0, image, g)
+                        let h = g.m.then(a.home)
                         let faint = g.ink_a < 0.95
                         for e in a.traces { if e.no > track && e.faint { faint = true } }
                         for k in a.marks.len() - std.num.min(a.marks.len(), 4000)..a.marks.len() { if a.marks[k].show >= show0 && a.marks[k].faint { faint = true } }
-                        a.traces.push(Trace { no: track, kind: 1, sig: s.likeness(q, image), l: z.l, b: z.b, r: z.r, t: z.t, faint, sure: a.wet, end: a.tracks, show0, show1: a.shows })
+                        a.traces.push(Trace { no: track, kind: 1, sig: s.likeness(q, image), l: z.l, b: z.b, r: z.r, t: z.t, faint, sure: a.wet, end: a.tracks, show0, show1: a.shows, picture: image, turned: h.b * h.b + h.c * h.c > 0.000001 || h.a <= 0.0 || h.d <= 0.0, obj: q })
                     }
                     a.wet = wet
                 }

@@ -30,7 +30,8 @@ pub fn PFmt.look_no(f: PFmt) -> u64 {
 }
 
 @inline(never)
-priv fn put_look(mut o: str, face: str, s: Style) {
+/// `base` is how the paragraph's style looks: what that has and `s` has not is switched off.
+priv fn put_look(mut o: str, face: str, s: Style, base: Style) {
     o.push("<w:rPr><w:rFonts")
     for a in ["ascii", "hAnsi", "cs", "eastAsia"] {
         o.push(" w:$a=\"")
@@ -38,12 +39,12 @@ priv fn put_look(mut o: str, face: str, s: Style) {
         o.push("\"")
     }
     o.push("/>")
-    if s.flags & BOLD != 0 { o.push("<w:b/>") }
-    if s.flags & ITALIC != 0 { o.push("<w:i/>") }
+    if s.flags & BOLD != 0 { o.push("<w:b/>") } else if base.flags & BOLD != 0 { o.push("<w:b w:val=\"0\"/>") }
+    if s.flags & ITALIC != 0 { o.push("<w:i/>") } else if base.flags & ITALIC != 0 { o.push("<w:i w:val=\"0\"/>") }
     if s.flags & CAPS != 0 { o.push("<w:caps/>") }
     if s.flags & SMALL != 0 { o.push("<w:smallCaps/>") }
     if s.flags & STRIKE != 0 { o.push("<w:strike/>") }
-    if s.color != 0 {
+    if s.color != 0 || base.color != 0 {
         o.push("<w:color w:val=\"")
         hex6(mut o, s.color)
         o.push("\"/>")
@@ -58,7 +59,7 @@ priv fn put_look(mut o: str, face: str, s: Style) {
 }
 
 @inline(never)
-priv fn put_rpr(mut o: str, d: Doc, s: Style) { put_look(mut o, d.fonts[s.font.to_u64()], s) }
+priv fn put_rpr(mut o: str, d: Doc, s: Style, head: u32) { put_look(mut o, d.fonts[s.font.to_u64()], s, if head != 0 { head_look(head, d.styles[0]) } else { d.styles[0] }) }
 
 @inline(never)
 priv fn put_shade(mut o: str, c: u32) {
@@ -114,7 +115,7 @@ priv fn put_ppr(mut o: str, d: Doc, p: Para, num: u64) {
         o.push(if f.list != 0 { " w:hanging=\"360\"/>" } else if first > 0 { " w:firstLine=\"$first\"/>" } else if first < 0 { " w:hanging=\"$out\"/>" } else { "/>" })
     }
     o.push(match f.align { 1 => "<w:jc w:val=\"center\"/>", 2 => "<w:jc w:val=\"right\"/>", 3 => "<w:jc w:val=\"both\"/>", _ => "<w:jc w:val=\"left\"/>" })
-    if p.text.len() == 0 { put_rpr(mut o, d, d.style(p.end)) }
+    if p.text.len() == 0 { put_rpr(mut o, d, d.style(p.end), f.head) }
     o.push("</w:pPr>")
 }
 
@@ -200,7 +201,7 @@ priv fn Out.para(mut w: Out, d: Doc, p: Para, mark: bool) {
     put_ppr(mut w.o, d, p, num)
     if mark {
         w.o.push("<w:r>")
-        put_rpr(mut w.o, d, Style { flags: SUPER, size: 20, ..d.styles[0] })
+        put_rpr(mut w.o, d, Style { flags: SUPER, size: 20, ..d.styles[0] }, p.f.head)
         w.o.push("<w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>")
     }
     if p.f.place != 0 {
@@ -221,7 +222,7 @@ priv fn Out.para(mut w: Out, d: Doc, p: Para, mark: bool) {
             let id = p.st[i]
             let t = p.part(from, to).text.clone()
             w.o.push("<w:fldSimple w:instr=\" SEQ $what \\* ARABIC \"><w:r>")
-            put_rpr(mut w.o, d, d.style(id))
+            put_rpr(mut w.o, d, d.style(id), p.f.head)
             flush_text(mut w.o, mut t)
             w.o.push("</w:r></w:fldSimple>")
             i = to
@@ -237,12 +238,12 @@ priv fn Out.para(mut w: Out, d: Doc, p: Para, mark: bool) {
         if p.text[i] == OBJ && s.field != 0 {
             i += 1
             w.o.push(if s.field == 1 { "<w:fldSimple w:instr=\" PAGE \"><w:r>" } else { "<w:fldSimple w:instr=\" NUMPAGES \"><w:r>" })
-            put_rpr(mut w.o, d, s)
+            put_rpr(mut w.o, d, s, p.f.head)
             w.o.push("<w:t>1</w:t></w:r></w:fldSimple>")
             continue
         }
         w.o.push("<w:r>")
-        put_rpr(mut w.o, d, s)
+        put_rpr(mut w.o, d, s, p.f.head)
         let text: Vec<u16> = []
         while i < len && i != from && p.st[i] == id && !(p.text[i] == OBJ && s.field != 0) {
             let c = p.text[i]
@@ -422,7 +423,7 @@ priv fn styles_xml(d: Doc) -> str {
     let o = ""
     o.push(HEAD)
     o.push("<w:styles $NS><w:docDefaults><w:rPrDefault>")
-    put_rpr(mut o, d, d.styles[0])
+    put_look(mut o, d.fonts[d.styles[0].font.to_u64()], d.styles[0], Style {})
     o.push("</w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>")
     let edge = d.page.room()
     for k in 0..LOOKS.len() {
@@ -435,7 +436,7 @@ priv fn styles_xml(d: Doc) -> str {
             o.push("<w:pPr><w:keepNext/><w:outlineLvl w:val=\"$lv\"/></w:pPr>")
         }
         if toc >= 1 && toc <= 4 { o.push("<w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"$edge\"/></w:tabs></w:pPr>") }
-        put_look(mut o, if head == 7 { "Consolas" } else { d.fonts[d.styles[0].font.to_u64()] }, head_look(if toc >= 8 { 1 } else { head }, d.styles[0]))
+        put_look(mut o, if head == 7 { "Consolas" } else { d.fonts[d.styles[0].font.to_u64()] }, head_look(if toc >= 8 { 1 } else { head }, d.styles[0]), d.styles[0])
         o.push("</w:style>")
     }
     o.push("</w:styles>")

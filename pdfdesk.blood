@@ -1070,6 +1070,12 @@ priv fn App.pane_do(mut a: App, id: u32) -> bool needs { All } {
             a.pf.kind = "txt"
             a.ask_name("Save the text")
         }
+        P_AS_DOCX => {
+            a.pf.only = .None
+            a.pf.many = false
+            a.pf.kind = "docx"
+            a.ask_name("Save as a Word document")
+        }
         P_TO_WORD => a.leave(id)
         P_PICTURE => {
             a.pf.task = id
@@ -1510,6 +1516,10 @@ pub fn App.write_pdf(mut a: App) needs { All } {
                 text.push(a.page_text(i.to_u64(), false).replace("\n", "\r\n"))
             }
             bytes.push_str(text)
+        } else if kind == "docx" {
+            let d = a.pf.f.to_doc(mut a.l.fonts)
+            a.pf.leaves = []
+            bytes = try { write_docx(d)? } catch { BadPack {} => [] }
         } else { bytes = a.pf.f.save(if whole_file { .None } else { .Some(j.1.clone()) }) }
         let ok = try {
             std.sys.Fs.write_atomic(j.0, bytes)?
@@ -1539,29 +1549,17 @@ pub fn App.write_pdf(mut a: App) needs { All } {
     a.repaint()
 }
 
-/// Opens the text of the PDF as a new Word document.
+/// Opens the PDF as a new Word document.
 pub fn App.pdf_to_word(mut a: App) needs { All } {
-    let text = ""
-    for i in 0..a.pf.f.leaves.len() {
-        let s = a.page_text(i, true)
-        if s.trim() == "" { continue }
-        if text != "" { text.push("\n\n") }
-        text.push(s)
-    }
-    if text == "" {
-        a.warn("There is no text in this file", "Its pages may be pictures of paper, such as scans. The app cannot read letters out of pictures.")
-        return
-    }
-    let raw: Vec<u8> = []
-    raw.push_str(text)
-    let d = read_txt(raw)
+    let d = a.pf.f.to_doc(mut a.l.fonts)
+    a.pf.leaves = []
     a.switch(0)
     if a.side_no() != 0 { return }
     a.path = ""
     a.format = .Docx
     a.show_doc(move d)
     a.d.dirty = true
-    a.note = "The words of the PDF. Pictures and exact places stay behind"
+    a.note = "Made from the PDF. Save it as a Word file when it is as you want it"
 }
 
 /// Pages as the printer gets them.

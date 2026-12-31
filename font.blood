@@ -115,6 +115,28 @@ pub fn FontFile.table(f: FontFile, tag: u64) -> (u64, u64) {
     (0, 0)
 }
 
+/// The font's own short name, such as Arial-BoldMT, or nothing.
+pub fn FontFile.own_name(f: FontFile) -> str {
+    let (at, size) = f.table(0x6E616D65)
+    let o = ""
+    if at == 0 || size < 6 || at + size > f.data.len() { return o }
+    let words = at + get16(f.data, at + 4).to_u64()
+    for i in 0..std.num.min(get16(f.data, at + 2), 2000).to_u64() {
+        let e = at + 6 + i * 12
+        if e + 12 > f.data.len() { break }
+        if get16(f.data, e) != 3 || get16(f.data, e + 6) != 6 { continue }
+        let from = words + get16(f.data, e + 10).to_u64()
+        let n = std.num.min(get16(f.data, e + 8), 126).to_u64() / 2
+        if from + n * 2 > f.data.len() { continue }
+        for j in 0..n {
+            let c = get16(f.data, from + j * 2)
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' { o.push_byte(c.to_u8()) }
+        }
+        return o
+    }
+    o
+}
+
 /// Opens a TrueType file; `None` if it is missing parts this reader needs.
 pub fn FontFile.open(move data: Vec<u8>) -> Option<FontFile> {
     let .Some(f) = FontFile.open_part(move data) else { return .None }

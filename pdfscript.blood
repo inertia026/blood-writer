@@ -246,6 +246,7 @@ pub fn Script.family(f: Script) -> str {
     if n.starts_with("symbol") || n.starts_with("zapf") || n.starts_with("wingdings") { return "Segoe UI Symbol" }
     if n.starts_with("helvetica") || n.starts_with("arial") { return "Arial" }
     for k in [("times", "Times New Roman"), ("courier", "Courier New"), ("calibri", "Calibri"), ("cambria", "Cambria"), ("georgia", "Georgia"), ("verdana", "Verdana"), ("consolas", "Consolas"), ("tahoma", "Tahoma"), ("segoe", "Segoe UI"), ("trebuchet", "Trebuchet MS"), ("garamond", "Garamond"), ("candara", "Candara"), ("corbel", "Corbel"), ("constantia", "Constantia")] { if n.contains(k.0) { return k.1.clone() } }
+    if !n.contains("sans") && f.flags & 256 == 0 { for k in ["serif", "roman", "charis", "minion", "palatino", "palladio", "bookman", "antiqua", "schoolbook", "baskerville", "bodoni", "caslon", "nimbusrom", "cmr", "cmbx", "cmti", "lmroman", "sfrm", "merriweather", "playfair", "libertin", "century"] { if n.contains(k) { return "Times New Roman" } } }
     if f.flags & 256 != 0 { "Courier New" } else if f.flags & 512 != 0 { "Times New Roman" } else { "Arial" }
 }
 

@@ -20,6 +20,10 @@ pub struct Trace {
     end: u32
     show0: u32
     show1: u32
+    /// For a picture: its object, and whether it stands turned or mirrored.
+    picture: bool = false
+    turned: bool = false
+    obj: u64 = 0
 }
 
 /// One thing that can be taken out, and the pages it is on.
