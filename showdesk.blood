@@ -1,0 +1,1082 @@
+/// The work on slides: mouse, keys and commands, and opening and saving presentations.
+namespace writer
+
+pub const D_SIDE: u32 = 8750
+pub const D_SLIDE: u32 = 8751
+pub const D_DOUBLE: u32 = 8752
+pub const D_DROP: u32 = 8753
+pub const D_EARLIER: u32 = 8754
+pub const D_LATER: u32 = 8755
+pub const D_HIDE: u32 = 8756
+pub const D_LAYOUTS: u32 = 8757
+pub const D_GRID: u32 = 8758
+pub const D_NOTES: u32 = 8759
+pub const D_SHOW: u32 = 8760
+pub const D_SHOW_HERE: u32 = 8761
+pub const D_TEXT: u32 = 8762
+pub const D_LINE: u32 = 8763
+pub const D_ARROW: u32 = 8764
+pub const D_PICTURE: u32 = 8765
+pub const D_SLIDES_FROM: u32 = 8766
+pub const D_FRONT: u32 = 8767
+pub const D_BACK: u32 = 8768
+pub const D_RAISE: u32 = 8769
+pub const D_LOWER: u32 = 8770
+pub const D_GROUP: u32 = 8771
+pub const D_UNGROUP: u32 = 8772
+pub const D_TURN_L: u32 = 8773
+pub const D_TURN_R: u32 = 8774
+pub const D_FLIP: u32 = 8775
+pub const D_FLOP: u32 = 8776
+pub const D_TOP: u32 = 8777
+pub const D_MIDDLE: u32 = 8778
+pub const D_LOW: u32 = 8779
+pub const D_UP: u32 = 8780
+pub const D_DOWN: u32 = 8781
+pub const D_SHADE: u32 = 8782
+pub const D_WIDE: u32 = 8783
+pub const D_OLD: u32 = 8784
+pub const D_PAPER: u32 = 8785
+pub const D_GROUND_PIC: u32 = 8786
+pub const D_GROUND_ALL: u32 = 8787
+pub const D_SNAP: u32 = 8788
+pub const D_ROUND: u32 = 8789
+pub const D_SAME: u32 = 8790
+pub const D_AS_PNG: u32 = 8791
+pub const D_AS_TXT: u32 = 8792
+pub const D_NUMBER: u32 = 8793
+pub const D_FOOT: u32 = 8794
+pub const D_DATE: u32 = 8795
+pub const D_THING_OFF: u32 = 8796
+pub const D_TWIN: u32 = 8797
+pub const D_HEAD: u32 = 8798
+pub const D_TAIL: u32 = 8799
+pub const D_EDIT: u32 = 8800
+pub const D_AS_PIC: u32 = 8801
+pub const D_ABOUT: u32 = 8802
+pub const D_FIT: u32 = 8803
+pub const D_UNLINK: u32 = 8804
+pub const D_OPEN_LINK: u32 = 8805
+pub const D_ALIGN0: u32 = 8810
+pub const D_CELL0: u32 = 8820
+pub const D_ENTRY0: u32 = 8830
+pub const D_SECS0: u32 = 8840
+pub const D_WIDTH0: u32 = 8850
+pub const D_DASH0: u32 = 8860
+pub const D_CLEAR0: u32 = 8870
+pub const D_PER0: u32 = 8880
+pub const D_DESIGN0: u32 = 8900
+pub const D_NEW0: u32 = 8920
+pub const D_LAYOUT0: u32 = 8940
+pub const D_SHAPE0: u32 = 9000
+pub const D_RESHAPE0: u32 = 9050
+pub const D_FILL0: u32 = 9100
+pub const D_EDGE0: u32 = 9150
+pub const D_GROUND0: u32 = 9200
+pub const D_INK0: u32 = 9250
+pub const D_END: u32 = 9300
+/// Makes this program known to Windows for each kind of file.
+pub const W_DEFAULTS: u32 = 9310
+
+/// What a presentation can be saved as.
+pub const DECK_KINDS: [str; 2] = ["pptx", "ppsx"]
+pub fn deck_kind(x: str) -> bool { x == "pptx" || x == "ppsx" || x == "potx" || x == "pptm" || x == "ppsm" || x == "potm" || x == "ppt" || x == "pps" || x == "pot" || x == "odp" }
+/// Colours offered on this side: ten of the design, then the usual ones; the first means none.
+pub fn deck_colour(i: u64) -> u32 { if i == 0 { NO_COLOR } else if i < 11 { OF_DESIGN | (i - 1).to_u32() } else { INKS[std.num.min(i - 11, 23)] } }
+pub const SECS: [i64; 5] = [0, 3, 5, 10, 20]
+pub const RIMS: [f64; 5] = [0.75, 1.5, 3.0, 4.5, 6.0]
+pub const DASHES: [(str, str); 4] = [("solid", "Whole"), ("dash", "Dashes"), ("sysDot", "Dots"), ("dashDot", "Both")]
+pub const CLEARS: [i64; 4] = [100, 75, 50, 25]
+pub const ENTRIES: [(str, str); 4] = [("", "At once"), ("fade", "Fade"), ("push", "Push"), ("wipe", "Wipe")]
+
+// ---- Files -----------------------------------------------------------------------------------
+
+/// Whether a file is a presentation, by what is in it.
+pub fn is_deck(b: [u8], x: str) -> bool {
+    if b.len() > 4 && b[0] == 'P' && b[1] == 'K' {
+        let z = try { Zip.open(b)? } catch { BadPack {} => return deck_kind(x) }
+        for f in z.list { if f.0.contains("ppt/presentation") || f.0 == "/ppt/presentation.xml" { return true } }
+        return false
+    }
+    deck_kind(x)
+}
+
+/// Shows a presentation in place of the one there.
+pub fn App.show_deck(mut a: App, move d: Deck, path: str) needs { All } {
+    a.switch(3)
+    if !a.decks { return }
+    let p = ShowPane.new()
+    p.d = move d
+    p.on = true
+    p.path = path.clone()
+    p.kind = if ending(path) == "ppsx" { 1 } else { 0 }
+    p.saved = p.d.changes
+    // How things are shown stays as it was.
+    p.notes_on = a.sw.notes_on
+    p.snap = a.sw.snap
+    p.grid = a.sw.grid
+    p.per = a.sw.per
+    p.round = a.sw.round
+    p.clip = std.mem.replace(mut a.sw.clip, [])
+    p.clip_slides = std.mem.replace(mut a.sw.clip_slides, [])
+    p.clip_no = a.sw.clip_no
+    a.sw = move p
+    if a.sw.d.order.len() > 0 { a.sw.picks = [0u32] }
+    a.l.fonts.forget()
+    a.lay_deck()
+    a.retitle()
+    a.repaint()
+}
+
+pub fn App.open_deck(mut a: App, path: str, bytes: [u8]) needs { All } {
+    let got = read_any_deck(bytes, ending(path))
+    let .Some(d) = got else {
+        a.warn("Could not open the file", "$path\nThis is not a presentation this program can read, or it is damaged. A file locked with a password must be unlocked in the program that made it.")
+        return
+    }
+    a.show_deck(move d, path)
+    if !a.decks { return }
+    a.folder = folder_of(path)
+    a.remember(path)
+    let traps = traps_in(bytes)
+    if traps != "" { a.note = "For your safety the $traps in this file were left out" }
+    a.repaint()
+}
+
+/// Reads a presentation of any kind this program knows.
+pub fn read_any_deck(bytes: [u8], x: str) -> Option<Deck> {
+    let _ = x
+    read_deck(bytes)
+}
+
+pub fn App.save_deck(mut a: App, ask: bool) needs { All } {
+    a.end_words()
+    a.sw.out = ""
+    a.save_kind = a.sw.kind
+    let x = ending(a.sw.path)
+    // Older kinds are read but not written.
+    if ask || a.sw.path == "" || !(x == "pptx" || x == "ppsx") {
+        a.ask_name("Save as")
+        return
+    }
+    a.save_path = a.sw.path.clone()
+    a.write_deck()
+}
+
+/// Writes what was asked for to `save_path`: the presentation, a PDF, pictures or the words.
+pub fn App.write_deck(mut a: App) needs { All } {
+    let path = a.save_path.clone()
+    let out = a.sw.out.clone()
+    let show = a.save_kind == 1
+    a.close_dialog()
+    a.sw.out = ""
+    let jobs: Vec<(str, Vec<u8>)> = []
+    let n = a.sw.d.order.len()
+    if out == "png" {
+        let stem = path[..path.len() - ending(path).len() - 1].clone()
+        let list = if a.sw.task == D_AS_PIC { a.for_slides() } else { a.every_slide() }
+        for i in list {
+            let k = i.to_u64()
+            // As large as a full screen.
+            let w: i32 = 1920
+            let h = std.num.clamp(near(1920.0 * a.sw.d.h / a.sw.d.w), 1, 6000)
+            let p = a.picture_of(k, w, h, Rect { l: 0, t: 0, r: w, b: h }, 0, false, true)
+            let no = k + 1
+            let name = if list.len() == 1 { path.clone() } else { "$stem $no.png" }
+            // Files that are there already are never written over without asking.
+            let z: u32 = 2
+            while list.len() > 1 && Win.attributes(wide(name)) != 0xFFFFFFFF {
+                name = "$stem $no ($z).png"
+                z += 1
+            }
+            jobs.push((move name, write_png(p)))
+        }
+    } else if out == "pdf" { jobs.push((path.clone(), a.deck_pdf(a.every_slide()))) } else if out == "txt" {
+        let text = ""
+        for i in 0..n {
+            if text != "" { text.push("\r\n\r\n") }
+            let no = a.sw.d.number(i)
+            text.push("Slide $no\r\n")
+            text.push(a.sw.d.words_on(a.sw.d.order[i]).replace("\r\n", "\n").replace("\u{B}", "\n").replace("\n", "\r\n"))
+            let more = a.sw.d.notes_text(a.sw.d.order[i])
+            if more.trim() != "" {
+                text.push("\r\n\r\nNotes: ")
+                text.push(more.replace("\u{B}", "\n").replace("\n", "\r\n"))
+            }
+        }
+        let b: Vec<u8> = []
+        b.push_str(text)
+        jobs.push((path.clone(), move b))
+    } else { jobs.push((path.clone(), a.sw.d.save(show))) }
+    for j in jobs {
+        let ok = try {
+            std.sys.Fs.write_atomic(j.0, j.1)?
+            true
+        } catch { _ => false }
+        if !ok {
+            a.next = 0
+            a.warn("Could not save", "${j.0}\nThe file may be open in another program, or the folder may be read-only. Your presentation is still open and unchanged.")
+            return
+        }
+    }
+    if out != "" {
+        let k = jobs.len()
+        a.note = if k > 1 { "Saved $k pictures" } else { "Saved as ${base_name(path)}" }
+        a.repaint()
+        return
+    }
+    a.sw.path = path.clone()
+    a.sw.kind = if show { 1 } else { 0 }
+    a.sw.saved = a.sw.d.changes
+    a.retitle()
+    a.remember(path)
+    a.note = "Saved"
+    a.repaint()
+    let next = a.next
+    if next == C_EXIT { a.leave(next) } else if next != 0 { a.go(next) }
+}
+
+pub fn App.every_slide(a: App) -> Vec<u32> {
+    let l: Vec<u32> = []
+    for i in 0..a.sw.d.order.len().to_u32() { l.push(i) }
+    l
+}
+/// The slides a command is for: the chosen ones, or the one on show.
+pub fn App.for_slides(a: App) -> Vec<u32> {
+    let n = a.sw.d.order.len().to_u32()
+    let l: Vec<u32> = []
+    for i in a.sw.picks { if i < n { l.push(i) } }
+    if l.len() == 0 && n > 0 { l.push(a.sw.d.at.to_u32()) }
+    l.sort()
+    l.dedup()
+    l
+}
+
+/// Slides as PDF pages, a page for each.
+pub fn App.deck_pdf(mut a: App, list: [u32]) -> Vec<u8> needs { Measure } {
+    let pdf = Pdf.new(a.sw.d.w, a.sw.d.h)
+    for i in list {
+        let c = a.sw.d.order[i.to_u64()]
+        a.ready_charts(c)
+        let s = Stage { e: Easel.new(), p: move pdf, pdf: true, to: Shift.none(), no: a.sw.d.number(i.to_u64()) }
+        s.slide(mut a.sw.d, mut a.l.fonts, c)
+        pdf = std.mem.replace(mut s.p, Pdf.new(1.0, 1.0))
+        pdf.end_page()
+    }
+    pdf.finish(a.l.fonts.files)
+}
+
+// ---- Choosing --------------------------------------------------------------------------------
+
+/// After a change to the slides or what is on them.
+pub fn App.deck_after(mut a: App) needs { Win, Measure } {
+    let n = a.sw.d.order.len()
+    if a.sw.d.at >= n { a.sw.d.at = if n > 0 { n - 1 } else { 0 } }
+    let l: Vec<u32> = []
+    for i in a.sw.picks { if i.to_u64() < n { l.push(i) } }
+    a.sw.picks = move l
+    if a.sw.picks.len() == 0 && n > 0 { a.sw.picks = [a.sw.d.at.to_u32()] }
+    // Things that are gone cannot stay chosen.
+    let there = if n > 0 { a.sw.d.cards[a.card()].things() } else { [] }
+    let k: Vec<u32> = []
+    for t in a.sw.things { if there.contains(t) { k.push(t) } }
+    a.sw.things = move k
+    a.lay_deck()
+    a.retitle()
+    a.repaint()
+}
+
+/// Shows slide `i` of the order.
+pub fn App.go_slide(mut a: App, i: u64) needs { Win, Measure } {
+    if i >= a.sw.d.order.len() { return }
+    a.end_words()
+    if a.sw.d.at != i {
+        a.sw.things = []
+        a.sw.cell = 0
+        a.sw.x = 0
+        a.sw.y = 0
+        a.sw.notes_y = 0
+    }
+    a.sw.d.at = i
+    a.sw.picks = [i.to_u32()]
+    a.sw.anchor = i
+    a.lay_deck()
+    a.show_small(i)
+    a.repaint()
+}
+
+/// Chooses a small slide: alone, added with Ctrl or all up to it with Shift.
+pub fn App.pick_slide(mut a: App, i: u64, ctrl: bool, shift: bool) needs { Win, Measure } {
+    let was = a.sw.picks.clone()
+    let from = a.sw.anchor
+    a.go_slide(i)
+    if shift {
+        let l: Vec<u32> = []
+        for k in std.num.min(from, i)..std.num.max(from, i) + 1 { l.push(k.to_u32()) }
+        a.sw.picks = move l
+        a.sw.anchor = from
+    } else if ctrl {
+        let l: Vec<u32> = []
+        for k in was { if k != i.to_u32() { l.push(k) } }
+        if !was.contains(i.to_u32()) || l.len() == 0 { l.push(i.to_u32()) }
+        a.sw.picks = move l
+    }
+}
+
+/// The tag of the shape or cells that commands on text are for: the text being changed, or all text
+/// of what is chosen.
+pub fn App.texts(a: App) -> Vec<u32> {
+    if a.sw.edit != 0 { return [a.sw.edit] }
+    let l: Vec<u32> = []
+    if a.sw.d.order.len() == 0 { return l }
+    for k in a.sw.things { l.append_move(a.sw.d.cards[a.card()].t.texts_of(k)) }
+    l
+}
+
+// ---- Text ------------------------------------------------------------------------------------
+
+/// Opens the text of a shape or cell, or the notes, for changing.
+pub fn App.start_words(mut a: App, k: u32) needs { Win, Measure } {
+    if a.sw.edit == k { return }
+    a.end_words()
+    if a.sw.d.order.len() == 0 { return }
+    let c = a.card()
+    if k == NOTES {
+        a.sw.q = a.notes_prose()
+        a.sw.things = []
+    } else {
+        if a.sw.d.cards[c].t.kid(k, "txBody") is .None {
+            if !a.sw.d.cards[c].t.is(k, "sp") && !a.sw.d.cards[c].t.is(k, "tc") { return }
+            // Shapes made without room for text get it now.
+            a.sw.d.begin([c], "")
+            let p = if a.sw.d.cards[c].t.is(k, "tc") { "a" } else { "p" }
+            let _ = a.sw.d.cards[c].t.put(k, a.sw.d.cards[c].t.spot(k, "txBody", ["nvSpPr", "spPr", "style", "txBody", "tcPr", "extLst"]), "<$p:txBody><a:bodyPr rtlCol=\"0\" anchor=\"ctr\"/><a:lstStyle/><a:p><a:pPr algn=\"ctr\"/></a:p></$p:txBody>")
+        }
+        let b = a.sw.d.cards[c].t.kid(k, "txBody") ?? 0
+        a.sw.q = read_prose(a.sw.d.cards[c].t, b)
+        if a.sw.d.cards[c].t.is(k, "tc") { a.sw.cell = k }
+    }
+    a.sw.d.rest()
+    a.sw.edit = k
+    a.sw.look = .None
+    a.sw.goal = .None
+    let end = a.sw.q.last()
+    a.sw.a = end
+    a.sw.b = end
+    a.sw.strip_on = false
+    a.typing_in = .None
+    a.wake_caret()
+    a.repaint()
+}
+
+/// Closes the text. A text box with nothing in it goes away.
+pub fn App.end_words(mut a: App) {
+    let k = a.sw.edit
+    if k == 0 { return }
+    a.sw.edit = 0
+    a.sw.look = .None
+    a.sw.d.rest()
+    if k == NOTES || a.sw.d.order.len() == 0 { return }
+    let c = a.card()
+    if a.sw.q.empty() && a.sw.d.cards[c].t.flag_at_box(k) {
+        a.sw.d.begin([c], "")
+        a.sw.d.cards[c].t.cut(k)
+        let l: Vec<u32> = []
+        for q in a.sw.things { if q != k { l.push(q) } }
+        a.sw.things = move l
+    }
+}
+/// Whether a shape is only a text box.
+pub fn Wood.flag_at_box(t: Wood, k: u32) -> bool { t.attr_at(k, "nvSpPr/cNvSpPr", "txBox") == "1" }
+
+/// Writes the changed text back into the slide. Changes in a row with the same `tag` undo together.
+pub fn App.put_words(mut a: App, tag: str) needs { Win, Measure } {
+    let c = a.card()
+    let k = a.sw.edit
+    if k == 0 { return }
+    if k == NOTES {
+        let l: Vec<u64> = [c]
+        if a.sw.d.cards[c].notes is .Some(n) { l.push(n) }
+        let s = a.sw.q.plain(Mark1 {}, a.sw.q.last()).replace("\r\n", "\u{1}").replace("\n", "\u{B}").replace("\u{1}", "\n")
+        a.sw.d.begin(l, tag)
+        a.sw.d.set_notes(c, s)
+    } else {
+        let before = a.sw.d.stamp(c)
+        a.sw.d.begin([c], tag)
+        let b = a.sw.d.cards[c].t.kid(k, "txBody") ?? 0
+        if b == 0 { return }
+        a.sw.q.write(mut a.sw.d.cards[c].t, b)
+        let high = if a.sw.d.seat_of(c, k) is .Some(s) { s.h } else { 0.0 }
+        let q = a.sw.d.tints(c)
+        a.sw.d.fit_box(mut a.l.fonts, c, k, q)
+        let now = if a.sw.d.seat_of(c, k) is .Some(s) { s.h } else { 0.0 }
+        // The picture under the text is still good when only its words changed.
+        if high == now && !a.sw.d.cards[c].t.is(k, "tc") {
+            let after = a.sw.d.stamp(c)
+            if a.sw.big is .Some(z) && z.card == c && z.key / 64 == before {
+                let rest = z.key % 64
+                let old = std.mem.replace(mut a.sw.big, .None)
+                if old is .Some(s) { a.sw.big = .Some(Shown { key: after * 64 + rest, ..s }) }
+            }
+        }
+    }
+    a.sw.typed_at = Win.ticks()
+    a.sw.goal = .None
+    a.note = ""
+    a.lay_deck()
+    a.wake_caret()
+    a.see_mark()
+    a.retitle()
+    a.repaint()
+}
+
+/// Keeps the caret of the notes in their box.
+pub fn App.see_mark(mut a: App) needs { Measure } {
+    if a.sw.edit != NOTES { return }
+    let z = a.notes_set()
+    let (r, _) = z.0.f.find(a.sw.b)
+    if r >= z.0.f.rows.len() { return }
+    let v = a.notes_box()
+    let top = z.1.at(0.0, z.0.f.rows[r].top).1
+    let low = z.1.at(0.0, z.0.f.rows[r].top + z.0.f.rows[r].high).1
+    if top < (v.t + a.px(4)).to_f64() { a.sw.notes_y -= near((v.t + a.px(4)).to_f64() - top) } else if low > (v.b - a.px(4)).to_f64() { a.sw.notes_y += near(low - (v.b - a.px(4)).to_f64()) }
+    a.sw.notes_y = std.num.max(a.sw.notes_y, 0)
+}
+
+/// Types letters over the selection.
+pub fn App.type_words1(mut a: App, s: [u32]) needs { Win, Measure } {
+    let (lo, hi) = a.sw.ends()
+    let look = a.sw.look ?? a.sw.q.look_at(if lo != hi { Mark1 { p: lo.p, i: lo.i + (if lo.p == hi.p || lo.i < a.sw.q.p[lo.p].l.len() { 1 } else { 0 }) } } else { a.sw.b })
+    let at = a.sw.q.erase(lo, hi)
+    at = a.sw.q.type_in(at, s, look)
+    a.sw.a = at
+    a.sw.b = at
+    a.sw.look = .None
+    // Words are undone a few at a time.
+    if Win.ticks() - a.sw.typed_at > 1500 { a.sw.d.rest() }
+    a.put_words("type")
+}
+
+/// The place one letter or word to the left or right.
+pub fn Prose.beside(q: Prose, s: Mark1, right: bool, word: bool) -> Mark1 {
+    let at = s
+    if right {
+        if at.i >= q.p[at.p].l.len() { return if at.p + 1 < q.p.len() { Mark1 { p: at.p + 1, i: 0 } } else { at } }
+        at.i += 1
+        if !word { return at }
+        while at.i < q.p[at.p].l.len() && !gap_sign(q.p[at.p].l[at.i - 1].0) { at.i += 1 }
+        while at.i < q.p[at.p].l.len() && gap_sign(q.p[at.p].l[at.i].0) { at.i += 1 }
+        return at
+    }
+    if at.i == 0 { return if at.p > 0 { Mark1 { p: at.p - 1, i: q.p[at.p - 1].l.len() } } else { at } }
+    at.i -= 1
+    if !word { return at }
+    while at.i > 0 && gap_sign(q.p[at.p].l[at.i].0) { at.i -= 1 }
+    while at.i > 0 && !gap_sign(q.p[at.p].l[at.i - 1].0) { at.i -= 1 }
+    at
+}
+priv fn gap_sign(c: u32) -> bool { c <= 32 || c == 160 || c == ',' || c == '.' || c == ';' || c == ':' || c == '!' || c == '?' || c == '(' || c == ')' || c == '"' }
+/// The word at a place.
+pub fn Prose.word_at(q: Prose, s: Mark1) -> (Mark1, Mark1) {
+    let l = q.p[s.p].l
+    let (a, b) = (s.i, s.i)
+    while a > 0 && !gap_sign(l[a - 1].0) { a -= 1 }
+    while b < l.len() && !gap_sign(l[b].0) { b += 1 }
+    if a == b && b < l.len() { b += 1 }
+    (Mark1 { p: s.p, i: a }, Mark1 { p: s.p, i: b })
+}
+
+/// Puts the caret somewhere.
+pub fn App.set_mark(mut a: App, to: Mark1, keep: bool) needs { Win, Measure } {
+    a.sw.b = a.sw.q.held(to)
+    if !keep { a.sw.a = a.sw.b }
+    a.sw.look = .None
+    a.sw.d.rest()
+    a.wake_caret()
+    a.see_mark()
+    a.repaint()
+}
+
+/// Changes the looks of the chosen text, or of all text in what is chosen.
+pub fn App.deck_dress(mut a: App, how: Dress) needs { Win, Measure } {
+    if a.sw.edit == NOTES || a.sw.d.order.len() == 0 { return }
+    if a.sw.edit != 0 {
+        let (lo, hi) = a.sw.ends()
+        if lo == hi {
+            // For what is typed next.
+            let n = a.sw.look ?? a.sw.q.look_at(a.sw.b)
+            let made = a.sw.q.look_with(n, how)
+            a.sw.look = .Some(made)
+            if a.sw.q.p[a.sw.b.p].l.len() == 0 {
+                a.sw.q.p[a.sw.b.p].end = made
+                a.put_words("")
+                a.sw.look = .Some(made)
+            }
+            a.wake_caret()
+            a.repaint()
+            return
+        }
+        a.sw.q.dress(lo, hi, how)
+        a.put_words("")
+        return
+    }
+    a.all_texts(.Some(how.clone()), .None)
+}
+/// Changes paragraphs.
+pub fn App.deck_stance(mut a: App, how: Stance) needs { Win, Measure } {
+    if a.sw.edit == NOTES || a.sw.d.order.len() == 0 { return }
+    if a.sw.edit != 0 {
+        let (lo, hi) = a.sw.ends()
+        a.sw.q.restance(lo.p, hi.p, how)
+        a.put_words("")
+        return
+    }
+    a.all_texts(.None, .Some(how.clone()))
+}
+priv fn App.all_texts(mut a: App, dress: Option<Dress>, stance: Option<Stance>) needs { Win, Measure } {
+    let l = a.texts()
+    if l.len() == 0 {
+        a.note = "Choose a text first"
+        a.repaint()
+        return
+    }
+    let c = a.card()
+    a.sw.d.begin([c], "")
+    for k in l {
+        let .Some(b) = a.sw.d.cards[c].t.kid(k, "txBody") else { continue }
+        let p = read_prose(a.sw.d.cards[c].t, b)
+        if dress is .Some(h) {
+            let end = p.last()
+            p.dress(Mark1 {}, end, h)
+        }
+        if stance is .Some(h) {
+            let n = p.p.len()
+            p.restance(0, n, h)
+        }
+        p.write(mut a.sw.d.cards[c].t, b)
+        let q = a.sw.d.tints(c)
+        a.sw.d.fit_box(mut a.l.fonts, c, k, q)
+    }
+    a.deck_after()
+}
+
+/// How the text at the caret, or the first text of what is chosen, looks now.
+pub fn App.now_looks(mut a: App) -> Option<(Tone, Stand, u32)> needs { Measure } {
+    let l = a.texts()
+    if l.len() == 0 || l[0] == NOTES { return .None }
+    let c = a.card()
+    let q = a.sw.d.tints(c)
+    let style = a.sw.d.text_style(mut a.l.fonts, c, l[0], q)
+    let (p, n) = if a.sw.edit != 0 {
+        let (lo, hi) = a.sw.ends()
+        let at = if lo != hi && lo.i < a.sw.q.p[lo.p].l.len() { Mark1 { p: lo.p, i: lo.i + 1 } } else { a.sw.b }
+        let n = a.sw.look ?? a.sw.q.look_at(at)
+        (Prose { p: [Verse { set: a.sw.q.p[at.p].set.clone(), l: [], end: 0 }], looks: [a.sw.q.looks[n.to_u64()].clone()], fields: [] }, 0u32)
+    } else {
+        let .Some(b) = a.sw.d.cards[c].t.kid(l[0], "txBody") else { return .None }
+        let p = read_prose(a.sw.d.cards[c].t, b)
+        let n = p.look_at(Mark1 {})
+        (move p, n)
+    }
+    let v = a.sw.d.levels(style, p.p[0].set)
+    let tone = a.sw.d.tone(mut a.l.fonts, p.looks[n.to_u64()], v, style, q)
+    let st = a.sw.d.stand(p.p[0].set, v)
+    let dot: u32 = match a.sw.d.dot(p.p[0].set, v) { .None => 0, .Mark { .. } => 1, .Count { .. } => 2 }
+    .Some((tone, st, dot))
+}
+
+// ---- Things ----------------------------------------------------------------------------------
+
+/// Notes how the slide is before a change to it.
+pub fn App.deck_begin(mut a: App, tag: str) { a.sw.d.begin([a.card()], tag) }
+
+/// The thing at a place on the slide, the topmost first.
+pub fn App.thing_under(a: App, p: (f64, f64)) -> Option<u32> {
+    if a.sw.d.order.len() == 0 { return .None }
+    let c = a.card()
+    let near_by = a.px(5).to_f64() / a.deck_scale()
+    let l = a.sw.d.cards[c].things()
+    l.reverse()
+    for k in l {
+        let .Some(s) = a.sw.d.box_of(c, k) else { continue }
+        if a.sw.d.cards[c].t.is_line(k) {
+            if from_line(p, s.m.at(0.0, 0.0), s.m.at(s.w, s.h)) <= near_by { return .Some(k) }
+            continue
+        }
+        let q = s.m.back().at(p.0, p.1)
+        if q.0 >= 0.0 - near_by && q.1 >= 0.0 - near_by && q.0 <= s.w + near_by && q.1 <= s.h + near_by { return .Some(k) }
+    }
+    .None
+}
+/// How far a point is from a line.
+priv fn from_line(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let n = dx * dx + dy * dy
+    let t = if n > 0.0 { std.f64.clamp(((p.0 - a.0) * dx + (p.1 - a.1) * dy) / n, 0.0, 1.0) } else { 0.0 }
+    std.f64.hypot(p.0 - a.0 - dx * t, p.1 - a.1 - dy * t)
+}
+/// The knob of the chosen thing at a place in the window: 0 to 7 for its size, 8 to turn it.
+pub fn App.knob_at(a: App, x: i32, y: i32) -> Option<u32> {
+    if a.sw.things.len() != 1 || a.sw.d.order.len() == 0 { return .None }
+    let c = a.card()
+    let k = a.sw.things[0]
+    let .Some(s) = a.sw.d.box_of(c, k) else { return .None }
+    let m = a.to_window()
+    let g = a.px(8).to_f64()
+    let l: Vec<(f64, f64)> = if a.sw.d.cards[c].t.is_line(k) { [s.m.at(0.0, 0.0), s.m.at(s.w, s.h)] } else { a.knobs(s) }
+    let n = l.len()
+    if a.sw.d.cards[c].t.is(k, "graphicFrame") { n = 8 }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let q = m.at(l[i].0, l[i].1)
+        if std.f64.abs(q.0 - x.to_f64()) <= g && std.f64.abs(q.1 - y.to_f64()) <= g { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Where something new goes when only its size is known: the middle, a little aside of what is there.
+pub fn App.free_spot(a: App, w: f64, h: f64) -> (f64, f64) {
+    let (l, t) = ((a.sw.d.w - w) / 2.0, (a.sw.d.h - h) / 2.0)
+    let c = a.card()
+    for _ in 0..12u32 {
+        let taken = false
+        for k in a.sw.d.cards[c].things() { if a.sw.d.seat_of(c, k) is .Some(s) && std.f64.abs(s.x - l) < 4.0 && std.f64.abs(s.y - t) < 4.0 { taken = true } }
+        if !taken { break }
+        l += 14.0
+        t += 14.0
+    }
+    (l, t)
+}
+
+/// Adds a slide when there is none, so that something can be put on it.
+pub fn App.need_slide(mut a: App) needs { Win, Measure } { if a.sw.d.order.len() == 0 { a.add_slide() } }
+
+/// A new slide after the one on show, with the layout that usually follows.
+pub fn App.add_slide(mut a: App) needs { Win, Measure } {
+    a.end_words()
+    let l = a.sw.d.layouts()
+    if l.len() == 0 {
+        a.note = "This file has no layouts to make a slide from"
+        a.repaint()
+        return
+    }
+    let n = a.sw.d.order.len()
+    let on = if n == 0 { l[0] } else {
+        let here = a.sw.d.cards[a.card()].on
+        // After a title slide come slides with text.
+        if a.sw.d.cards[here].t.attr(0, "type") == "title" && l.len() > 1 { l[1] } else { here }
+    }
+    a.sw.d.begin([], "")
+    let at = if n == 0 { 0 } else { a.sw.d.at + 1 }
+    let _ = a.sw.d.new_slide(on, at)
+    a.lay_deck()
+    a.go_slide(at)
+    a.deck_after()
+}
+
+/// Puts a picture on the slide.
+pub fn App.deck_picture(mut a: App, bytes: [u8]) needs { Win, Measure } {
+    let data = picture_data(bytes)
+    let .Some(px) = image_size(data) else {
+        a.warn("Could not read that picture", "The app opens PNG, JPEG, BMP and GIF pictures.")
+        return
+    }
+    if read_picture(data) is .None {
+        a.warn("Could not read that picture", "The file is damaged.")
+        return
+    }
+    a.need_slide()
+    if a.sw.d.order.len() == 0 { return }
+    a.end_words()
+    let c = a.card()
+    if a.sw.task == D_GROUND_PIC {
+        a.sw.task = 0
+        a.deck_begin("")
+        a.sw.d.picture_ground(c, data)
+        a.deck_after()
+        return
+    }
+    let (w, h) = (px.0.to_f64() * 0.75, px.1.to_f64() * 0.75)
+    let (rw, rh) = (a.sw.d.w * 0.7, a.sw.d.h * 0.7)
+    let spot: Option<u32> = .None
+    // An empty place for a picture takes it.
+    for k in a.sw.d.cards[c].things() { if a.sw.d.cards[c].t.holder(k) is .Some(z) && z.0 == "pic" && spot is .None { spot = .Some(k) } }
+    let s = std.f64.min(1.0, std.f64.min(rw / w, rh / h))
+    let (l, t) = a.free_spot(w * s, h * s)
+    a.deck_begin("")
+    if spot is .Some(k) && a.sw.d.seat_of(c, k) is .Some(b) {
+        s = std.f64.min(b.w / w, b.h / h)
+        l = b.x + (b.w - w * s) / 2.0
+        t = b.y + (b.h - h * s) / 2.0
+        a.sw.d.cards[c].t.cut(k)
+    }
+    let k = a.sw.d.add_picture(c, data, l, t, w * s, h * s)
+    a.sw.things = [k]
+    a.deck_after()
+}
+
+/// Puts what was drawn, or a ready size of it, on the slide.
+pub fn App.place_drawn(mut a: App, kind: str, p: (f64, f64), q: (f64, f64), square: bool) needs { Win, Measure } {
+    a.need_slide()
+    if a.sw.d.order.len() == 0 { return }
+    let c = a.card()
+    let line = kind == "line" || kind == "arrow"
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1)
+    if square {
+        // Shift makes circles, squares and level lines.
+        if line { if std.f64.abs(dx) > std.f64.abs(dy) { dy = 0.0 } else { dx = 0.0 } } else {
+            let n = std.f64.max(std.f64.abs(dx), std.f64.abs(dy))
+            dx = if dx < 0.0 { -n } else { n }
+            dy = if dy < 0.0 { -n } else { n }
+        }
+    }
+    let s = Seat1 { w: std.f64.abs(dx), h: std.f64.abs(dy), x: std.f64.min(p.0, p.0 + dx), y: std.f64.min(p.1, p.1 + dy), fh: line && dx < 0.0, fv: line && dy < 0.0, m: Shift.none() }
+    a.deck_begin("")
+    let k: u32 = 0
+    if kind == "text" {
+        let w = std.f64.max(s.w, if s.w < 20.0 { 220.0 } else { 20.0 })
+        k = a.sw.d.add_text_box(c, s.x, s.y, w, 29.0)
+    } else { k = a.sw.d.add_shape(c, kind, s) }
+    a.sw.things = [k]
+    a.deck_after()
+    if kind == "text" {
+        a.start_words(k)
+        a.fresh_box()
+    }
+}
+/// Gives a new text box the height of its letters.
+priv fn App.fresh_box(mut a: App) needs { Measure } {
+    let c = a.card()
+    let q = a.sw.d.tints(c)
+    a.sw.d.fit_box(mut a.l.fonts, c, a.sw.edit, q)
+    a.sw.d.cards[c].rev += 1
+}
+/// A shape put on the slide by its button.
+pub fn App.drop_shape(mut a: App, kind: str) needs { Win, Measure } {
+    a.end_words()
+    a.need_slide()
+    if a.sw.d.order.len() == 0 { return }
+    let (w, h) = match kind { "line" | "arrow" => (200.0f64, 0.0f64), "text" => (260.0f64, 29.0f64), _ => (170.0f64, 120.0f64) }
+    let z = text_shape(kind)
+    if z { w = 120.0 }
+    let p = a.free_spot(w, h)
+    a.place_drawn(kind, p, (p.0 + w, p.1 + h), false)
+}
+priv fn text_shape(kind: str) -> bool { kind.starts_with("star") || kind == "ellipse" || kind == "octagon" || kind == "sun" || kind == "heart" || kind == "smileyFace" || kind == "donut" || kind == "plus" || kind == "diamond" }
+
+/// Copies what is chosen: words, things or slides.
+pub fn App.deck_copy(mut a: App) -> bool needs { Win, Measure } {
+    let words = ""
+    let none: Vec<Bundle1> = []
+    if a.sw.edit != 0 {
+        let (lo, hi) = a.sw.ends()
+        if lo == hi { return false }
+        a.sw.clip = move none
+        a.sw.clip_slides = []
+        a.clip_out(a.sw.q.plain(lo, hi))
+        return true
+    }
+    if a.sw.d.order.len() == 0 { return false }
+    if a.sw.things.len() > 0 && !a.sw.strip_on {
+        let b = a.sw.d.lift_things(a.card(), a.sw.things)
+        words = b.words.clone()
+        a.sw.clip = [move b]
+        a.sw.clip_slides = []
+    } else {
+        a.sw.clip = move none
+        let l: Vec<Lift> = []
+        for i in a.for_slides() {
+            let c = a.sw.d.order[i.to_u64()]
+            l.push(a.sw.d.lift(c))
+            if words != "" { words.push("\r\n") }
+            words.push(a.sw.d.words_on(c))
+        }
+        a.sw.clip_slides = move l
+    }
+    a.sw.clip_no += 1
+    if Win.open_clip(a.hwnd) == 0 { return true }
+    let _ = Win.empty_clip()
+    let raw: Vec<u8> = []
+    for c in to16(words) { raw.push_u16_le(c) }
+    if words != "" { let _ = Win.set_clip(13, global_from(raw, 2)) }
+    // A mark that says the things themselves are kept here.
+    let mark: Vec<u8> = []
+    mark.push_u32_le(a.sw.clip_no)
+    mark.push_u32_le((a.hwnd & 0xFFFFFFFF).to_u32())
+    let _ = Win.set_clip(Win.clip_format(wide("RedInk Slides")), global_from(mark, 0))
+    let _ = Win.close_clip()
+    true
+}
+pub fn App.deck_paste(mut a: App, plain: bool) needs { Win, Measure } {
+    let _ = plain
+    let mark = a.clip_data(Win.clip_format(wide("RedInk Slides")))
+    let mine = mark.len() >= 8 && mark[0].to_u32() + mark[1].to_u32() * 256 == a.sw.clip_no % 65536 && mark[4].to_u64() + mark[5].to_u64() * 256 == a.hwnd % 65536
+    if a.sw.edit != 0 {
+        let s = a.clip_words()
+        if s.len() > 0 {
+            a.sw.d.rest()
+            a.type_words1(scalars(from16(s).replace("\r\n", "\n").replace("\u{B}", "\n")))
+            a.sw.d.rest()
+        }
+        return
+    }
+    if mine && a.sw.clip_slides.len() > 0 {
+        a.sw.d.begin([], "")
+        let at = if a.sw.d.order.len() == 0 { 0 } else { a.sw.d.at + 1 }
+        let l = std.mem.replace(mut a.sw.clip_slides, [])
+        let n = l.len()
+        for k in 0..n { let _ = a.sw.d.land(l[k], at + k) }
+        a.sw.clip_slides = move l
+        a.show_slides(at, n)
+        return
+    }
+    if mine && a.sw.clip.len() > 0 {
+        a.need_slide()
+        if a.sw.d.order.len() == 0 { return }
+        let c = a.card()
+        a.deck_begin("")
+        let l = std.mem.replace(mut a.sw.clip, [])
+        let made = a.sw.d.land_things(c, l[0], 14.0)
+        a.sw.clip = move l
+        a.sw.things = move made
+        a.sw.strip_on = false
+        a.deck_after()
+        return
+    }
+    let s = a.clip_words()
+    if s.len() > 0 {
+        a.need_slide()
+        if a.sw.d.order.len() == 0 { return }
+        let text = scalars(from16(s).replace("\r\n", "\n"))
+        let p = a.free_spot(a.sw.d.w * 0.5, 40.0)
+        a.place_drawn("text", p, (p.0 + a.sw.d.w * 0.5, p.1), false)
+        a.type_words1(text)
+        let k = a.sw.edit
+        a.end_words()
+        a.sw.things = [k]
+        a.deck_after()
+        return
+    }
+    // A copied picture arrives as a bitmap without its file header.
+    let dib = a.clip_data(8)
+    if dib.len() > 40 {
+        a.sw.task = 0
+        a.place_dib(dib)
+    }
+}
+/// Shows slides that were just put in.
+pub fn App.show_slides(mut a: App, at: u64, n: u64) needs { Win, Measure } {
+    a.lay_deck()
+    a.go_slide(at)
+    let l: Vec<u32> = []
+    for i in at..at + n { l.push(i.to_u32()) }
+    a.sw.picks = move l
+    a.deck_after()
+}
+
+/// Takes out what is chosen: things, or slides.
+pub fn App.deck_delete(mut a: App) needs { Win, Measure } {
+    if a.sw.d.order.len() == 0 { return }
+    if a.sw.things.len() > 0 && !a.sw.strip_on {
+        a.end_words()
+        let c = a.card()
+        a.deck_begin("")
+        for k in a.sw.things { a.sw.d.cards[c].t.cut(k) }
+        a.sw.things = []
+        a.deck_after()
+        return
+    }
+    if a.sw.strip_on || a.sw.grid { a.drop_slides() }
+}
+pub fn App.drop_slides(mut a: App) needs { Win, Measure } {
+    a.end_words()
+    let l = a.for_slides()
+    if l.len() == 0 { return }
+    a.sw.d.begin([], "")
+    let left: Vec<u64> = []
+    for i in 0..a.sw.d.order.len() { if !l.contains(i.to_u32()) { left.push(a.sw.d.order[i]) } }
+    a.sw.d.order = move left
+    a.sw.things = []
+    let n = a.sw.d.order.len()
+    a.sw.d.at = std.num.min(l[0].to_u64(), if n > 0 { n - 1 } else { 0 })
+    a.sw.picks = []
+    a.deck_after()
+    a.show_small(a.sw.d.at)
+}
+/// Moves the chosen slides so that they stand before place `to`.
+pub fn App.move_slides(mut a: App, to: u64) needs { Win, Measure } {
+    let l = a.for_slides()
+    let (stay, go): (Vec<u64>, Vec<u64>) = ([], [])
+    let at: u64 = 0
+    for i in 0..a.sw.d.order.len() {
+        if l.contains(i.to_u32()) { go.push(a.sw.d.order[i]) } else {
+            if i < to { at += 1 }
+            stay.push(a.sw.d.order[i])
+        }
+    }
+    let n = go.len()
+    let made = stay.clone()
+    let _ = splice<u64>(mut made, at, 0, go.clone())
+    let same = true
+    for i in 0..made.len() { if made[i] != a.sw.d.order[i] { same = false } }
+    if same { return }
+    let here = a.card()
+    a.sw.d.begin([], "")
+    a.sw.d.order = move made
+    for i in 0..a.sw.d.order.len() { if a.sw.d.order[i] == here { a.sw.d.at = i } }
+    let k: Vec<u32> = []
+    for i in at..at + n { k.push(i.to_u32()) }
+    a.sw.picks = move k
+    a.deck_after()
+    a.show_small(a.sw.d.at)
+}
+
+/// Puts slides of another file after the one on show.
+priv fn App.slides_from(mut a: App, path: str) needs { All } {
+    let .Some(bytes) = a.fetch_file(path) else { return }
+    let .Some(o) = read_any_deck(bytes, ending(path)) else {
+        a.warn("Could not read the file", "$path\nChoose a presentation.")
+        return
+    }
+    let n = o.order.len()
+    if n == 0 { return }
+    a.sw.d.begin([], "")
+    let at = if a.sw.d.order.len() == 0 { 0 } else { a.sw.d.at + 1 }
+    for k in 0..n {
+        let l = o.lift(o.order[k])
+        let _ = a.sw.d.land(l, at + k)
+    }
+    a.show_slides(at, n)
+    a.note = if n == 1 { "1 slide came in, in the design of this presentation" } else { "$n slides came in, in the design of this presentation" }
+}
+
+/// A file was chosen for a command on this side.
+pub fn App.deck_file(mut a: App, path: str) needs { All } {
+    let task = a.sw.task
+    a.sw.task = 0
+    if task == D_SLIDES_FROM { a.slides_from(path) }
+}
+
+// ---- Finding ---------------------------------------------------------------------------------
+
+/// All places a word is found on a slide: the text's tag, from and to.
+priv fn App.hits(a: App, c: u64, what: [u32]) -> Vec<(u32, Mark1, Mark1)> {
+    let o: Vec<(u32, Mark1, Mark1)> = []
+    if what.len() == 0 { return o }
+    for k in a.sw.d.cards[c].things() { for x in a.sw.d.cards[c].t.texts_of(k) {
+        let .Some(b) = a.sw.d.cards[c].t.kid(x, "txBody") else { continue }
+        let q = read_prose(a.sw.d.cards[c].t, b)
+        for p in 0..q.p.len() {
+            let l = q.p[p].l
+            let i: u64 = 0
+            while i + what.len() <= l.len() {
+                let same = true
+                for j in 0..what.len() { if same && (if a.match_case { l[i + j].0 != what[j] } else { fold32(l[i + j].0) != fold32(what[j]) }) { same = false } }
+                if same {
+                    o.push((x, Mark1 { p, i }, Mark1 { p, i: i + what.len() }))
+                    i += what.len()
+                } else { i += 1 }
+            }
+        }
+    } }
+    o
+}
+priv fn fold32(c: u32) -> u32 { if c < 65536 { fold(c.to_u16()).to_u32() } else { c } }
+
+pub fn App.deck_find(mut a: App, back: bool) needs { Win, Measure } {
+    let what = scalars(from16(a.fields[F_FIND.to_u64()].t))
+    if what.len() == 0 {
+        a.open_find()
+        return
+    }
+    let n = a.sw.d.order.len()
+    if n == 0 { return }
+    let here = a.sw.d.at
+    // Where the last one was, to go on from there.
+    let mine = a.hits(a.card(), what)
+    let at: Option<u64> = .None
+    if a.sw.edit != 0 && a.sw.edit != NOTES {
+        let (lo, _) = a.sw.ends()
+        for i in 0..mine.len() { if mine[i].0 == a.sw.edit && mine[i].1 == lo { at = .Some(i) } }
+    }
+    let next: Option<u64> = if at is .Some(i) { if back { if i > 0 { .Some(i - 1) } else { .None } } else if i + 1 < mine.len() { .Some(i + 1) } else { .None } } else if mine.len() > 0 { .Some(if back { mine.len() - 1 } else { 0 }) } else { .None }
+    if next is .Some(i) {
+        a.show_hit(mine[i])
+        return
+    }
+    for z in 1..n + 1 {
+        let s = if back { (here + n - z) % n } else { (here + z) % n }
+        let l = a.hits(a.sw.d.order[s], what)
+        if l.len() == 0 { continue }
+        a.go_slide(s)
+        a.show_hit(l[if back { l.len() - 1 } else { 0 }])
+        return
+    }
+    a.note = "Not found"
+    a.repaint()
+}
+priv fn App.show_hit(mut a: App, h: (u32, Mark1, Mark1)) needs { Win, Measure } {
+    a.end_words()
+    let c = a.card()
+    for k in a.sw.d.cards[c].things() { if a.sw.d.cards[c].t.texts_of(k).contains(h.0) { a.sw.things = [k] } }
+    let field = a.typing_in
+    a.start_words(h.0)
+    a.typing_in = field
+    a.sw.a = h.1
+    a.sw.b = h.2
+    a.note = ""
+    a.repaint()
+}
+pub fn App.deck_replace(mut a: App) needs { Win, Measure } {
+    let what = scalars(from16(a.fields[F_FIND.to_u64()].t))
+    if what.len() == 0 { return }
+    let did = false
+    if a.sw.edit != 0 && a.sw.edit != NOTES {
+        let (lo, hi) = a.sw.ends()
+        for h in a.hits(a.card(), what) { if h.0 == a.sw.edit && h.1 == lo && h.2 == hi && !did {
+            a.sw.d.rest()
+            a.type_words1(scalars(from16(a.fields[F_WITH.to_u64()].t)))
+            a.sw.d.rest()
+            did = true
+        } }
+    }
+    a.deck_find(false)
+    if did && a.note == "Not found" { a.note = "Replaced. There are no more" }
+}
+pub fn App.deck_replace_all(mut a: App) needs { Win, Measure } {
+    let what = scalars(from16(a.fields[F_FIND.to_u64()].t))
+    let with = scalars(from16(a.fields[F_WITH.to_u64()].t))
+    a.end_words()
+    let n: u64 = 0
+    let cards: Vec<u64> = []
+    for c in a.sw.d.order { if a.hits(c, what).len() > 0 { cards.push(c) } }
+    if cards.len() > 0 { a.sw.d.begin(cards, "") }
+    for c in cards {
+        let l = a.hits(c, what)
+        l.reverse()
+        n += l.len()
+        for h in l {
+            let b = a.sw.d.cards[c].t.kid(h.0, "txBody") ?? 0
+            let q = read_prose(a.sw.d.cards[c].t, b)
+            let look = q.look_at(h.2)
+            let at = q.erase(h.1, h.2)
+            let _ = q.type_in(at, with, look)
+            q.write(mut a.sw.d.cards[c].t, b)
+        }
+    }
+    a.deck_after()
+    a.note = if n == 0 { "Not found" } else if n == 1 { "Replaced 1 match" } else { "Replaced $n matches" }
+    a.repaint()
+}
+pub fn App.deck_count(mut a: App) needs { Win } {
+    let what = scalars(from16(a.fields[F_FIND.to_u64()].t))
+    let (n, s) = (0u64, 0u64)
+    for c in a.sw.d.order {
+        let k = a.hits(c, what).len()
+        n += k
+        if k > 0 { s += 1 }
+    }
+    a.note = if n == 0 { "Not found" } else { "Found $n times on $s ${if s == 1 { "slide" } else { "slides" }}" }
+    a.repaint()
+}

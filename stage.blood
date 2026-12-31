@@ -152,7 +152,7 @@ pub fn Stage.paint(mut s: Stage, mut d: Deck, l: [(f64, f64, f64, f64)], o: Dye,
     let q = cover(l, false, false, Rect { l: 0, t: 0, r: s.e.w, b: s.e.h })
     s.e.paint(q.q, q.m, p, 1.0, s.brush())
 }
-priv fn Stage.brush(s: Stage) -> Brush { Brush { m: s.to, clip: Rect { l: 0, t: 0, r: s.e.w, b: s.e.h } } }
+pub fn Stage.brush(s: Stage) -> Brush { Brush { m: s.to, clip: Rect { l: 0, t: 0, r: s.e.w, b: s.e.h } } }
 
 /// Lighter for `tone` above 0, darker below, in hundredths.
 priv fn toned(c: u32, tone: i32) -> u32 { if tone == 0 { c } else if tone > 0 { mix(c, 0xFFFFFF, tone.to_u32() * 256 / 100) } else { mix(c, 0, (-tone).to_u32() * 256 / 100) } }
@@ -571,7 +571,7 @@ pub fn Stage.write(mut s: Stage, mut fonts: Fonts, f: Flowed, q: Prose, m: Shift
 }
 
 /// A bar along the text.
-priv fn Stage.strip(mut s: Stage, mut cv: Canvas, l: f64, t: f64, r: f64, b: f64, colour: u32, alpha: f64, m: Shift) {
+pub fn Stage.strip(mut s: Stage, mut cv: Canvas, l: f64, t: f64, r: f64, b: f64, colour: u32, alpha: f64, m: Shift) {
     let (p, q, u, v) = (m.at(l, t), m.at(r, t), m.at(r, b), m.at(l, b))
     let lines: Vec<(f64, f64, f64, f64)> = [(p.0, p.1, q.0, q.1), (q.0, q.1, u.0, u.1), (u.0, u.1, v.0, v.1), (v.0, v.1, p.0, p.1)]
     if s.pdf {

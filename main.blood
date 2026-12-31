@@ -69,6 +69,10 @@ priv fn App.field_hit(a: App, q: Rect, i: u64, x: i32) -> u64 needs { Measure } 
 
 priv fn App.mouse_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
     a.tip_on = false
+    if a.sw.live {
+        a.live_down(x, y)
+        return
+    }
     a.count_click(x, y)
     if a.control_at(x, y) is .Some(c) {
         if c.id == C_SLIDER {
@@ -108,6 +112,10 @@ priv fn App.mouse_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
     }
     if a.pdfs {
         a.pane_down(x, y, shift)
+        return
+    }
+    if a.decks {
+        a.deck_down(x, y, shift)
         return
     }
     if a.cells {
@@ -190,6 +198,10 @@ priv fn App.pic_under(mut a: App, at: Pos, x: i32) -> Option<Sel> needs { Win, M
 }
 
 priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
+    if a.sw.live {
+        a.live_move(x, y)
+        return
+    }
     if x == a.mouse.x && y == a.mouse.y { return }
     a.mouse = Point { x, y }
     match a.drag {
@@ -205,7 +217,17 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
             a.pane_move(x, y)
             return
         }
+        .Show => {
+            a.deck_move(x, y)
+            return
+        }
         .Scroll => {
+            if a.decks {
+                let v = a.strip_box()
+                let room = std.num.max(v.h() - a.deck_thumb().1, 1)
+                a.scroll_strip(((y - v.t - a.grab).to_i64() * (a.sw.full - v.h()).to_i64() / room.to_i64()).to_i32())
+                return
+            }
             if a.pdfs {
                 let v = a.pane_box()
                 let room = std.num.max(v.h() - a.pane_thumb().1, 1)
@@ -274,7 +296,7 @@ priv fn App.mouse_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
         a.repaint()
     }
     if a.pdfs && a.pf.on && a.pf.hand == Hand.Edit { a.repaint() }
-    let hot = if a.cells || a.pdfs { Grip {} } else { a.edge_at(x, y) }
+    let hot = if a.cells || a.pdfs || a.decks { Grip {} } else { a.edge_at(x, y) }
     let near_edge = a.on_side_edge(x, y)
     if near_edge != a.by_edge {
         a.by_edge = near_edge
@@ -314,6 +336,7 @@ priv fn App.mouse_up(mut a: App) needs { All } {
     let _ = Win.kill_timer(a.hwnd, 3)
     if was == Drag.Sheet { a.sheet_drop() }
     if was == Drag.Paper { a.pane_up() }
+    if was == Drag.Show && !a.sw.live { a.deck_up() }
     if was == Drag.Side {
         a.save_settings()
         a.repaint()
@@ -331,6 +354,11 @@ priv fn App.mouse_up(mut a: App) needs { All } {
 priv fn App.context_menu(mut a: App, x: i32, y: i32) needs { All } {
     a.menu_open = false
     if a.dialog.ask != Ask.None { return }
+    if a.decks {
+        a.deck_context(x, y)
+        a.repaint()
+        return
+    }
     if a.pdfs {
         a.pane_context(x, y)
         a.repaint()
@@ -485,6 +513,7 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
     let shift = Win.key(0x10) < 0
     let alt = Win.key(0x12) < 0
     let ctrl = Win.key(0x11) < 0 && !alt
+    if a.sw.live && !(alt && vk == 0x73) { return a.live_key(vk) }
     if vk == 0x1B && a.drag == Drag.Edge {
         // Puts the edge back where it was.
         a.drag = .None
@@ -514,8 +543,8 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
         if vk == 0x1B { return true }
     }
     if vk == 0x09 && ctrl && a.dialog.ask == Ask.None {
-        // From documents to sheets to PDF files and round again.
-        a.run(match a.side_no() { 0 => if shift { P_SIDE } else { S_EXCEL }, 1 => if shift { S_WORD } else { P_SIDE }, _ => if shift { S_EXCEL } else { S_WORD } })
+        // From documents to sheets to PDF files to slides and round again.
+        a.run([S_WORD, S_EXCEL, P_SIDE, D_SIDE][((a.side_no() + (if shift { 3 } else { 1 })) % 4).to_u64()])
         return true
     }
     if a.typing_in is .Some(f) { return a.field_key(f, vk) }
@@ -528,6 +557,7 @@ priv fn App.key_down(mut a: App, vk: u32) -> bool needs { All } {
         return true
     }
     if a.pdfs { return a.pane_key(vk, shift, ctrl, alt) }
+    if a.decks { return a.deck_key(vk, shift, ctrl, alt) }
     if a.cells { return a.sheet_key(vk, shift, ctrl, alt) }
     let at = a.d.sel.b
     let lo = a.d.sel.lo()
@@ -687,6 +717,10 @@ priv fn App.typed(mut a: App, c: u16) needs { Win, Measure } {
     }
     if a.dialog.ask != Ask.None { return }
     if a.pdfs { return }
+    if a.decks {
+        a.deck_typed(c)
+        return
+    }
     if a.cells {
         a.sheet_typed(c)
         return
@@ -704,6 +738,7 @@ priv fn App.typed(mut a: App, c: u16) needs { Win, Measure } {
 priv fn App.frame_part(mut a: App, l: i64) -> i64 needs { Win } {
     let p = Point { x: (l & 0xFFFF).to_u16().to_i16().to_i32(), y: ((l >> 16) & 0xFFFF).to_u16().to_i16().to_i32() }
     let _ = Win.to_client(a.hwnd, mut p)
+    if a.sw.live { return 1 }
     if !a.zoomed {
         let g = a.px(6)
         let left = p.x < g
@@ -711,7 +746,7 @@ priv fn App.frame_part(mut a: App, l: i64) -> i64 needs { Win } {
         if p.y < a.px(3) { return if left { 13 } else if right { 14 } else { 12 } }
         if p.y >= a.h - g { return if left { 16 } else if right { 17 } else { 15 } }
         if left { return 10 }
-        if right && !((a.cells || a.pdfs || a.thumb().1 > 0) && p.x < a.w - 2) { return 11 }
+        if right && !((a.cells || a.pdfs || a.decks || a.thumb().1 > 0) && p.x < a.w - 2) { return 11 }
     }
     // The empty part of the band moves the window.
     if p.y >= 0 && p.y < a.top() && !a.menu_open && a.dialog.ask == Ask.None && a.control_at(p.x, p.y) is .None { return 2 }
@@ -735,7 +770,7 @@ priv fn App.timer(mut a: App, id: u64) needs { All } {
             let p = Point {}
             let _ = Win.cursor_pos(mut p)
             let _ = Win.to_client(a.hwnd, mut p)
-            if a.pdfs { if a.drag != Drag.Paper || (p.y >= a.top() + a.px(12) && p.y <= a.bottom() - a.px(12)) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.pane_move(p.x, p.y) } } else if a.cells { if a.drag != Drag.Sheet || a.cells_box().has(p.x, p.y) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.sheet_drag(p.x, p.y) } } else if a.drag == Drag.None || (p.y >= a.low() && p.y <= a.bottom()) { let _ = Win.kill_timer(a.hwnd, 3) } else {
+            if a.decks { if a.drag != Drag.Show || a.sw.act != Grab.Slides || (p.y >= a.top() + a.px(16) && p.y <= a.bottom() - a.px(16)) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.deck_move(p.x, p.y) } } else if a.pdfs { if a.drag != Drag.Paper || (p.y >= a.top() + a.px(12) && p.y <= a.bottom() - a.px(12)) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.pane_move(p.x, p.y) } } else if a.cells { if a.drag != Drag.Sheet || a.cells_box().has(p.x, p.y) { let _ = Win.kill_timer(a.hwnd, 3) } else { a.sheet_drag(p.x, p.y) } } else if a.drag == Drag.None || (p.y >= a.low() && p.y <= a.bottom()) { let _ = Win.kill_timer(a.hwnd, 3) } else {
                 a.mouse.x = -1
                 a.mouse_move(p.x, p.y)
             }
@@ -757,7 +792,11 @@ priv fn App.timer(mut a: App, id: u64) needs { All } {
                 a.save(false)
                 a.note = "Saved by itself"
             }
-            if !a.cells && !a.pdfs && a.autosave && a.d.dirty && a.path != "" && !a.d.lossy && a.dialog.ask == Ask.None && a.format != Format.Csv && a.format != Format.Md && !older_word(a.path) && !(a.format == Format.Txt && a.has_formatting()) {
+            if a.decks && a.autosave && a.sw.dirty() && a.sw.path != "" && a.sw.edit == 0 && !a.sw.live && a.drag == Drag.None && a.dialog.ask == Ask.None && (ending(a.sw.path) == "pptx" || ending(a.sw.path) == "ppsx") {
+                a.save(false)
+                a.note = "Saved by itself"
+            }
+            if !a.cells && !a.pdfs && !a.decks && a.autosave && a.d.dirty && a.path != "" && !a.d.lossy && a.dialog.ask == Ask.None && a.format != Format.Csv && a.format != Format.Md && !older_word(a.path) && !(a.format == Format.Txt && a.has_formatting()) {
                 a.save(false)
                 a.note = "Saved by itself"
             }
@@ -769,6 +808,7 @@ priv fn App.timer(mut a: App, id: u64) needs { All } {
                 a.repaint()
             }
         }
+        9 => a.live_timer()
         8 => {
             // Pages that were not drawn yet.
             let _ = Win.kill_timer(a.hwnd, 8)
@@ -813,13 +853,17 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
                 a.w = x
                 a.h = y
                 if a.pdfs { a.lay_pane() }
+                if a.decks { a.lay_deck() }
                 a.clamp_scroll()
             }
             a.repaint()
         }
         0x0007 | 0x0008 => a.repaint()
-        0x0010 => a.leave(C_EXIT)
-        0x0011 => return .Some(if a.d.dirty || a.k.w.dirty || a.pf.dirty() { 0 } else { 1 })
+        0x0010 => {
+            a.stop_show()
+            a.leave(C_EXIT)
+        }
+        0x0011 => return .Some(if a.d.dirty || a.k.w.dirty || a.pf.dirty() || a.sw.dirty() { 0 } else { 1 })
         0x0100 | 0x0104 => { if !a.key_down(w.to_u32()) { return .None } }
         0x0102 => { if w < 65536 { a.typed(w.to_u16()) } }
         0x0111 => a.run((w & 0xFFFF).to_u32())
@@ -828,7 +872,7 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
             let turn = ((w >> 16) & 0xFFFF).to_u16().to_i16().to_i32()
             let p = Point { x, y }
             let _ = Win.to_client(a.hwnd, mut p)
-            if a.dialog.ask == Ask.Files {
+            if a.sw.live { a.step_show(if turn > 0 { -1 } else { 1 }) } else if a.dialog.ask == Ask.Files {
                 let most = std.num.max(a.files.len().to_i32() - a.file_rows().to_i32(), 0)
                 a.file_top = std.num.clamp(a.file_top.to_i32() - turn / 40, 0, most).to_u64()
                 a.repaint()
@@ -836,7 +880,7 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
                 let room = a.panel_room()
                 a.panel_y = std.num.clamp(a.panel_y - turn * a.px(60) / 120, 0, room)
                 a.repaint()
-            } else if w & 8 != 0 { a.run(if turn > 0 { C_ZOOM_IN } else { C_ZOOM_OUT }) } else if a.pdfs {
+            } else if w & 8 != 0 { a.run(if turn > 0 { C_ZOOM_IN } else { C_ZOOM_OUT }) } else if a.decks { a.deck_wheel(p.x, turn, w & 4 != 0) } else if a.pdfs {
                 let d = turn * a.px(110) / 120
                 if w & 4 != 0 { a.scroll_pane(a.pf.x - d, a.pf.y) } else { a.scroll_pane(a.pf.x, a.pf.y - d) }
             } else if a.cells {
@@ -849,7 +893,7 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
         }
         0x020E => {
             let turn = ((w >> 16) & 0xFFFF).to_u16().to_i16().to_i32()
-            if a.dialog.ask != Ask.None {} else if a.pdfs { a.scroll_pane(a.pf.x + turn * a.px(60) / 120, a.pf.y) } else if a.cells { a.scroll_sheet(a.k.x + (turn * a.px(80) / 120).to_f64(), a.k.y) } else {
+            if a.dialog.ask != Ask.None {} else if a.decks { if !a.sw.fit { a.deck_wheel(a.w, -turn, true) } } else if a.pdfs { a.scroll_pane(a.pf.x + turn * a.px(60) / 120, a.pf.y) } else if a.cells { a.scroll_sheet(a.k.x + (turn * a.px(80) / 120).to_f64(), a.k.y) } else {
                 a.sx += turn * a.px(60) / 120
                 a.settle()
             }
@@ -867,11 +911,15 @@ priv fn App.message(mut a: App, msg: u32, w: u64, l: i64) -> Option<i64> needs {
             let p = Point {}
             let _ = Win.cursor_pos(mut p)
             let _ = Win.to_client(a.hwnd, mut p)
+            if a.sw.live {
+                let _ = Win.set_cursor(if a.live_cursor() == 0 { 0 } else { Win.load_cursor(0, a.live_cursor()) })
+                return .Some(1)
+            }
             let free = a.dialog.ask == Ask.None && !a.menu_open
             let c = a.control_at(p.x, p.y)
             let field = c is .Some(q) && q.kind == Kind.Field
-            let edge = if a.cells || a.pdfs { Edge.None } else { a.edge_at(p.x, p.y).edge }
-            let shape: u64 = if a.drag == Drag.Side || (free && c is .None && a.on_side_edge(p.x, p.y)) { 32644 } else if a.pdfs { if free && c is .None { a.pane_cursor(p.x, p.y) } else if field { 32513 } else if c is .Some(_) { 32649 } else { 32512 } } else if a.cells { if free && c is .None { a.sheet_cursor(p.x, p.y) } else if field { 32513 } else if c is .Some(_) { 32649 } else { 32512 } } else if free && c is .None && edge != Edge.None { if edge.across() { 32644 } else { 32645 } } else if free && a.on_handle(p.x, p.y) { 32642 } else if field || (free && c is .None && a.in_text(p.x, p.y)) { 32513 } else if c is .Some(_) { 32649 } else { 32512 }
+            let edge = if a.cells || a.pdfs || a.decks { Edge.None } else { a.edge_at(p.x, p.y).edge }
+            let shape: u64 = if a.drag == Drag.Side || (free && c is .None && a.on_side_edge(p.x, p.y)) { 32644 } else if a.decks { if free && c is .None { a.deck_cursor(p.x, p.y) } else if field { 32513 } else if c is .Some(_) { 32649 } else { 32512 } } else if a.pdfs { if free && c is .None { a.pane_cursor(p.x, p.y) } else if field { 32513 } else if c is .Some(_) { 32649 } else { 32512 } } else if a.cells { if free && c is .None { a.sheet_cursor(p.x, p.y) } else if field { 32513 } else if c is .Some(_) { 32649 } else { 32512 } } else if free && c is .None && edge != Edge.None { if edge.across() { 32644 } else { 32645 } } else if free && a.on_handle(p.x, p.y) { 32642 } else if field || (free && c is .None && a.in_text(p.x, p.y)) { 32513 } else if c is .Some(_) { 32649 } else { 32512 }
             let _ = Win.set_cursor(Win.load_cursor(0, shape))
             return .Some(1)
         }
@@ -962,7 +1010,7 @@ priv fn start() -> u8 needs { All } {
     if hwnd == 0 { return 1 }
     let fields: Vec<Input> = []
     for _ in 0..24u32 { fields.push(Input { t: [] }) }
-    let a = App { hwnd, d: Doc.blank(), l: Layout.new(), cv: Canvas { px: [] }, pdf: Pdf.new(1.0, 1.0), menu: Menu { items: [] }, dialog: Dialog.none(), pf: PdfPane.new(), fields: move fields, icons: [], pics: [], decoded: [], sized: [], speller: Speller.new(DICT), fixes: [], places: [], files: [], recent: [], learned: [], printers: [], k: Board.of(calc.Work.of(calc.Book.new())) }
+    let a = App { hwnd, d: Doc.blank(), l: Layout.new(), cv: Canvas { px: [] }, pdf: Pdf.new(1.0, 1.0), menu: Menu { items: [] }, dialog: Dialog.none(), pf: PdfPane.new(), sw: ShowPane.new(), fields: move fields, icons: [], pics: [], decoded: [], sized: [], speller: Speller.new(DICT), fixes: [], places: [], files: [], recent: [], learned: [], printers: [], k: Board.of(calc.Work.of(calc.Book.new())) }
     a.dpi = Win.dpi(hwnd).to_i32()
     // The same smoothing of letters as the rest of Windows.
     let ask = Rect {}
@@ -992,6 +1040,13 @@ priv fn start() -> u8 needs { All } {
         a.cells = false
         a.tab = 1
         a.lay_pane()
+    }
+    if a.decks {
+        a.cells = false
+        a.pdfs = false
+        a.tab = a.tabs[3]
+        a.first_deck()
+        a.retitle()
     }
     if a.cells { a.after() }
     let raw = std.hot.box_new<App>(move a)
@@ -1024,6 +1079,11 @@ pub fn App.set_side(mut a: App, n: i32) needs { Win, Measure } {
     a.side = to
     if a.icons.len() > 400 { a.icons = [] }
     a.panel_y = std.num.min(a.panel_y, a.panel_room())
+    if a.decks {
+        a.lay_deck()
+        a.repaint()
+        return
+    }
     if a.pdfs {
         a.lay_pane()
         a.repaint()

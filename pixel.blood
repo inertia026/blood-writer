@@ -2,7 +2,7 @@
 /// Colours are 0xRRGGBB. Everything the app shows is made here; Windows only copies the result.
 namespace writer
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Eq)
 pub struct Rect { l: i32 = 0, t: i32 = 0, r: i32 = 0, b: i32 = 0 }
 
 pub fn Rect.has(q: Rect, x: i32, y: i32) -> bool { x >= q.l && x < q.r && y >= q.t && y < q.b }

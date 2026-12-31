@@ -487,8 +487,8 @@ pub fn App.print_pages(mut a: App, printer: str, pages: Vec<u32>, copies: i32, s
         a.k.w.c.now = clock()
         a.k.w.ready_rules(mut a.k.rules)
     }
-    let flat = if a.pdfs { a.pane_paper(pages[0].to_u64()) } else { Page { w: near(sheet.w * 20.0).to_u32(), h: near(sheet.h * 20.0).to_u32(), ..a.d.sheet(0) } }
-    let now = if cells || a.pdfs { flat } else { a.d.sheet(a.l.sheet(pages[0].to_i32()).sect) }
+    let flat = if a.decks { a.deck_page() } else if a.pdfs { a.pane_paper(pages[0].to_u64()) } else { Page { w: near(sheet.w * 20.0).to_u32(), h: near(sheet.h * 20.0).to_u32(), ..a.d.sheet(0) } }
+    let now = if cells || a.pdfs || a.decks { flat } else { a.d.sheet(a.l.sheet(pages[0].to_i32()).sect) }
     now.ask_paper(mut mode)
     let dc = Win.printer_dc(wide("WINSPOOL"), who, 0, mode)
     if dc == 0 { return false }
@@ -502,8 +502,8 @@ pub fn App.print_pages(mut a: App, printer: str, pages: Vec<u32>, copies: i32, s
     for _ in 0..copies {
         for k in pages {
             let g = k.to_i32()
-            let s = if cells || a.pdfs { a.l.sheet(0) } else { a.l.sheet(g) }
-            let q = if a.pdfs { a.pane_paper(k.to_u64()) } else if cells { flat } else { a.d.sheet(s.sect) }
+            let s = if cells || a.pdfs || a.decks { a.l.sheet(0) } else { a.l.sheet(g) }
+            let q = if a.pdfs { a.pane_paper(k.to_u64()) } else if cells || a.decks { flat } else { a.d.sheet(s.sect) }
             let w = near(q.w.to_f64() * sc)
             let h = near(q.h.to_f64() * sc)
             if ok && q != now {
@@ -516,11 +516,11 @@ pub fn App.print_pages(mut a: App, printer: str, pages: Vec<u32>, copies: i32, s
                 ok = false
                 break
             }
-            a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, if cells || a.pdfs { 0xFFFFFF } else { q.paper })
+            a.cv.fill(Rect { l: 0, t: 0, r: w, b: h }, if cells || a.pdfs || a.decks { 0xFFFFFF } else { q.paper })
             if a.pdfs {
                 let p = a.pf.f.draw(mut a.l.fonts, k.to_u64(), w, h)
                 a.cv.picture(0, 0, p)
-            } else if cells { a.sheet_page(sheet, g.to_u64(), sc * 20.0) } else { a.draw_pages(View { sc, ox: -s.x.to_f64() * sc, oy: -s.y.to_f64() * sc, clean: true }, s.y, s.y + q.h.to_i32()) }
+            } else if a.decks { a.draw_deck_sheet(k.to_u64(), sc * 20.0) } else if cells { a.sheet_page(sheet, g.to_u64(), sc * 20.0) } else { a.draw_pages(View { sc, ox: -s.x.to_f64() * sc, oy: -s.y.to_f64() * sc, clean: true }, s.y, s.y + q.h.to_i32()) }
             let _ = Win.print_pixels(dc, -Win.caps(dc, 112), -Win.caps(dc, 113), near(q.w.to_f64() * grow), near(q.h.to_f64() * grow), 0, 0, w, h, a.cv.px, BitmapInfo { w, h: -h }, 0, 0x00CC0020)
             let _ = Win.end_page(dc)
         }

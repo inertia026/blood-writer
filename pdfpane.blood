@@ -601,7 +601,7 @@ pub fn App.dragged(a: App, q: Patch) -> (f64, f64, f64, f64) {
 }
 
 /// A slanting line in the window.
-priv fn App.slant(mut a: App, p: (f64, f64), q: (f64, f64), wide: f64, colour: u32) {
+pub fn App.slant(mut a: App, p: (f64, f64), q: (f64, f64), wide: f64, colour: u32) {
     let (dx, dy) = (q.0 - p.0, q.1 - p.1)
     let n = std.num.max(near(std.f64.hypot(dx, dy)), 1)
     let w = std.num.max(near(wide), 1)

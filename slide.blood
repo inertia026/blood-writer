@@ -736,7 +736,7 @@ pub fn Deck.land_things(mut d: Deck, c: u64, b: Bundle1, by: f64) -> Vec<u32> {
     }
     o
 }
-priv fn Wood.new_ties(mut t: Wood, k: u32, ids: [(str, str)]) {
+pub fn Wood.new_ties(mut t: Wood, k: u32, ids: [(str, str)]) {
     for i in 0..t.n[k.to_u64()].attrs.len() {
         if !t.n[k.to_u64()].attrs[i].0.starts_with("r:") { continue }
         for q in ids { if q.0 == t.n[k.to_u64()].attrs[i].1 {

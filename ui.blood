@@ -3,7 +3,7 @@
 namespace writer
 
 @derive(Copy, Eq)
-pub enum Kind { Head, Icon, Row, Box, Go, Button, Swatch, Theme, Letter, Side, Cell, Field, File, Tab, Tool, Cap, Item, Line, Slider, Say, Style }
+pub enum Kind { Head, Icon, Row, Box, Go, Button, Swatch, Theme, Letter, Side, Cell, Field, File, Tab, Tool, Cap, Item, Line, Slider, Say, Style, Shape, Design }
 
 pub struct Ctl {
     id: u32
@@ -95,6 +95,10 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
     let s = Shelf { dpi: a.side_dpi(), x: a.sp(14), y: a.top() + a.sp(52) - a.panel_y, w: a.sp(PANEL - 28), out: [] }
     if a.pdfs {
         a.pane_panel(mut s)
+        return s.out
+    }
+    if a.decks {
+        a.deck_panel(mut s)
         return s.out
     }
     if a.cells {
@@ -256,7 +260,7 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
 
 pub fn App.recent_list(a: App, mut s: Shelf) {
     let list: Vec<(u32, u64, str)> = []
-    for i in 0..a.recent.len() { if side_of(ending(a.recent[i])) == a.side_no() { list.push((C_RECENT0 + i.to_u32(), [I_TEXT, I_SHEET, I_PDF][a.side_no().to_u64()], base_name(a.recent[i]))) } }
+    for i in 0..a.recent.len() { if side_of(ending(a.recent[i])) == a.side_no() { list.push((C_RECENT0 + i.to_u32(), [I_TEXT, I_SHEET, I_PDF, I_LANDSCAPE][a.side_no().to_u64()], base_name(a.recent[i]))) } }
     if list.len() == 0 { return }
     s.head("Recent files")
     s.grid(.File, 1, 28, list)
@@ -278,19 +282,19 @@ pub fn App.frame_controls(a: App) -> Vec<Ctl> {
         for i in 0..3i32 { out.push(Ctl { id: C_CLOSE - i.to_u32(), q: Rect { l: a.w - w * (i + 1), t: 0, r: a.w - w * i, b: if high > 0 { high } else { a.px(TITLE) } }, kind: .Cap, icon: if i == 0 { I_CLOSE } else if i == 2 { I_MIN } else if a.zoomed { I_RESTORE } else { I_MAX } }) }
     }
     if a.focus_mode { return out }
-    // Word, Excel or PDF, first of all and at the same place on every side.
-    for i in 0..3i32 { out.push(Ctl { id: if i == 0 { S_WORD } else if i == 1 { S_EXCEL } else { P_SIDE }, q: Rect { l: a.px(6 + 50 * i), t: a.px(6), r: a.px(54 + 50 * i), b: high - a.px(6) }, kind: .Side, text: if i == 0 { "Word" } else if i == 1 { "Excel" } else { "PDF" } }) }
+    // Word, Excel, PDF or slides, first of all and at the same place on every side.
+    for i in 0..4i32 { out.push(Ctl { id: if i == 0 { S_WORD } else if i == 1 { S_EXCEL } else if i == 2 { P_SIDE } else { D_SIDE }, q: Rect { l: a.px(6 + 50 * i), t: a.px(6), r: a.px(54 + 50 * i), b: high - a.px(6) }, kind: .Side, text: if i == 0 { "Word" } else if i == 1 { "Excel" } else if i == 2 { "PDF" } else { "Slides" } }) }
     let quick: [(u32, u64, str); 3] = [(C_SAVE, I_SAVE, "Save  Ctrl+S"), (C_UNDO, I_UNDO, "Undo  Ctrl+Z"), (C_REDO, I_REDO, "Redo  Ctrl+Y")]
     for i in 0..3i32 {
         let q = quick[i.to_u64()]
-        let l = a.px(164 + 30 * i)
+        let l = a.px(214 + 30 * i)
         out.push(Ctl { id: q.0, q: Rect { l, t: a.px(6), r: l + a.px(24), b: high - a.px(6) }, kind: .Tool, icon: q.1, text: q.2.clone() })
     }
     // The tabs fill the row up to the window's own buttons.
     let from = a.name_box().r + a.px(8)
     let step = std.num.max((a.w - a.px(3 * 44 + 6) - from) / 8, a.px(20))
     for i in 0..8i32 {
-        let k = if a.pdfs { PDF_TABS[i.to_u64()] } else if a.cells { SHEET_TABS[i.to_u64()] } else { TABS[i.to_u64()] }
+        let k = if a.decks { DECK_TABS[i.to_u64()] } else if a.pdfs { PDF_TABS[i.to_u64()] } else if a.cells { SHEET_TABS[i.to_u64()] } else { TABS[i.to_u64()] }
         let l = from + i * step
         out.push(Ctl { id: C_TAB0 + i.to_u32() + 1, q: Rect { l, t: a.px(5), r: l + step - a.px(2), b: high }, kind: .Tab, icon: k.1, text: k.0 })
     }
@@ -333,6 +337,7 @@ pub fn App.menu_controls(a: App) -> Vec<Ctl> {
         s.w = a.px(228)
         match a.menu.colours {
             C_INK0 => s.colours(C_INK0, INKS, "")
+            D_INK0 => a.deck_paints(mut s, D_INK0, "")
             C_HI0 => s.colours(C_HI0, MARKERS, "No highlight")
             S_FILL0 | S_TABCOL0 => s.colours(a.menu.colours, FILLS, "No colour")
             _ => s.colours(a.menu.colours, SOFTS, "No shade")
@@ -432,7 +437,7 @@ pub fn App.dialog_box(a: App) -> Rect {
         .Files => (a.px(720), a.px(500))
         .Link => (a.px(420), a.px(180))
         .Lines => (a.px(if a.dialog.buttons.len() > 3 { 510 } else { 440 }), a.px((if a.dialog.what == S_OUT_ALL { 212 } else { 130 }) + 72 * a.dialog.says.len().to_i32()))
-        .Print => (a.px(440), a.px((if a.cells && !a.pdfs { 250 } else { 210 }) + 30 * std.num.min(a.printers.len(), 6).to_i32()))
+        .Print => (a.px(440), a.px((if a.cells && !a.pdfs { 250 } else if a.decks { 278 } else { 210 }) + 30 * std.num.min(a.printers.len(), 6).to_i32()))
         _ => (a.px(440), a.px(150) + a.message_lines().len().to_i32() * a.px(20))
     }
     let w2 = std.num.min(w, a.w - a.px(16))
@@ -480,7 +485,7 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
             s.y += a.px(34)
             let k: u64 = a.file_top
             while k < a.files.len() && k < a.file_top + a.file_rows() {
-                s.out.push(Ctl { id: C_FILE0 + k.to_u32(), q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(26) }, kind: .File, icon: if a.files[k].1 { I_FOLDER } else if a.for_picture || picture_kind(ending(a.files[k].0)) { I_PICTURE } else { [I_TEXT, I_SHEET, I_PDF][side_of(ending(a.files[k].0)).to_u64()] }, text: a.files[k].0.clone() })
+                s.out.push(Ctl { id: C_FILE0 + k.to_u32(), q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(26) }, kind: .File, icon: if a.files[k].1 { I_FOLDER } else if a.for_picture || picture_kind(ending(a.files[k].0)) { I_PICTURE } else { [I_TEXT, I_SHEET, I_PDF, I_LANDSCAPE][side_of(ending(a.files[k].0)).to_u64()] }, text: a.files[k].0.clone() })
                 s.y += a.px(26)
                 k += 1
             }
@@ -490,7 +495,7 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
                 let w = s.w
                 s.field(C_FIELD0 + F_NAME, "File name")
                 s.w = a.px(290)
-                if a.pdfs { s.out.push(Ctl { id: 0, q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(32) }, kind: .Say, text: match a.pf.kind { "png" => "PNG pictures", "txt" => "Text file", _ => "PDF file" } }) } else if a.pdf_out { s.out.push(Ctl { id: 0, q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(32) }, kind: .Say, text: "PDF file" }) } else if a.cells { s.grid(.Button, 3, 32, [(C_KIND0, 0, "XLSX"), (C_KIND0 + 1, 0, "CSV"), (C_KIND0 + 2, 0, "TSV")]) } else { s.grid(.Button, 5, 32, [(C_KIND0, 0, "DOCX"), (C_KIND0 + 1, 0, "RTF"), (C_KIND0 + 2, 0, "TXT"), (C_KIND0 + 3, 0, "CSV"), (C_KIND0 + 4, 0, "MD")]) }
+                if a.decks && a.sw.out == "" { s.grid(.Button, 2, 32, [(C_KIND0, 0, "PPTX"), (C_KIND0 + 1, 0, "PPSX, a show")]) } else if a.decks { s.out.push(Ctl { id: 0, q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(32) }, kind: .Say, text: match a.sw.out { "png" => "PNG pictures", "txt" => "Text file", _ => "PDF file" } }) } else if a.pdfs { s.out.push(Ctl { id: 0, q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(32) }, kind: .Say, text: match a.pf.kind { "png" => "PNG pictures", "txt" => "Text file", _ => "PDF file" } }) } else if a.pdf_out { s.out.push(Ctl { id: 0, q: Rect { l: s.x, t: s.y, r: s.x + s.w, b: s.y + a.px(32) }, kind: .Say, text: "PDF file" }) } else if a.cells { s.grid(.Button, 3, 32, [(C_KIND0, 0, "XLSX"), (C_KIND0 + 1, 0, "CSV"), (C_KIND0 + 2, 0, "TSV")]) } else { s.grid(.Button, 5, 32, [(C_KIND0, 0, "DOCX"), (C_KIND0 + 1, 0, "RTF"), (C_KIND0 + 2, 0, "TXT"), (C_KIND0 + 3, 0, "CSV"), (C_KIND0 + 4, 0, "MD")]) }
                 s.w = w
             }
         }
@@ -508,14 +513,18 @@ pub fn App.dialog_controls(a: App) -> Vec<Ctl> {
             for i in 0..std.num.min(a.printers.len(), 6) { list.push((C_PRINTER0 + i.to_u32(), I_PRINT, a.printers[i].clone())) }
             s.grid(.File, 1, 24, list)
             if a.cells && !a.pdfs { s.grid(.Row, 1, 32, [(S_PRINT_PART, I_CHECK, "Only the selected cells")]) }
-            s.head("Copies, and pages such as 1-3, 5 (empty for all)")
+            if a.decks {
+                s.head("On each sheet of paper")
+                s.grid(.Button, 6, 28, [(D_PER0 + 1, 0, "1"), (D_PER0 + 2, 0, "2"), (D_PER0 + 3, 0, "3"), (D_PER0 + 4, 0, "4"), (D_PER0 + 6, 0, "6"), (D_PER0, 0, "Notes")])
+            }
+            s.head(if a.decks { "Copies, and slides such as 1-3, 5 (empty for all)" } else { "Copies, and pages such as 1-3, 5 (empty for all)" })
             let x = s.x
             s.w = a.px(70)
             s.field(C_FIELD0 + F_COPIES, "1")
             s.y -= a.px(38)
             s.x += a.px(78)
             s.w = a.px(150)
-            s.field(C_FIELD0 + F_RANGE, "All pages")
+            s.field(C_FIELD0 + F_RANGE, if a.decks { "All slides" } else { "All pages" })
             s.x = x
         }
         _ => {
@@ -556,7 +565,7 @@ pub fn App.control_at(a: App, x: i32, y: i32) -> Option<Ctl> {
 pub fn App.theme(a: App) -> Theme { theme_no(a.look_now(), a.side_no()) }
 
 /// Each side keeps a theme of its own.
-pub fn App.look_now(a: App) -> u64 { if a.pdfs { a.look3 } else if a.cells { a.look2 } else { a.look } }
+pub fn App.look_now(a: App) -> u64 { if a.decks { a.look4 } else if a.pdfs { a.look3 } else if a.cells { a.look2 } else { a.look } }
 
 /// Corners are round among documents and nearly square among sheets.
 pub fn App.bend(a: App, n: i32) -> i32 { a.px(if a.cells { std.num.min(n, 2) } else { n }) }
@@ -566,7 +575,7 @@ pub fn App.top(a: App) -> i32 { if a.focus_mode { 0 } else { a.px(BAND) } }
 
 /// The box in that row with the file's name. The window is moved by it, so it is there at any size.
 pub fn App.name_box(a: App) -> Rect {
-    let l = a.px(258)
+    let l = a.px(308)
     Rect { l, t: a.px(6), r: l + std.num.clamp(a.w - a.px(3 * 44 + 8 * 58) - l, a.px(40), a.px(230)), b: a.px(BAND - 6) }
 }
 
@@ -593,6 +602,7 @@ pub fn App.label(mut a: App, q: Rect, size: i32, bold: bool, side: i32, s: str, 
 /// Whether a control shows as switched on.
 pub fn App.lit(a: App, id: u32, now: Style, f: PFmt) -> bool {
     if a.pdfs { return a.pane_lit(id) }
+    if a.decks { return a.deck_lit(id) }
     if a.cells { return a.sheet_lit(id) }
     match id {
         C_BOLD => now.flags & BOLD != 0
@@ -717,6 +727,8 @@ pub fn App.draw_control(mut a: App, c: Ctl, now: Style, f: PFmt) needs { Measure
             a.cv.ring(q, a.px(3), 1.0, if in_it { t.accent } else { t.edge })
         }
         .Field => a.draw_field(c)
+        .Shape => a.draw_shape_button(c, on, hot)
+        .Design => a.draw_design_button(c, hot)
         .File => {
             if on || hot { a.cv.round(q, r, if on { soft } else { t.card }, if on { soft } else { t.card }) }
             a.icon(c.icon, Rect { r: q.l + a.px(28), ..q }, a.px(17))
@@ -741,12 +753,12 @@ pub fn App.draw_control(mut a: App, c: Ctl, now: Style, f: PFmt) needs { Measure
             a.cv.picture((q.l + q.r - size) / 2, (q.t + q.b - size) / 2, a.icons[k].1)
         }
         .Side => {
-            // Part of the switch between documents, sheets and PDF files.
-            let which: u32 = if c.id == S_EXCEL { 1 } else if c.id == P_SIDE { 2 } else { 0 }
+            // Part of the switch between documents, sheets, PDF files and slides.
+            let which: u32 = if c.id == S_EXCEL { 1 } else if c.id == P_SIDE { 2 } else if c.id == D_SIDE { 3 } else { 0 }
             let on = which == a.side_no()
             let back = if on { 0xFFFFFF } else { mix(t.rail0, if hot { 0xFFFFFF } else { 0 }, 46) }
             a.cv.round(q, a.px(6), back, back)
-            a.label(q, 12, true, 1, c.text, if !on { 0xFFFFFF } else { [0x1B4B9Bu32, 0x107C41, 0xB3261E][which.to_u64()] })
+            a.label(q, 12, true, 1, c.text, if !on { 0xFFFFFF } else { [0x1B4B9Bu32, 0x107C41, 0xB3261E, 0xC2410C][which.to_u64()] })
         }
         .Cap if a.top() > 0 => {
             if hot { a.cv.fill(q, if c.id == C_CLOSE { 0xE5484D } else { mix(t.rail0, 0xFFFFFF, 50) }) }
@@ -785,7 +797,7 @@ pub fn App.draw_control(mut a: App, c: Ctl, now: Style, f: PFmt) needs { Measure
             let l = q.l + a.px(8)
             let r2 = q.r - a.px(8)
             a.cv.round(Rect { l, t: y - a.px(2), r: r2, b: y + a.px(2) }, a.px(2), t.edge, t.edge)
-            let at = l + (r2 - l) * slider_of(if a.pdfs { a.pf.zoom } else if a.cells { a.k.zoom } else { a.zoom }) / 100
+            let at = l + (r2 - l) * slider_of(if a.decks { a.deck_zoom() } else if a.pdfs { a.pf.zoom } else if a.cells { a.k.zoom } else { a.zoom }) / 100
             a.cv.round(Rect { l, t: y - a.px(2), r: at, b: y + a.px(2) }, a.px(2), t.accent, t.accent2)
             a.cv.round(Rect { l: at - a.px(6), t: y - a.px(6), r: at + a.px(6), b: y + a.px(6) }, a.px(6), t.accent2, t.accent2)
         }
@@ -836,10 +848,14 @@ pub fn App.render(mut a: App) needs { Win, Measure } {
     if a.cv.w != r.r || a.cv.h != r.b { a.cv = Canvas.new(r.r, r.b) }
     a.w = r.r
     a.h = r.b
+    if a.sw.live {
+        a.draw_show()
+        return
+    }
     let t = a.theme()
     let now = a.d.current()
     let f = a.d.paras[a.d.sel.b.p].f
-    if a.pdfs { a.draw_pane() } else if a.cells { a.draw_board() } else {
+    if a.decks { a.draw_deck() } else if a.pdfs { a.draw_pane() } else if a.cells { a.draw_board() } else {
         a.draw_desk()
         a.draw_rulers()
         a.draw_guide()
@@ -850,7 +866,7 @@ pub fn App.render(mut a: App) needs { Win, Measure } {
         let bottom = a.bottom()
         a.cv.fill(Rect { l: left, t: bottom, r: a.w, b: a.h }, t.panel)
         a.cv.fill(Rect { l: left, t: bottom, r: a.w, b: bottom + 1 }, t.edge)
-        if a.pdfs { a.pane_status() } else if a.cells { a.sheet_status() } else {
+        if a.decks { a.deck_status() } else if a.pdfs { a.pane_status() } else if a.cells { a.sheet_status() } else {
             let page = a.leaf() + 1
             let (pages, words, zoom) = (a.l.pages, a.words, a.zoom)
             let more = if a.note != "" { a.note.clone() } else { "" }
@@ -876,7 +892,7 @@ pub fn App.render(mut a: App) needs { Win, Measure } {
             a.dpi = dpi * a.side / 100
             for c in list { if c.q.b > 0 && c.q.t < a.h { a.draw_control(c, now, f) } }
             a.cv.clip = old
-            let name = if a.pdfs { PDF_TABS[a.tab.to_u64() - 1].0 } else if a.cells { SHEET_TABS[a.tab.to_u64() - 1].0 } else { TABS[a.tab.to_u64() - 1].0 }
+            let name = if a.decks { DECK_TABS[a.tab.to_u64() - 1].0 } else if a.pdfs { PDF_TABS[a.tab.to_u64() - 1].0 } else if a.cells { SHEET_TABS[a.tab.to_u64() - 1].0 } else { TABS[a.tab.to_u64() - 1].0 }
             a.label(Rect { l: p.l + a.px(14), t: high + a.px(6), r: p.r, b: high + a.px(46) }, 18, true, 0, name, t.ink)
             a.cv.round(Rect { l: p.l + a.px(14), t: high + a.px(42), r: p.l + a.px(46), b: high + a.px(45) }, 1, t.accent, t.accent2)
             a.dpi = dpi
@@ -971,7 +987,7 @@ pub fn App.draw_tip(mut a: App) needs { Measure } {
     let c = match a.control_at(a.mouse.x, a.mouse.y) {
         .Some(c) => c
         .None => {
-            if a.pdfs { return }
+            if a.pdfs || a.decks { return }
             if a.cells {
                 a.draw_note()
                 return
@@ -980,7 +996,7 @@ pub fn App.draw_tip(mut a: App) needs { Measure } {
             Ctl { id: 0, q: Rect { l: a.mouse.x + a.px(10), t: a.mouse.y, r: a.mouse.x + a.px(11), b: a.mouse.y + a.px(16) }, kind: .Icon, text: a.hot.edge.says() }
         }
     }
-    if c.text == "" || !(c.kind == Kind.Icon || c.kind == Kind.Tool || c.kind == Kind.Swatch) { return }
+    if c.text == "" || !(c.kind == Kind.Icon || c.kind == Kind.Tool || c.kind == Kind.Swatch || c.kind == Kind.Shape) { return }
     let t = a.theme()
     let ui = a.ui
     let w = a.l.fonts.wide(ui, 12.0 * a.dpi.to_f64() / 96.0, c.text).to_i32() + a.px(18)

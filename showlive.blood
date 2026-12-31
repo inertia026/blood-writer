@@ -1,0 +1,302 @@
+/// The slide show: the whole screen, slides coming in, the pointer and the pen.
+namespace writer
+
+/// How long a slide takes to come in, in thousandths of a second.
+priv const COMES: u64 = 450
+
+/// Starts the show at a place in the order.
+pub fn App.start_show(mut a: App, at: u64) needs { All } {
+    a.end_words()
+    a.menu_open = false
+    a.typing_in = .None
+    let n = a.sw.d.order.len()
+    if n == 0 {
+        a.note = "There are no slides to show"
+        a.repaint()
+        return
+    }
+    // Slides left out are passed over, unless every one is.
+    let from = std.num.min(at, n - 1)
+    let start = from
+    while start < n && a.sw.d.left_out(a.sw.d.order[start]) { start += 1 }
+    if start >= n || at == a.sw.d.at { start = from }
+    a.sw.live = true
+    a.sw.over = false
+    a.sw.blank = 0
+    a.sw.pen = 0
+    a.sw.typed = 0
+    a.sw.trail = []
+    a.sw.was = .None
+    a.sw.page = .None
+    a.sw.draw = ""
+    a.drag = .None
+    a.bar = false
+    // The window lies over the whole screen it is on, without a frame.
+    a.sw.back = Vec.zeroed_u8(44)
+    a.sw.back[0] = 44
+    let _ = Win.get_placement(a.hwnd, mut a.sw.back.view_of_mut())
+    a.sw.back_style = Win.get_long(a.hwnd, -16)
+    let _ = Win.set_long(a.hwnd, -16, a.sw.back_style & 0xFFFFFFFF & ~0x01CF0000u64)
+    let m = Vec.zeroed_u8(40)
+    m[0] = 40
+    let _ = Win.monitor_info(Win.monitor_of(a.hwnd, 2), mut m.view_of_mut())
+    let (l, t, r, b) = (int_at(m, 4), int_at(m, 8), int_at(m, 12), int_at(m, 16))
+    let _ = Win.place(a.hwnd, 0, l, t, r - l, b - t, 0x0260)
+    a.sw.now = start
+    a.enter_slide(start)
+    a.sw.still = Win.ticks()
+    let _ = Win.set_timer(a.hwnd, 9, 1000, 0)
+}
+priv fn int_at(b: [u8], i: u64) -> i32 {
+    let v = (b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24).to_i64()
+    // Screens to the left of the first one have places below nought.
+    (if v >= 2147483648 { v - 4294967296 } else { v }).to_i32()
+}
+
+pub fn App.stop_show(mut a: App) needs { All } {
+    if !a.sw.live { return }
+    a.sw.live = false
+    a.sw.was = .None
+    a.sw.page = .None
+    a.sw.trail = []
+    let _ = Win.kill_timer(a.hwnd, 9)
+    let _ = Win.set_long(a.hwnd, -16, a.sw.back_style & 0xFFFFFFFF & ~0x01000000u64)
+    let _ = Win.set_placement(a.hwnd, a.sw.back)
+    let _ = Win.place(a.hwnd, 0, 0, 0, 0, 0, 0x0237)
+    let r = Rect {}
+    let _ = Win.client(a.hwnd, mut r)
+    if r.r > 0 {
+        a.w = r.r
+        a.h = r.b
+    }
+    a.zoomed = Win.is_max(a.hwnd) != 0
+    let _ = Win.set_cursor(Win.load_cursor(0, 32512))
+    a.go_slide(a.sw.now)
+}
+
+/// Brings a slide on.
+priv fn App.enter_slide(mut a: App, at: u64) needs { Win, Measure } {
+    a.sw.was = std.mem.replace(mut a.sw.page, .None)
+    a.sw.now = at
+    a.sw.over = false
+    a.sw.blank = 0
+    a.sw.trail = []
+    let e = a.sw.d.cards[a.sw.d.order[at]].entry()
+    a.sw.came = if a.sw.was is .None { "" } else { e.0.clone() }
+    if a.sw.came == "" { a.sw.was = .None }
+    a.show_page()
+    a.sw.since = Win.ticks()
+    a.sw.due = if e.1 > 0 { a.sw.since + e.1.to_u64() + (if a.sw.came == "" { 0 } else { COMES }) } else { 0 }
+    let _ = Win.set_timer(a.hwnd, 9, if a.sw.came != "" { 12 } else { 100 }, 0)
+    a.repaint()
+}
+
+/// Where the slide lies on the screen.
+priv fn App.live_box(a: App) -> Rect {
+    let k = std.f64.min(a.w.to_f64() / a.sw.d.w, a.h.to_f64() / a.sw.d.h)
+    let (w, h) = (std.num.max(near(a.sw.d.w * k), 1), std.num.max(near(a.sw.d.h * k), 1))
+    Rect { l: (a.w - w) / 2, t: (a.h - h) / 2, r: (a.w - w) / 2 + w, b: (a.h - h) / 2 + h }
+}
+/// Draws the slide for the size the window has now.
+priv fn App.show_page(mut a: App) needs { Win, Measure } {
+    let r = Rect {}
+    let _ = Win.client(a.hwnd, mut r)
+    if r.r <= 0 || r.b <= 0 { return }
+    a.w = r.r
+    a.h = r.b
+    let q = a.live_box()
+    let p = a.picture_of(a.sw.now, q.w(), q.h(), Rect { l: 0, t: 0, r: q.w(), b: q.h() }, 0, false, false)
+    a.sw.page = .Some(move p)
+}
+
+/// Goes on or back by a slide. Past the last one comes a dark screen, then the end.
+pub fn App.step_show(mut a: App, by: i32) needs { All } {
+    a.sw.typed = 0
+    if a.sw.blank != 0 {
+        a.sw.blank = 0
+        a.repaint()
+        return
+    }
+    let n = a.sw.d.order.len()
+    if by < 0 {
+        if a.sw.over {
+            a.enter_slide(a.sw.now)
+            return
+        }
+        let i = a.sw.now
+        while i > 0 {
+            i -= 1
+            if !a.sw.d.left_out(a.sw.d.order[i]) {
+                a.enter_slide(i)
+                return
+            }
+        }
+        return
+    }
+    if a.sw.over {
+        a.stop_show()
+        return
+    }
+    for i in a.sw.now + 1..n { if !a.sw.d.left_out(a.sw.d.order[i]) {
+        a.enter_slide(i)
+        return
+    } }
+    if a.sw.round {
+        for i in 0..n { if !a.sw.d.left_out(a.sw.d.order[i]) {
+            a.enter_slide(i)
+            return
+        } }
+    }
+    a.sw.over = true
+    a.sw.due = 0
+    a.sw.trail = []
+    a.repaint()
+}
+
+pub fn App.draw_show(mut a: App) needs { Win, Measure } {
+    let all = Rect { l: 0, t: 0, r: a.w, b: a.h }
+    a.cv.clip = all
+    a.cv.fill(all, if a.sw.blank == 2 { 0xFFFFFF } else { 0 })
+    if a.sw.blank != 0 { return }
+    if a.sw.over {
+        a.label(Rect { b: a.h / 6, ..all }, 16, false, 1, "End of the show. Click to go back to the slides", 0xB0B0B0)
+        return
+    }
+    let q = a.live_box()
+    if !(a.sw.page is .Some(p) && p.w == q.w() && p.h == q.h()) { a.show_page() }
+    let t = std.f64.min((Win.ticks() - a.sw.since).to_f64() / COMES.to_f64(), 1.0)
+    // Quick at first, then slower.
+    let k = 1.0 - (1.0 - t) * (1.0 - t)
+    let old = a.cv.limit(q)
+    let page = std.mem.replace(mut a.sw.page, .None)
+    if page is .Some(p) {
+        if t < 1.0 && a.sw.was is .Some(w) && w.w == p.w && w.h == p.h {
+            match a.sw.came {
+                "push" => {
+                    let d = near(k * q.w().to_f64())
+                    a.cv.picture(q.l - d, q.t, w)
+                    a.cv.picture(q.l + q.w() - d, q.t, p)
+                }
+                "wipe" => {
+                    a.cv.picture(q.l, q.t, w)
+                    let was = a.cv.limit(Rect { r: q.l + near(k * q.w().to_f64()), ..q })
+                    a.cv.picture(q.l, q.t, p)
+                    a.cv.clip = was
+                }
+                _ => {
+                    a.cv.picture(q.l, q.t, w)
+                    let f = near(k * 256.0).to_u32()
+                    for y in q.t..q.b {
+                        let i = (y * a.cv.w + q.l).to_u64()
+                        let j = ((y - q.t) * p.w).to_u64()
+                        for x in 0..p.w.to_u64() { a.cv.px[i + x] = mix(a.cv.px[i + x], p.px[j + x] & 0xFFFFFF, f) }
+                    }
+                }
+            }
+        } else { a.cv.picture(q.l, q.t, p) }
+    }
+    a.sw.page = move page
+    let wide = a.px(4).to_f64()
+    let trail = std.mem.replace(mut a.sw.trail, [])
+    for l in trail {
+        for i in 1..l.len() { a.slant((l[i - 1].0.to_f64(), l[i - 1].1.to_f64()), (l[i].0.to_f64(), l[i].1.to_f64()), wide, 0xE11D1D) }
+    }
+    a.sw.trail = move trail
+    if a.sw.pen == 1 {
+        let (x, y) = (a.mouse.x, a.mouse.y)
+        for s in [(11i32, 0xFF4040u32, 60u32), (8i32, 0xFF2020u32, 110u32)] {
+            let r: i32 = a.px(s.0)
+            for j in 0 - r..r + 1 { for i in 0 - r..r + 1 { if i * i + j * j <= r * r { a.cv.tint(Rect { l: x + i, t: y + j, r: x + i + 1, b: y + j + 1 }, s.1, s.2) } } }
+        }
+        let r = a.px(4)
+        a.cv.round(Rect { l: x - r, t: y - r, r: x + r, b: y + r }, r, 0xFF0000, 0xFF0000)
+    }
+    a.cv.clip = old
+    if a.sw.typed > 0 {
+        let n = a.sw.typed
+        a.label(Rect { l: 0, t: a.h - a.px(40), r: a.w - a.px(20), b: a.h - a.px(10) }, 18, true, 2, "Slide $n", 0xF0F0F0)
+    }
+}
+
+pub fn App.live_down(mut a: App, x: i32, y: i32) needs { All } {
+    if a.sw.pen == 2 && !a.sw.over && a.sw.blank == 0 {
+        a.sw.trail.push([(x, y)])
+        a.drag = .Show
+        let _ = Win.capture(a.hwnd)
+        return
+    }
+    a.step_show(1)
+}
+pub fn App.live_move(mut a: App, x: i32, y: i32) needs { Win } {
+    if x == a.mouse.x && y == a.mouse.y { return }
+    a.mouse = Point { x, y }
+    a.sw.still = Win.ticks()
+    if a.drag == Drag.Show && a.sw.trail.len() > 0 {
+        let n = a.sw.trail.len() - 1
+        a.sw.trail[n].push((x, y))
+        a.repaint()
+    } else if a.sw.pen == 1 { a.repaint() }
+}
+/// The pointer during the show; it goes away when the mouse rests.
+pub fn App.live_cursor(a: App) -> u64 needs { Win } { if a.sw.pen == 1 || (a.sw.pen == 0 && Win.ticks() - a.sw.still > 2500) { 0 } else if a.sw.pen == 2 { 32515 } else { 32512 } }
+
+pub fn App.live_timer(mut a: App) needs { All } {
+    if !a.sw.live {
+        let _ = Win.kill_timer(a.hwnd, 9)
+        return
+    }
+    let now = Win.ticks()
+    if a.sw.was is .Some(_) {
+        a.repaint()
+        if now - a.sw.since >= COMES {
+            a.sw.was = .None
+            let _ = Win.set_timer(a.hwnd, 9, 100, 0)
+        }
+        return
+    }
+    if a.sw.due != 0 && now >= a.sw.due && a.sw.blank == 0 && a.drag == Drag.None {
+        a.step_show(1)
+        return
+    }
+    if a.live_cursor() == 0 { let _ = Win.set_cursor(0) }
+}
+
+pub fn App.live_key(mut a: App, vk: u32) -> bool needs { All } {
+    match vk {
+        0x1B => a.stop_show()
+        0x20 | 0x27 | 0x28 | 0x22 | 'N' => a.step_show(1)
+        0x25 | 0x26 | 0x21 | 0x08 | 'P' => a.step_show(-1)
+        0x0D => {
+            let n = a.sw.typed
+            a.sw.typed = 0
+            if n > 0 { if n <= a.sw.d.order.len() { a.enter_slide(n - 1) } else { a.repaint() } } else { a.step_show(1) }
+        }
+        0x24 => a.enter_slide(0)
+        0x23 => a.enter_slide(a.sw.d.order.len() - 1)
+        'B' | 0xBE => {
+            a.sw.blank = if a.sw.blank == 1 { 0 } else { 1 }
+            a.repaint()
+        }
+        'W' | 0xBC => {
+            a.sw.blank = if a.sw.blank == 2 { 0 } else { 2 }
+            a.repaint()
+        }
+        'L' | 'D' => {
+            let want: u32 = if vk == 'L' { 1 } else { 2 }
+            a.sw.pen = if a.sw.pen == want { 0 } else { want }
+            a.sw.still = Win.ticks()
+            let _ = Win.set_cursor(if a.live_cursor() == 0 { 0 } else { Win.load_cursor(0, a.live_cursor()) })
+            a.repaint()
+        }
+        'E' => {
+            a.sw.trail = []
+            a.repaint()
+        }
+        _ => {
+            let d: u64 = if vk >= 0x30 && vk <= 0x39 { (vk - 0x30).to_u64() } else if vk >= 0x60 && vk <= 0x69 { (vk - 0x60).to_u64() } else { return false }
+            a.sw.typed = if a.sw.typed > 9999 { 0 } else { a.sw.typed * 10 + d }
+            a.repaint()
+        }
+    }
+    true
+}

@@ -1155,7 +1155,7 @@ priv fn App.turn_order(mut a: App) needs { Win, Measure } {
 }
 
 /// Today as Windows writes it out.
-priv fn App.today(a: App) -> str needs { Win } {
+pub fn App.today(a: App) -> str needs { Win } {
     let t: Vec<u16> = Vec.filled(8, 0)
     Win.local_time(mut t.view_of_mut())
     let (y, m, d) = (t[0], t[1].to_u64(), t[3])
@@ -1349,7 +1349,7 @@ pub fn App.pane_file(mut a: App, path: str) needs { All } {
 }
 
 /// The picture as PNG, JPEG or what else a PDF can hold.
-priv fn picture_data(bytes: [u8]) -> Vec<u8> {
+pub fn picture_data(bytes: [u8]) -> Vec<u8> {
     if image_kind(bytes) != 0 { return bytes.to_vec() }
     match read_picture(bytes) { .Some(p) => write_png(p), .None => [] }
 }

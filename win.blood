@@ -41,6 +41,10 @@ pub extern service Win {
     fn is_max(hwnd: u64) -> i32 = "IsZoomed";
     fn place(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
     fn destroy(hwnd: u64) -> i32 = "DestroyWindow";
+    fn get_placement(hwnd: u64, @ptr mut b: [u8]) -> i32 = "GetWindowPlacement";
+    fn set_placement(hwnd: u64, @ptr b: [u8]) -> i32 = "SetWindowPlacement";
+    fn monitor_of(hwnd: u64, how: u32) -> u64 = "MonitorFromWindow";
+    fn monitor_info(m: u64, @ptr mut b: [u8]) -> i32 = "GetMonitorInfoW";
     fn client(hwnd: u64, mut r: Rect) -> i32 = "GetClientRect";
     fn to_client(hwnd: u64, mut p: Point) -> i32 = "ScreenToClient";
     fn cursor_pos(mut p: Point) -> i32 = "GetCursorPos";

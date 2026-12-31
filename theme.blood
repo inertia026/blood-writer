@@ -35,8 +35,11 @@ pub const GREEN: Theme = Theme { rail0: 0x107C41, rail1: 0x0E6B38, panel: 0xF4F5
 /// The first theme as the PDF side wears it.
 pub const RED: Theme = Theme { rail0: 0xB3261E, rail1: 0x9A1B15, panel: 0xF7F5F5, card: 0xFFFFFF, ink: 0x352626, dim: 0x7D6C6C, edge: 0xE0D6D5, accent: 0xB3261E, accent2: 0xCF3A30, desk: 0xE8E4E4 }
 
-/// A theme by its number, on the side of the documents, the sheets or the PDF files.
-pub fn theme_no(i: u64, side: u32) -> Theme { if i > 0 || side == 0 { THEMES[i] } else if side == 1 { GREEN } else { RED } }
+/// The first theme as the slides wear it.
+pub const ORANGE: Theme = Theme { rail0: 0xC2410C, rail1: 0xA8380A, panel: 0xF8F6F4, card: 0xFFFFFF, ink: 0x382A22, dim: 0x7F7068, edge: 0xE3DAD3, accent: 0xC2410C, accent2: 0xE0662B, desk: 0xEAE5E1 }
+
+/// A theme by its number, on the side of the documents, the sheets, the PDF files or the slides.
+pub fn theme_no(i: u64, side: u32) -> Theme { if i > 0 || side == 0 { THEMES[i] } else if side == 1 { GREEN } else if side == 2 { RED } else { ORANGE } }
 
 /// The ten colours icons are drawn with.
 pub fn Theme.inks(t: Theme) -> [u32; 10] {

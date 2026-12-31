@@ -10,14 +10,20 @@ pub fn sheet_kind_of(x: str) -> u32 {
     9
 }
 
-/// Goes to the documents, the sheets or the PDF file.
+/// Goes to the documents, the sheets, the PDF file or the slides.
 pub fn App.switch(mut a: App, side: u32) needs { All } {
     let was = a.side_no()
     if was == side { return }
     if was == 1 && !a.end_typing(false, false) { return }
     if was == 2 { a.end_quill(true) }
+    if was == 3 {
+        a.stop_show()
+        a.end_words()
+    }
     a.cells = side == 1
     a.pdfs = side == 2
+    a.decks = side == 3
+    if side == 3 { a.first_deck() }
     // Each side keeps the tab it had open.
     a.tabs[was.to_u64()] = a.tab
     a.tab = a.tabs[side.to_u64()]

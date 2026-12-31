@@ -1,0 +1,620 @@
+/// The side of presentations: the open file, where its slides stand in the window, and drawing them.
+/// Places on a slide are in points from its top left corner.
+namespace writer
+
+/// What a mouse button held down is doing on this side.
+@derive(Copy, Eq)
+pub enum Grab { None, Shift, Size, Turn, Lasso, Words, Draw, Slides }
+
+/// Stands for the notes where the tag of a text is asked for.
+pub const NOTES: u32 = 0xFFFFFFFE
+
+/// The large picture of a slide, or of the part of it that shows.
+pub struct Shown { card: u64, key: u64, hush: u32, q: Rect, w: i32, h: i32, p: Picture }
+
+pub struct ShowPane {
+    d: Deck
+    /// Whether there is a presentation yet. The first one is made when this side is first shown.
+    on: bool = false
+    path: str = ""
+    kind: u32 = 0
+    /// How often the file had changed when it was last saved.
+    saved: u32 = 0
+    zoom: i32 = 100
+    /// Whether the slide is kept as large as the window allows.
+    fit: bool = true
+    x: i32 = 0
+    y: i32 = 0
+    /// The small slides: how far they are scrolled, their boxes, and whether they fill the window.
+    strip: i32 = 0
+    full: i32 = 0
+    grid: bool = false
+    spots: Vec<Rect>
+    picks: Vec<u32>
+    anchor: u64 = 0
+    /// Whether keys go to the small slides.
+    strip_on: bool = false
+    /// The chosen things, by their tags, and the table cell last worked in.
+    things: Vec<u32>
+    cell: u32 = 0
+    /// The text being changed: the tag of its shape or cell, `NOTES`, or 0.
+    edit: u32 = 0
+    q: Prose
+    a: Mark1 = Mark1 {}
+    b: Mark1 = Mark1 {}
+    /// The look the next letter gets when it was chosen apart.
+    look: Option<u32> = .None
+    goal: Option<f64> = .None
+    typed_at: u64 = 0
+    /// The first half of a sign that arrives in two.
+    pair: u16 = 0
+    /// How the text at hand looks, for the buttons.
+    looks: Option<(Tone, Stand, u32)> = .None
+    now_name: str = ""
+    act: Grab = .None
+    hold: u32 = 0
+    from: (f64, f64)
+    to: (f64, f64)
+    start: Point = Point {}
+    seats: Vec<(u32, Seat1)>
+    moved: bool = false
+    /// Whether the thing under the mouse was chosen before the click.
+    again: bool = false
+    guides: Vec<(bool, f64)>
+    /// The shape that the next drag draws.
+    draw: str = ""
+    drop: Option<u64> = .None
+    small: Vec<(u64, u64, Picture)>
+    big: Option<Shown> = .None
+    /// How long the last large picture took, in thousandths of a second.
+    took: u64 = 0
+    notes_on: bool = true
+    notes_y: i32 = 0
+    snap: bool = true
+    clip: Vec<Bundle1>
+    clip_slides: Vec<Lift>
+    clip_no: u32 = 0
+    /// How many slides go on a sheet of paper; 0 for one with its notes.
+    per: u32 = 1
+    papers: Vec<Vec<u32>>
+    /// The command a file is being chosen for, and what a save writes.
+    task: u32 = 0
+    out: str = ""
+    /// The slide show.
+    live: bool = false
+    round: bool = false
+    now: u64 = 0
+    over: bool = false
+    blank: u32 = 0
+    since: u64 = 0
+    came: str = ""
+    was: Option<Picture> = .None
+    page: Option<Picture> = .None
+    due: u64 = 0
+    typed: u64 = 0
+    pen: u32 = 0
+    trail: Vec<Vec<(i32, i32)>>
+    still: u64 = 0
+    back: Vec<u8>
+    back_style: u64 = 0
+}
+
+pub fn ShowPane.new() -> ShowPane {
+    ShowPane { d: Deck.empty(), spots: [], picks: [], things: [], q: bare_prose(), from: (0.0, 0.0), to: (0.0, 0.0), seats: [], guides: [], small: [], clip: [], clip_slides: [], papers: [], trail: [], back: [] }
+}
+pub fn ShowPane.dirty(p: ShowPane) -> bool { p.on && p.d.changes != p.saved }
+
+/// Makes an empty presentation when this side is shown for the first time.
+pub fn App.first_deck(mut a: App) {
+    if a.sw.on { return }
+    a.sw.d = new_deck(1)
+    a.sw.on = true
+    a.sw.saved = a.sw.d.changes
+    a.sw.picks = [0u32]
+    a.lay_deck()
+}
+
+/// An empty text of one paragraph.
+pub fn bare_prose() -> Prose { Prose { p: [Verse { set: Wood.from("<a:pPr/>"), l: [], end: 0 }], looks: [Wood.from("<a:rPr/>")], fields: [] } }
+
+// ---- Where everything is ---------------------------------------------------------------------
+
+pub fn App.strip_w(a: App) -> i32 { if a.sw.grid || a.focus_mode { 0 } else { a.px(186) } }
+/// The column of small slides, or all the room when they are shown together.
+pub fn App.strip_box(a: App) -> Rect {
+    let l = a.left()
+    Rect { l, t: a.top(), r: if a.sw.grid { a.w } else { l + a.strip_w() }, b: a.bottom() }
+}
+pub fn App.notes_box(a: App) -> Rect {
+    let h = if a.sw.notes_on && !a.sw.grid && !a.focus_mode { std.num.min(a.px(92), (a.bottom() - a.top()) / 4) } else { 0 }
+    Rect { l: a.left() + a.strip_w(), t: a.bottom() - h, r: a.w, b: a.bottom() }
+}
+/// The room the large slide is in.
+pub fn App.deck_box(a: App) -> Rect { Rect { l: a.left() + a.strip_w(), t: a.top(), r: a.w, b: a.notes_box().t } }
+
+/// Dots to a point of the slide.
+pub fn App.deck_scale(a: App) -> f64 {
+    if !a.sw.fit { return a.dpi.to_f64() * a.sw.zoom.to_f64() / 7200.0 }
+    let v = a.deck_box()
+    std.f64.max(std.f64.min((v.w() - a.px(56)).to_f64() / a.sw.d.w, (v.h() - a.px(44)).to_f64() / a.sw.d.h), 0.02)
+}
+/// The zoom as people read it.
+pub fn App.deck_zoom(a: App) -> i32 { if a.sw.fit { near(a.deck_scale() * 7200.0 / a.dpi.to_f64()) } else { a.sw.zoom } }
+
+/// The large slide in the window.
+pub fn App.slide_box(a: App) -> Rect {
+    let v = a.deck_box()
+    let k = a.deck_scale()
+    let (w, h) = (std.num.max(near(a.sw.d.w * k), 1), std.num.max(near(a.sw.d.h * k), 1))
+    let (gx, gy) = ((v.w() - w) / 2, (v.h() - h) / 2)
+    let l = v.l + (if gx >= a.px(20) || a.sw.fit { gx } else { a.px(20) - a.sw.x })
+    let t = v.t + (if gy >= a.px(20) || a.sw.fit { gy } else { a.px(20) - a.sw.y })
+    Rect { l, t, r: l + w, b: t + h }
+}
+/// The way from the slide to the window.
+pub fn App.to_window(a: App) -> Shift {
+    let q = a.slide_box()
+    let (kx, ky) = (q.w().to_f64() / a.sw.d.w, q.h().to_f64() / a.sw.d.h)
+    Shift { a: kx, b: 0.0, c: 0.0, d: ky, x: q.l.to_f64(), y: q.t.to_f64() }
+}
+pub fn App.on_slide(a: App, x: i32, y: i32) -> (f64, f64) { a.to_window().back().at(x.to_f64(), y.to_f64()) }
+
+/// The slide on show, as a place among the leaves.
+pub fn App.card(a: App) -> u64 { a.sw.d.now() }
+
+/// Places the small slides and keeps scrolling in range.
+pub fn App.lay_deck(mut a: App) {
+    let v = a.strip_box()
+    let n = a.sw.d.order.len()
+    let list: Vec<Rect> = []
+    let ratio = a.sw.d.h / a.sw.d.w
+    let y = a.px(12)
+    if a.sw.grid {
+        let (cw, w) = (a.px(236), a.px(208))
+        let h = std.num.max(near(w.to_f64() * ratio), 4)
+        let cols = std.num.max((v.w() - a.px(20)) / cw, 1)
+        let left = std.num.max((v.w() - cols * cw) / 2, 0)
+        for i in 0..n {
+            let l = left + i.to_i32() % cols * cw + (cw - w) / 2
+            let t = y + i.to_i32() / cols * (h + a.px(38))
+            list.push(Rect { l, t, r: l + w, b: t + h })
+        }
+        y += (n.to_i32() + cols - 1) / cols * (h + a.px(38))
+    } else {
+        let w = a.px(134)
+        let h = std.num.max(near(w.to_f64() * ratio), 4)
+        for _ in 0..n {
+            list.push(Rect { l: a.px(34), t: y, r: a.px(34) + w, b: y + h })
+            y += h + a.px(14)
+        }
+    }
+    a.sw.spots = move list
+    a.sw.full = y + a.px(8)
+    a.sw.strip = std.num.clamp(a.sw.strip, 0, std.num.max(a.sw.full - v.h(), 0))
+    let (b, k) = (a.deck_box(), a.deck_scale())
+    a.sw.x = std.num.clamp(a.sw.x, 0, std.num.max(near(a.sw.d.w * k) + 2 * a.px(20) - b.w(), 0))
+    a.sw.y = std.num.clamp(a.sw.y, 0, std.num.max(near(a.sw.d.h * k) + 2 * a.px(20) - b.h(), 0))
+}
+
+/// A small slide's place in the window.
+pub fn App.small_spot(a: App, i: u64) -> Rect {
+    let (q, v) = (a.sw.spots[i], a.strip_box())
+    let (dx, dy) = (v.l, v.t - a.sw.strip)
+    Rect { l: q.l + dx, t: q.t + dy, r: q.r + dx, b: q.b + dy }
+}
+/// The small slide under a point; the room beside it counts as well.
+pub fn App.small_under(a: App, x: i32, y: i32) -> Option<u64> {
+    if !a.strip_box().has(x, y) { return .None }
+    for i in 0..a.sw.spots.len() {
+        let q = a.small_spot(i)
+        let wide = if a.sw.grid { q.pad(-a.px(8)) } else { Rect { l: a.left(), t: q.t - a.px(6), r: a.left() + a.strip_w(), b: q.b + a.px(6) } }
+        if wide.has(x, y) { return .Some(i) }
+    }
+    .None
+}
+/// The scroll thumb of the small slides.
+pub fn App.deck_thumb(a: App) -> (i32, i32) {
+    let v = a.strip_box()
+    if a.sw.full <= v.h() { return (0, 0) }
+    let h = std.num.max((v.h().to_i64() * v.h().to_i64() / a.sw.full.to_i64()).to_i32(), a.px(30))
+    (v.t + (a.sw.strip.to_i64() * (v.h() - h).to_i64() / (a.sw.full - v.h()).to_i64()).to_i32(), h)
+}
+pub fn App.scroll_strip(mut a: App, y: i32) needs { Win } {
+    a.sw.strip = y
+    a.lay_deck()
+    a.repaint()
+}
+/// Scrolls the small slides so that slide `i` can be seen.
+pub fn App.show_small(mut a: App, i: u64) {
+    if i >= a.sw.spots.len() { return }
+    let (q, v) = (a.sw.spots[i], a.strip_box())
+    if q.t - a.px(12) < a.sw.strip { a.sw.strip = q.t - a.px(12) }
+    if q.b + a.px(30) > a.sw.strip + v.h() { a.sw.strip = q.b + a.px(30) - v.h() }
+    a.lay_deck()
+}
+
+pub fn App.zoom_deck(mut a: App, z: i32) needs { Win } {
+    let v = a.deck_box()
+    // The middle of the window stays where it is on the slide.
+    let mid = a.on_slide((v.l + v.r) / 2, (v.t + v.b) / 2)
+    a.sw.fit = false
+    a.sw.zoom = std.num.clamp(z, 10, 400)
+    let k = a.deck_scale()
+    a.sw.x = near(mid.0 * k) + a.px(20) - v.w() / 2
+    a.sw.y = near(mid.1 * k) + a.px(20) - v.h() / 2
+    a.lay_deck()
+    a.repaint()
+}
+
+// ---- Pictures of slides ----------------------------------------------------------------------
+
+/// A number that is another one after anything a slide shows has changed.
+pub fn Deck.stamp(d: Deck, i: u64) -> u64 {
+    let l = d.cards[i].on
+    let m = d.master_of(i)
+    d.cards[i].rev.to_u64() + d.cards[l].rev.to_u64() * 1009 + d.cards[m].rev.to_u64() * 100003 + l * 10000019 + d.cards[d.cards[m].on].rev.to_u64() * 7919
+}
+/// The number a slide shows, and whether it is left out of the show.
+pub fn Deck.number(d: Deck, at: u64) -> u64 { at + std.num.clamp(d.cards[d.main].t.num(0, "firstSlideNum", 1), 0, 100000).to_u64() }
+pub fn Deck.left_out(d: Deck, i: u64) -> bool { !d.cards[i].t.flag(0, "show", true) }
+
+/// Draws the charts of a slide beforehand, as the stage only knows pictures.
+pub fn App.ready_charts(mut a: App, i: u64) needs { Measure } {
+    let list: Vec<(str, f64, f64)> = []
+    for c in [i, a.sw.d.cards[i].on, a.sw.d.master_of(i)] {
+        let t = a.sw.d.cards[c].t
+        for n in 0..t.n.len() {
+            let e = n.to_u32()
+            if !t.n[n].name.ends_with(":chart") { continue }
+            let id = ""
+            for q in t.n[n].attrs { if q.0.ends_with(":id") { id = q.1.clone() } }
+            let .Some(part) = a.sw.d.cards[c].to(id) else { continue }
+            let known = false
+            for p in a.sw.d.pics { if p.0 == "chart:$part" { known = true } }
+            if known { continue }
+            let k = e
+            while k != 0 && !t.is(k, "graphicFrame") { k = t.n[k.to_u64()].up }
+            let s = a.sw.d.seat_of(c, k) ?? Seat1 { w: 480.0, h: 300.0, m: Shift.none() }
+            list.push((move part, s.w, s.h))
+        }
+    }
+    for q in list {
+        let .Some(b) = a.sw.d.part(q.0) else { continue }
+        // Drawn at twice the size of a screen, within reason.
+        let sc = std.f64.min(2.0, 2400.0 / std.f64.max(std.f64.max(q.1, q.2) * 1.3333, 1.0))
+        let (w, h) = (std.num.max(near(q.1 * sc * 1.3333), 8), std.num.max(near(q.2 * sc * 1.3333), 8))
+        let p = try { a.chart_picture(calc.chart_alone(b.clone())?, w, h, sc) } catch { _ => Picture { w: 1, h: 1, px: [0xFFE4E7EC] } }
+        a.sw.d.pics.push(("chart:${q.0}", move p))
+    }
+}
+
+/// Draws part `q` of the slide at place `at`, when the whole of it would be `w` by `h` dots.
+pub fn App.picture_of(mut a: App, at: u64, w: i32, h: i32, q: Rect, hush: u32, hints: bool, grey: bool) -> Picture needs { Measure } {
+    let i = a.sw.d.order[at]
+    a.ready_charts(i)
+    let (kx, ky) = (w.to_f64() / a.sw.d.w, h.to_f64() / a.sw.d.h)
+    let s = Stage.board(q.w(), q.h(), Shift { a: kx, b: 0.0, c: 0.0, d: ky, x: 0.0 - q.l.to_f64(), y: 0.0 - q.t.to_f64() })
+    s.no = a.sw.d.number(at)
+    s.hush = hush
+    s.hints = hints
+    s.fonts_grey = grey
+    s.slide(mut a.sw.d, mut a.l.fonts, i)
+    let px = std.mem.replace(mut s.e.px, [])
+    for k in 0..px.len() { px[k] = px[k] | 0xFF000000 }
+    Picture { w: q.w(), h: q.h(), px: move px }
+}
+
+// ---- Text being changed ----------------------------------------------------------------------
+
+/// The text being changed, laid out, and the way from it to the window.
+pub fn App.edit_set(mut a: App) -> Option<(Set1, Shift)> needs { Measure } {
+    if a.sw.edit == 0 { return .None }
+    let c = a.card()
+    let q = a.sw.d.tints(c)
+    if a.sw.edit == NOTES { return .Some(a.notes_set()) }
+    let no = a.sw.d.number(a.sw.d.at)
+    let .Some(z) = a.sw.d.text_spot(mut a.l.fonts, c, a.sw.edit, a.sw.q, q, no) else { return .None }
+    let m = z.1.then(a.to_window())
+    .Some((z.0, m))
+}
+/// The notes as they stand in their box.
+pub fn App.notes_set(mut a: App) -> (Set1, Shift) needs { Measure } {
+    let v = a.notes_box()
+    let k = a.dpi.to_f64() / 72.0
+    let wide = std.f64.max((v.w() - a.px(36)).to_f64() / k, 20.0)
+    let q = a.sw.d.tints(a.card())
+    let f = a.sw.d.flow(mut a.l.fonts, a.sw.q, Style1 { from: [] }, q, wide, 1.0, 0.0, 1)
+    let high = f.high
+    (Set1 { f: move f, m: Shift.none(), w: wide, h: high }, Shift { a: k, b: 0.0, c: 0.0, d: k, x: (v.l + a.px(14)).to_f64(), y: (v.t + a.px(8) - a.sw.notes_y).to_f64() })
+}
+/// The notes of a slide as text that can be changed, in the colours of the window.
+pub fn App.notes_prose(a: App) -> Prose {
+    let q = bare_prose()
+    q.looks = [Wood.from("<a:rPr sz=\"1100\"><a:solidFill><a:srgbClr val=\"${colour_hex(a.theme().ink)}\"/></a:solidFill></a:rPr>")]
+    let _ = q.type_in(Mark1 {}, scalars(a.sw.d.notes_text(a.card())), 0)
+    q
+}
+
+/// The two ends of the selection in order.
+pub fn ShowPane.ends(p: ShowPane) -> (Mark1, Mark1) { if p.b.before(p.a) { (p.b, p.a) } else { (p.a, p.b) } }
+
+/// Draws the text being changed with its selection onto a picture; `m` takes the text there.
+priv fn App.live_text(mut a: App, mut p: Picture, z: Set1, m: Shift) needs { Measure } {
+    let s = Stage.board(1, 1, Shift.none())
+    s.e.w = p.w
+    s.e.h = p.h
+    s.e.px = std.mem.replace(mut p.px, [])
+    s.no = a.sw.d.number(a.sw.d.at)
+    let (lo, hi) = a.sw.ends()
+    if lo != hi {
+        let cv = Canvas { w: p.w, h: p.h, px: std.mem.replace(mut s.e.px, []), clip: Rect { l: 0, t: 0, r: p.w, b: p.h } }
+        for r in z.f.rows {
+            if r.p < lo.p || r.p > hi.p { continue }
+            let from = if r.p == lo.p { std.num.max(lo.i, r.from) } else { r.from }
+            let to = if r.p == hi.p { std.num.min(hi.i, r.to) } else { r.to }
+            if to < from || r.xs.len() == 0 { continue }
+            let n = r.xs.len() - 1
+            let (x0, x1) = (r.xs[std.num.min(from - r.from, n)], r.xs[std.num.min(to - r.from, n)])
+            // An empty line that is chosen shows a little.
+            if r.p < hi.p && to == r.to { x1 += r.high * 0.2 }
+            if x1 > x0 { s.strip(mut cv, x0, r.top, x1, r.top + r.high, 0x3B82F6, 0.35, m) }
+        }
+        s.e.px = std.mem.replace(mut cv.px, [])
+    }
+    s.write(mut a.l.fonts, z.f, a.sw.q, m)
+    p.px = std.mem.replace(mut s.e.px, [])
+    for k in 0..p.px.len() { p.px[k] = p.px[k] | 0xFF000000 }
+}
+/// Draws the caret.
+priv fn App.draw_mark(mut a: App, z: Set1, m: Shift) {
+    if !a.caret_on || a.typing_in is .Some(_) || a.dialog.ask != Ask.None { return }
+    let (r, x) = z.f.find(a.sw.b)
+    if r >= z.f.rows.len() { return }
+    let q = z.f.rows[r]
+    let (p, e) = (m.at(x, q.top), m.at(x, q.top + q.high))
+    let ink: u32 = if a.sw.edit == NOTES { a.theme().ink } else {
+        // Dark or light, whichever shows on what is behind it.
+        let (i, j) = (near((p.0 + e.0) / 2.0) + a.px(3), near((p.1 + e.1) / 2.0))
+        if i >= 0 && j >= 0 && i < a.cv.w && j < a.cv.h && is_dark(a.cv.px[(j * a.cv.w + i).to_u64()]) { 0xFFFFFF } else { 0x101010 }
+    }
+    a.slant(p, e, std.f64.max(a.px(2).to_f64() * 0.8, 1.0), ink)
+}
+
+// ---- Drawing the window ----------------------------------------------------------------------
+
+pub fn App.draw_deck(mut a: App) needs { Win, Measure } {
+    let t = a.theme()
+    let desk = if a.desk == NO_COLOR { t.desk } else { a.desk }
+    a.cv.fill(Rect { l: a.left(), t: a.top(), r: a.w, b: a.bottom() }, desk)
+    if !a.sw.on { return }
+    a.sw.looks = a.now_looks()
+    a.sw.now_name = if a.sw.looks is .Some(z) { a.l.fonts.faces[z.0.face].name.clone() } else { "" }
+    let late = false
+    if !a.sw.grid { a.draw_slide() }
+    if a.strip_box().w() > 0 { late = a.draw_small_slides(desk) }
+    if !a.sw.grid && a.notes_box().h() > 0 { a.draw_notes() }
+    if late { let _ = Win.set_timer(a.hwnd, 8, 10, 0) }
+}
+
+/// The small slides. Returns whether some are still to be drawn.
+priv fn App.draw_small_slides(mut a: App, desk: u32) -> bool needs { Win, Measure } {
+    let t = a.theme()
+    let v = a.strip_box()
+    let old = a.cv.limit(v)
+    if !a.sw.grid {
+        a.cv.fill(v, mix(t.panel, t.desk, 120))
+        a.cv.fill(Rect { l: v.r - 1, ..v }, t.edge)
+    }
+    let begun = Win.ticks()
+    let (late, any) = (false, false)
+    let ink = if a.sw.grid && is_dark(desk) { 0xE8EAF0 } else { t.dim }
+    for i in 0..a.sw.spots.len() {
+        let q = a.small_spot(i)
+        if q.b + a.px(30) < v.t || q.t - a.px(8) > v.b { continue }
+        let c = a.sw.d.order[i]
+        let key = a.sw.d.stamp(c) * 64 + i * 3
+        let at: Option<u64> = .None
+        let old_one: Option<u64> = .None
+        for k in 0..a.sw.small.len() { if a.sw.small[k].0 == c && a.sw.small[k].2.w == q.w() { if a.sw.small[k].1 == key { at = .Some(k) } else { old_one = .Some(k) } } }
+        // While something is dragged or typed the small ones wait.
+        let wait = a.sw.act != Grab.None || (a.sw.edit != 0 && Win.ticks() - a.sw.typed_at < 400)
+        if at is .None && !(wait && old_one is .Some(_)) && (!any || Win.ticks() - begun < 50) {
+            let p = a.picture_of(i, q.w(), q.h(), Rect { l: 0, t: 0, r: q.w(), b: q.h() }, 0, false, true)
+            any = true
+            if old_one is .Some(k) {
+                a.sw.small[k] = (c, key, move p)
+                at = .Some(k)
+            } else {
+                if a.sw.small.len() > 400 { let _ = splice<(u64, u64, Picture)>(mut a.sw.small, 0, 100, []) }
+                a.sw.small.push((c, key, move p))
+                at = .Some(a.sw.small.len() - 1)
+            }
+        } else if at is .None {
+            late = true
+            at = old_one
+        }
+        a.cv.shadow(q, 0, a.px(5), 40)
+        if at is .Some(k) { a.cv.picture(q.l, q.t, a.sw.small[k].2) } else { a.cv.fill(q, 0xFFFFFF) }
+        let out = a.sw.d.left_out(c)
+        if out { a.cv.tint(q, 0xFFFFFF, 130) }
+        let on = i == a.sw.d.at
+        let some = a.sw.picks.contains(i.to_u32())
+        if on || some { a.cv.ring(q.pad(-a.px(3)), a.px(3), (if on { a.px(3) } else { a.px(2) }).to_f64(), if on { t.accent } else { t.accent2 }) } else { a.cv.frame(q.pad(-1), 1, t.edge) }
+        let no = a.sw.d.number(i)
+        let n = if out { "($no)" } else { "$no" }
+        if a.sw.grid {
+            let say = a.sw.d.title_of(c)
+            a.label(Rect { l: q.l, t: q.b + a.px(7), r: q.r, b: q.b + a.px(26) }, 12, on, 0, "$n  $say", if on { t.accent } else { ink })
+        } else { a.label(Rect { l: v.l + a.px(2), t: q.t, r: q.l - a.px(7), b: q.t + a.px(18) }, 12, on, 2, n, if on { t.accent } else { t.dim }) }
+    }
+    if a.sw.act == Grab.Slides && a.sw.drop is .Some(d) {
+        // Where dragged slides would go.
+        let n = a.sw.spots.len()
+        let q = a.small_spot(if d < n { d } else { n - 1 })
+        if a.sw.grid {
+            let x = if d < n { q.l - a.px(14) } else { q.r + a.px(14) }
+            a.cv.round(Rect { l: x - a.px(2), t: q.t, r: x + a.px(2), b: q.b }, a.px(2), t.accent, t.accent2)
+        } else {
+            let y = if d < n { q.t - a.px(7) } else { q.b + a.px(7) }
+            a.cv.round(Rect { l: q.l, t: y - a.px(2), r: q.r, b: y + a.px(2) }, a.px(2), t.accent, t.accent2)
+        }
+    }
+    let th = a.deck_thumb()
+    if th.1 > 0 { a.cv.round(Rect { l: v.r - a.px(9), t: th.0, r: v.r - a.px(3), b: th.0 + th.1 }, a.px(3), t.dim, t.dim) }
+    a.cv.clip = old
+    late
+}
+
+/// The large slide with what is chosen on it.
+priv fn App.draw_slide(mut a: App) needs { Win, Measure } {
+    let t = a.theme()
+    let v = a.deck_box()
+    let old = a.cv.limit(v)
+    if a.sw.d.order.len() == 0 {
+        a.label(v, 16, false, 1, "There are no slides. Press Enter or click New slide", t.dim)
+        a.cv.clip = old
+        return
+    }
+    let q = a.slide_box()
+    a.cv.shadow(q, 0, a.px(10), 60)
+    let at = a.sw.d.at
+    let c = a.card()
+    let words = a.sw.edit != 0 && a.sw.edit != NOTES
+    let hush = if words { a.sw.edit } else { 0 }
+    // Only the part that shows is drawn when the slide is very large.
+    let (w, h) = (q.w(), q.h())
+    let part = Rect { l: 0, t: 0, r: w, b: h }
+    if w.to_i64() * h.to_i64() > 6000000 { part = Rect { l: std.num.clamp(v.l - q.l, 0, w), t: std.num.clamp(v.t - q.t, 0, h), r: std.num.clamp(v.r - q.l, 0, w), b: std.num.clamp(v.b - q.t, 0, h) } }
+    if part.w() <= 0 || part.h() <= 0 {
+        a.cv.clip = old
+        return
+    }
+    let key = a.sw.d.stamp(c) * 64 + at * 3
+    let ready = a.sw.big is .Some(b) && b.card == c && b.key == key && b.hush == hush && b.w == w && b.h == h && b.q == part
+    if !ready {
+        let from = Win.ticks()
+        let p = a.picture_of(at, w, h, part, hush, true, false)
+        a.sw.took = Win.ticks() - from
+        a.sw.big = .Some(Shown { card: c, key, hush, q: part, w, h, p: move p })
+    }
+    let (l, u) = (q.l + part.l, q.t + part.t)
+    if words && a.edit_set() is .Some(z) {
+        let p = if a.sw.big is .Some(b) { Picture { w: b.p.w, h: b.p.h, px: b.p.px.clone() } } else { Picture { px: [] } }
+        a.live_text(mut p, z.0, z.1.then(Shift { x: 0.0 - l.to_f64(), y: 0.0 - u.to_f64(), ..Shift.none() }))
+        a.cv.picture(l, u, p)
+        a.draw_picks()
+        a.draw_mark(z.0, z.1)
+    } else {
+        if a.sw.big is .Some(b) { a.cv.picture(l, u, b.p) }
+        a.draw_picks()
+    }
+    a.cv.frame(q.pad(-1), 1, t.edge)
+    a.cv.clip = old
+}
+
+/// The nine places a chosen thing is sized and turned by, on the slide: from the top left corner
+/// round, then the one that turns it.
+pub fn App.knobs(a: App, s: Seat1) -> Vec<(f64, f64)> {
+    let m = Seat1 { fh: false, fv: false, ..s }.ready().m
+    let o: Vec<(f64, f64)> = []
+    for q in KNOBS { o.push(m.at(s.w * q.0, s.h * q.1)) }
+    let up = a.px(24).to_f64() / a.deck_scale()
+    o.push(m.at(s.w / 2.0, 0.0 - up))
+    o
+}
+pub const KNOBS: [(f64, f64); 8] = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 0.5), (1.0, 1.0), (0.5, 1.0), (0.0, 1.0), (0.0, 0.5)]
+
+priv fn App.knob(mut a: App, p: (f64, f64), colour: u32) {
+    let (x, y, r) = (near(p.0), near(p.1), a.px(5))
+    let q = Rect { l: x - r, t: y - r, r: x + r + 1, b: y + r + 1 }
+    a.cv.round(q, r, 0xFFFFFF, 0xFFFFFF)
+    a.cv.ring(q, r, 1.6, colour)
+}
+
+/// Frames around the chosen things, guide lines and what is being drawn.
+priv fn App.draw_picks(mut a: App) needs { Measure } {
+    let t = a.theme()
+    let c = a.card()
+    let m = a.to_window()
+    let line = std.f64.max(a.px(1).to_f64(), 1.0)
+    for k in a.sw.things {
+        let .Some(s) = a.sw.d.box_of(c, k) else { continue }
+        if a.sw.d.cards[c].t.is_line(k) {
+            let (p, e) = (m.at(s.m.at(0.0, 0.0).0, s.m.at(0.0, 0.0).1), m.at(s.m.at(s.w, s.h).0, s.m.at(s.w, s.h).1))
+            if a.sw.things.len() == 1 {
+                a.knob(p, t.accent)
+                a.knob(e, t.accent)
+            } else {
+                a.knob(p, t.dim)
+                a.knob(e, t.dim)
+            }
+            continue
+        }
+        let l = a.knobs(s)
+        let w: Vec<(f64, f64)> = []
+        for q in l { w.push(m.at(q.0, q.1)) }
+        for i in 0..4u64 { a.slant(w[i * 2], w[(i * 2 + 2) % 8], line, t.accent) }
+        if a.sw.things.len() == 1 && a.sw.act != Grab.Shift {
+            let turns = !a.sw.d.cards[c].t.is(k, "graphicFrame")
+            if turns { a.slant(w[1], w[8], line, t.accent) }
+            for i in 0..8u64 { a.knob(w[i], t.accent) }
+            if turns { a.knob(w[8], 0x1FA971) }
+        }
+    }
+    if a.sw.edit != 0 && a.sw.edit != NOTES && a.sw.d.cards[c].t.is(a.sw.edit, "tc") {
+        let q = a.sw.d.tints(c)
+        if a.sw.d.cell_box(mut a.l.fonts, c, a.sw.edit, q, 1) is .Some(z) {
+            let n = z.2.then(m)
+            let l = [n.at(z.1.l, z.1.t), n.at(z.1.r, z.1.t), n.at(z.1.r, z.1.b), n.at(z.1.l, z.1.b)]
+            for i in 0..4u64 { a.slant(l[i], l[(i + 1) % 4], line * 2.0, t.accent) }
+        }
+    }
+    for g in a.sw.guides {
+        let (p, e) = if g.0 { (m.at(g.1, 0.0), m.at(g.1, a.sw.d.h)) } else { (m.at(0.0, g.1), m.at(a.sw.d.w, g.1)) }
+        a.slant(p, e, line, 0xE5484D)
+    }
+    if a.sw.act == Grab.Lasso || (a.sw.act == Grab.Draw && a.sw.draw != "line" && a.sw.draw != "arrow") {
+        let (p, e) = (m.at(a.sw.from.0, a.sw.from.1), m.at(a.sw.to.0, a.sw.to.1))
+        let q = Rect { l: near(std.f64.min(p.0, e.0)), t: near(std.f64.min(p.1, e.1)), r: near(std.f64.max(p.0, e.0)), b: near(std.f64.max(p.1, e.1)) }
+        a.cv.tint(q, t.accent, 36)
+        a.cv.frame(q, std.num.max(a.px(1), 1), t.accent)
+    } else if a.sw.act == Grab.Draw {
+        let (p, e) = (m.at(a.sw.from.0, a.sw.from.1), m.at(a.sw.to.0, a.sw.to.1))
+        a.slant(p, e, line * 2.0, t.accent)
+    }
+}
+
+priv fn App.draw_notes(mut a: App) needs { Measure } {
+    let t = a.theme()
+    let v = a.notes_box()
+    a.cv.fill(v, t.panel)
+    a.cv.fill(Rect { b: v.t + 1, ..v }, t.edge)
+    let on = a.sw.edit == NOTES
+    if on { a.cv.fill(Rect { b: v.t + a.px(2), ..v }, t.accent) }
+    if a.sw.d.order.len() == 0 { return }
+    let mine = if on { bare_prose() } else {
+        let p = a.notes_prose()
+        std.mem.replace(mut a.sw.q, move p)
+    }
+    if a.sw.q.empty() && !on { a.label(Rect { l: v.l + a.px(14), t: v.t + a.px(6), r: v.r, b: v.t + a.px(28) }, 13, false, 0, "Notes for the speaker: click to write", t.dim) } else {
+        let old = a.cv.limit(v.pad(a.px(2)))
+        let z = a.notes_set()
+        let was = (a.sw.a, a.sw.b)
+        if !on {
+            a.sw.a = Mark1 {}
+            a.sw.b = Mark1 {}
+        }
+        let p = Picture { w: v.w(), h: v.h(), px: Vec.filled((v.w() * v.h()).to_u64(), t.panel) }
+        a.live_text(mut p, z.0, z.1.then(Shift { x: 0.0 - v.l.to_f64(), y: 0.0 - v.t.to_f64(), ..Shift.none() }))
+        a.cv.picture(v.l, v.t, p)
+        a.cv.fill(Rect { b: v.t + 1, ..v }, t.edge)
+        if on {
+            a.cv.fill(Rect { b: v.t + a.px(2), ..v }, t.accent)
+            a.draw_mark(z.0, z.1)
+        }
+        a.sw.a = was.0
+        a.sw.b = was.1
+        a.cv.clip = old
+    }
+    if !on { a.sw.q = move mine }
+}

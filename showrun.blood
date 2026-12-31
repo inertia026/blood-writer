@@ -1,0 +1,1576 @@
+/// Commands, mouse and keys of the presentation side, and the slide show itself.
+namespace writer
+
+/// Runs a command on this side. False means it is the same on all sides.
+pub fn App.deck_run(mut a: App, id: u32) -> bool needs { All } {
+    if id == S_LINES_OK {
+        a.deck_answer()
+        return true
+    }
+    if id > C_TAB0 && id < C_TAB0 + 9 {
+        let k = id - C_TAB0
+        a.tab = if a.tab == k { 0 } else { k }
+        a.panel_y = 0
+        a.typing_in = .None
+        if a.tab == 8 { a.type_into(F_FIND) }
+        a.lay_deck()
+        a.repaint()
+        return true
+    }
+    // Colours, fonts and other choices from lists.
+    if id >= C_SIZE0 && id < C_FIX0 {
+        a.deck_dress(.Attr { name: "sz", v: "${(id - C_SIZE0) * 100}" })
+        return true
+    }
+    if id >= C_FONT0 && id < C_SIZE0 {
+        let name = ""
+        for m in a.menu.items { if m.0 == id { name = m.2.clone() } }
+        if name != "" { a.deck_dress(.Font(name)) }
+        return true
+    }
+    if id >= D_FILL0 && id < D_FILL0 + 35 {
+        let v = deck_colour((id - D_FILL0).to_u64())
+        a.fill_things(v)
+        return true
+    }
+    if id >= D_EDGE0 && id < D_EDGE0 + 35 {
+        a.line_things(.Colour(deck_colour((id - D_EDGE0).to_u64())))
+        return true
+    }
+    if id >= D_INK0 && id < D_INK0 + 35 {
+        let v = deck_colour((id - D_INK0).to_u64())
+        if v != NO_COLOR { a.deck_dress(.Ink(v)) }
+        return true
+    }
+    if id >= C_HI0 && id < C_HI0 + 8 {
+        let v = MARKERS[(id - C_HI0).to_u64()]
+        a.deck_dress(.Hi(if v == NO_COLOR { .None } else { .Some(v) }))
+        return true
+    }
+    if id >= D_GROUND0 && id < D_GROUND0 + 35 {
+        a.set_grounds((id - D_GROUND0).to_u64())
+        return true
+    }
+    if id >= D_WIDTH0 && id < D_WIDTH0 + 5 {
+        a.line_things(.Width(RIMS[(id - D_WIDTH0).to_u64()]))
+        return true
+    }
+    if id >= D_DASH0 && id < D_DASH0 + 4 {
+        let way: str = DASHES[(id - D_DASH0).to_u64()].0.clone()
+        a.line_things(.Dash(move way))
+        return true
+    }
+    if id >= D_CLEAR0 && id < D_CLEAR0 + 4 {
+        if a.any_thing() {
+            let c = a.card()
+            let q = a.sw.d.tints(c)
+            a.deck_begin("")
+            for k in a.leaves() { a.sw.d.clear_fill(c, k, CLEARS[(id - D_CLEAR0).to_u64()], q) }
+            a.deck_after()
+        }
+        return true
+    }
+    if id >= D_SHAPE0 && id < D_SHAPE0 + 40 {
+        a.pick_draw(READY[(id - D_SHAPE0).to_u64()].0)
+        return true
+    }
+    if id >= D_RESHAPE0 && id < D_RESHAPE0 + 40 {
+        if a.any_thing() {
+            let c = a.card()
+            a.deck_begin("")
+            for k in a.leaves() { a.sw.d.reshape(c, k, READY[(id - D_RESHAPE0).to_u64()].0) }
+            a.deck_after()
+        }
+        return true
+    }
+    if id >= D_LAYOUT0 && id < D_LAYOUT0 + 60 {
+        let l = a.sw.d.layouts()
+        let i = (id - D_LAYOUT0).to_u64()
+        if i >= l.len() || a.sw.d.order.len() == 0 { return true }
+        a.end_words()
+        let cards: Vec<u64> = []
+        for k in a.for_slides() { cards.push(a.sw.d.order[k.to_u64()]) }
+        a.sw.d.begin(cards, "")
+        for c in cards { a.sw.d.set_layout(c, l[i]) }
+        a.sw.things = []
+        a.deck_after()
+        return true
+    }
+    if id >= D_DESIGN0 && id < D_DESIGN0 + 10 {
+        a.end_words()
+        let l = a.sw.d.design_cards()
+        a.sw.d.begin(l, "")
+        a.sw.d.dress_up((id - D_DESIGN0).to_u64())
+        a.sw.small = []
+        a.deck_after()
+        return true
+    }
+    if id >= D_NEW0 && id < D_NEW0 + 10 {
+        a.leave(id)
+        return true
+    }
+    if id >= D_ALIGN0 && id < D_ALIGN0 + 8 {
+        if a.any_thing() {
+            if id >= D_ALIGN0 + 6 && a.sw.things.len() < 3 { a.note = "Choose three or more things to space them evenly" } else {
+                a.deck_begin("")
+                a.sw.d.line_up(a.card(), a.sw.things, id - D_ALIGN0)
+            }
+            a.deck_after()
+        }
+        return true
+    }
+    if id >= D_CELL0 && id < D_CELL0 + 8 {
+        a.deck_table(id - D_CELL0)
+        return true
+    }
+    if id >= D_ENTRY0 && id < D_ENTRY0 + 4 {
+        a.set_entries(.Some(ENTRIES[(id - D_ENTRY0).to_u64()].0), .None)
+        return true
+    }
+    if id >= D_SECS0 && id < D_SECS0 + 5 {
+        a.set_entries(.None, .Some(SECS[(id - D_SECS0).to_u64()]))
+        return true
+    }
+    if id >= D_PER0 && id < D_PER0 + 7 {
+        a.sw.per = id - D_PER0
+        a.repaint()
+        return true
+    }
+    if id >= C_GRID0 && id < C_GRID0 + 80 {
+        a.grid_hot = -1
+        a.end_words()
+        a.need_slide()
+        if a.sw.d.order.len() == 0 { return true }
+        let (r, k) = ((id - C_GRID0) / 10 + 1, (id - C_GRID0) % 10 + 1)
+        let w = a.sw.d.w * 0.76
+        let c = a.card()
+        a.deck_begin("")
+        let t = a.sw.d.add_table(c, r.to_u64(), k.to_u64(), (a.sw.d.w - w) / 2.0, a.sw.d.h * 0.3, w)
+        a.sw.things = [t]
+        a.deck_after()
+        if a.sw.d.cards[c].t.at(t, "graphic/graphicData/tbl") is .Some(b) { if a.sw.d.cards[c].t.cell_at(b, 0, 0) is .Some(x) { a.start_words(x) } }
+        return true
+    }
+    if id >= C_SYM0 && id < C_SYM0 + 48 {
+        a.type_sign(SYMBOLS[(id - C_SYM0).to_u64()])
+        return true
+    }
+    if id >= C_CASE0 && id < C_CASE0 + 5 {
+        a.deck_case(id - C_CASE0)
+        return true
+    }
+    if id >= C_BULLET0 && id < C_BULLET0 + 5 {
+        a.deck_stance(.Mark(id - C_BULLET0 + 1))
+        return true
+    }
+    if id >= C_NUMBER0 && id < C_NUMBER0 + 5 {
+        a.deck_stance(.Mark(id - C_NUMBER0 + 6))
+        return true
+    }
+    if id >= C_LINE0 && id < C_LINE0 + 30 {
+        let (kind, n) = ((id - C_LINE0) / 10, (id - C_LINE0) % 10)
+        if kind == 0 { a.deck_stance(.Lines([90i64, 100, 120, 150, 200][std.num.min(n.to_u64(), 4)])) } else if kind == 1 { a.deck_stance(.Before((n * 6).to_i64())) } else { a.deck_stance(.After((n * 6).to_i64())) }
+        return true
+    }
+    if id >= C_ALIGN && id < C_ALIGN + 4 {
+        let way: str = ["l", "ctr", "r", "just"][(id - C_ALIGN).to_u64()].clone()
+        a.deck_stance(.Align(move way))
+        return true
+    }
+    a.deck_do(id)
+}
+
+/// The rest of the commands, one by one.
+priv fn App.deck_do(mut a: App, id: u32) -> bool needs { All } {
+    match id {
+        C_NEW => a.leave(C_NEW)
+        C_SAVE => a.save(false)
+        C_SAVE_AS | C_COPY_AS => a.save(true)
+        C_PDF => a.deck_out("pdf", "Export as PDF")
+        D_AS_PNG | D_AS_PIC => {
+            a.sw.task = id
+            a.deck_out("png", if id == D_AS_PIC { "Save the chosen slides as pictures" } else { "Save every slide as a picture" })
+        }
+        D_AS_TXT => a.deck_out("txt", "Save the words")
+        C_PRINT => {
+            a.end_words()
+            if a.sw.d.order.len() == 0 { a.note = "There are no slides to print" } else { a.open_print() }
+        }
+        C_UNDO | C_REDO => {
+            let k = a.sw.edit
+            let ends = (a.sw.a, a.sw.b)
+            a.sw.edit = 0
+            let ok = if id == C_UNDO { a.sw.d.undo() } else { a.sw.d.redo() }
+            if !ok { a.note = if id == C_UNDO { "Nothing to undo" } else { "Nothing to do again" } }
+            a.lay_deck()
+            // The text goes on being open if it is still there.
+            if k == NOTES { a.start_words(NOTES) } else if k != 0 && a.sw.d.order.len() > 0 && a.text_there(k) { a.start_words(k) }
+            if a.sw.edit != 0 {
+                a.sw.a = a.sw.q.held(ends.0)
+                a.sw.b = a.sw.q.held(ends.1)
+            }
+            let say = a.note.clone()
+            a.deck_after()
+            a.show_small(a.sw.d.at)
+            a.note = say
+        }
+        C_COPY => { a.note = if a.deck_copy() { "Copied" } else { "Choose something first" } }
+        C_CUT => {
+            if a.deck_copy() { if a.sw.edit != 0 { a.type_words1([]) } else if a.sw.things.len() > 0 && !a.sw.strip_on { a.deck_delete() } else { a.drop_slides() } }
+        }
+        C_PASTE => a.deck_paste(false)
+        C_PASTE_TEXT => a.deck_paste(true)
+        C_ALL => {
+            if a.sw.edit != 0 {
+                a.sw.a = Mark1 {}
+                a.sw.b = a.sw.q.last()
+            } else if a.sw.strip_on || a.sw.grid { a.sw.picks = a.every_slide() } else if a.sw.d.order.len() > 0 { a.sw.things = a.sw.d.cards[a.card()].things() }
+        }
+        C_BOLD | C_ITALIC | C_UNDERLINE | C_STRIKE | C_SUPER | C_SUB | W_CAPS | W_SMALL => a.toggle_look(id)
+        C_CLEAR => a.deck_dress(.Plain)
+        C_GROW | C_SHRINK => {
+            if a.now_looks() is .Some(z) {
+                let n = near(z.0.size).to_u32()
+                let to = n
+                if id == C_GROW { for s in SIZES { if to == n && s > n { to = s } } } else { for s in SIZES { if s < n { to = s } } }
+                if to == n { to = if id == C_GROW { std.num.min(n + 10, 400) } else { std.num.max(n - 1, 1) } }
+                a.deck_dress(.Attr { name: "sz", v: "${to * 100}" })
+            }
+        }
+        C_BULLETS | C_NUMBERS => {
+            let now = if a.now_looks() is .Some(z) { z.2 } else { 0 }
+            let want: u32 = if id == C_BULLETS { 1 } else { 2 }
+            a.deck_stance(.Mark(if now == want { 0 } else if want == 1 { 1 } else { 6 }))
+        }
+        C_INDENT => a.deck_stance(.Level(1))
+        C_OUTDENT => a.deck_stance(.Level(-1))
+        C_FONTS | C_SIZES | C_MARKERS | C_CASES | C_LISTS => a.show_menu(id)
+        C_COLOURS => {
+            let (x, y) = a.menu_spot(id)
+            a.open_menu(x, y, 0, D_INK0, [])
+        }
+        C_SPACES => {
+            let (x, y) = a.menu_spot(id)
+            a.open_menu(x, y, 220, 0, [(C_LINE0, 0, "Lines: close"), (C_LINE0 + 1, 0, "Lines: single"), (C_LINE0 + 2, 0, "Lines: 1.2"), (C_LINE0 + 3, 0, "Lines: 1.5"), (C_LINE0 + 4, 0, "Lines: double"), (0, 0, ""), (C_LINE0 + 10, 0, "Before: none"), (C_LINE0 + 11, 0, "Before: 6"), (C_LINE0 + 12, 0, "Before: 12"), (C_LINE0 + 20, 0, "After: none"), (C_LINE0 + 21, 0, "After: 6"), (C_LINE0 + 22, 0, "After: 12")])
+        }
+        D_SLIDE => a.add_slide()
+        D_DOUBLE => {
+            a.end_words()
+            let l = a.for_slides()
+            if l.len() > 0 {
+                a.sw.d.begin([], "")
+                let at = l[l.len() - 1].to_u64() + 1
+                for k in 0..l.len() {
+                    let z = a.sw.d.lift(a.sw.d.order[l[k].to_u64()])
+                    let _ = a.sw.d.land(z, at + k)
+                }
+                a.show_slides(at, l.len())
+            }
+        }
+        D_DROP => a.drop_slides()
+        D_EARLIER | D_LATER => {
+            a.end_words()
+            let l = a.for_slides()
+            if l.len() > 0 { a.move_slides(if id == D_EARLIER { std.num.max(l[0].to_u64(), 1) - 1 } else { std.num.min(l[l.len() - 1].to_u64() + 2, a.sw.d.order.len()) }) }
+        }
+        D_HIDE => {
+            let cards: Vec<u64> = []
+            for k in a.for_slides() { cards.push(a.sw.d.order[k.to_u64()]) }
+            if cards.len() > 0 {
+                let out = a.sw.d.left_out(cards[0])
+                a.sw.d.begin(cards, "")
+                for c in cards { if out { a.sw.d.cards[c].t.unset(0, "show") } else { a.sw.d.cards[c].t.set(0, "show", "0") } }
+                a.note = if out { "Shown again" } else { "Left out of the slide show" }
+                let say = a.note.clone()
+                a.deck_after()
+                a.note = say
+            }
+        }
+        D_LAYOUTS => {
+            let (x, y) = a.menu_spot(id)
+            let l: Vec<(u32, u64, str)> = []
+            let all = a.sw.d.layouts()
+            for i in 0..std.num.min(all.len(), 60) { l.push((D_LAYOUT0 + i.to_u32(), if a.sw.d.order.len() > 0 && a.sw.d.cards[a.card()].on == all[i] { I_CHECK } else { I_LANDSCAPE }, a.sw.d.cards[all[i]].title())) }
+            if l.len() > 0 { a.open_menu(x, y, 230, 0, move l) }
+        }
+        D_GRID => {
+            a.end_words()
+            a.sw.grid = !a.sw.grid
+            a.sw.things = []
+            a.sw.strip_on = a.sw.grid
+            a.sw.strip = 0
+            a.lay_deck()
+            a.show_small(a.sw.d.at)
+        }
+        D_NOTES => {
+            if a.sw.edit == NOTES { a.end_words() }
+            a.sw.notes_on = !a.sw.notes_on
+            a.lay_deck()
+        }
+        D_SNAP => a.sw.snap = !a.sw.snap
+        D_ROUND => a.sw.round = !a.sw.round
+        D_SHOW => a.start_show(0)
+        D_SHOW_HERE => a.start_show(a.sw.d.at)
+        D_TEXT => a.pick_draw("text")
+        D_LINE => a.pick_draw("line")
+        D_ARROW => a.pick_draw("arrow")
+        D_PICTURE | C_PICTURE | D_GROUND_PIC => {
+            a.sw.task = if id == D_GROUND_PIC { id } else { 0 }
+            a.insert_file = false
+            a.browse(if id == D_GROUND_PIC { "Choose a picture for the background" } else { "Insert a picture" }, false, true)
+        }
+        D_SLIDES_FROM => {
+            a.sw.task = id
+            a.insert_file = false
+            a.browse("Add the slides of another presentation", false, false)
+        }
+        D_FRONT | D_BACK | D_RAISE | D_LOWER => {
+            if a.any_thing() {
+                a.deck_begin("")
+                a.sw.d.restack(a.card(), a.sw.things, id - D_FRONT)
+                a.deck_after()
+            }
+        }
+        D_GROUP => {
+            if a.any_thing() {
+                let c = a.card()
+                a.deck_begin("")
+                let made = a.sw.d.group(c, a.sw.things)
+                if made is .Some(g) { a.sw.things = [g] }
+                a.deck_after()
+                if made is .None { a.note = "Choose two or more shapes, lines or pictures. Titles and tables cannot be in a group" }
+            }
+        }
+        D_UNGROUP => {
+            if a.any_thing() {
+                let c = a.card()
+                a.deck_begin("")
+                let l: Vec<u32> = []
+                for k in a.sw.things { l.append_move(a.sw.d.ungroup(c, k)) }
+                let none = l.len() == 0
+                if !none { a.sw.things = move l }
+                a.deck_after()
+                if none { a.note = "Choose a group first" }
+            }
+        }
+        D_TURN_L | D_TURN_R | D_FLIP | D_FLOP => {
+            if a.any_thing() {
+                let c = a.card()
+                a.deck_begin("")
+                if id == D_TURN_L || id == D_TURN_R { a.sw.d.turn_things(c, a.turnable(), if id == D_TURN_L { -90.0 } else { 90.0 }) } else { a.sw.d.flip_things(c, a.turnable(), id == D_FLOP) }
+                a.deck_after()
+            }
+        }
+        D_TOP | D_MIDDLE | D_LOW => {
+            let l = a.texts()
+            if l.len() > 0 && l[0] != NOTES {
+                let c = a.card()
+                a.deck_begin("")
+                for k in l { a.sw.d.set_anchor(c, k, (id - D_TOP).to_u64()) }
+                a.deck_after()
+            } else { a.note = "Choose a text first" }
+        }
+        D_SHADE => {
+            if a.any_thing() {
+                let c = a.card()
+                let l = a.leaves()
+                let on = !a.sw.d.shaded(c, l[0])
+                a.deck_begin("")
+                for k in l { a.sw.d.shade_with(c, k, on) }
+                a.deck_after()
+            }
+        }
+        D_HEAD | D_TAIL => {
+            if a.any_thing() {
+                let c = a.card()
+                let k = a.leaves()[0]
+                let on = a.sw.d.cards[c].t.attr_at(k, "spPr/ln/${if id == D_HEAD { "headEnd" } else { "tailEnd" }}", "type")
+                let want = on == "" || on == "none"
+                a.line_things(if id == D_HEAD { .Head(want) } else { .Tail(want) })
+            }
+        }
+        D_WIDE | D_OLD | D_PAPER => {
+            a.end_words()
+            let l: Vec<u64> = []
+            for i in 0..a.sw.d.cards.len() { if a.sw.d.cards[i].t.is(0, "sld") || a.sw.d.cards[i].t.is(0, "sldLayout") || a.sw.d.cards[i].t.is(0, "sldMaster") || i == a.sw.d.main { l.push(i) } }
+            let (w, h) = match id { D_WIDE => (12192000i64, 6858000i64), D_OLD => (9144000i64, 6858000i64), _ => (10692000i64, 7560000i64) }
+            a.sw.d.begin(l, "")
+            a.sw.d.resize(w, h)
+            a.sw.small = []
+            a.sw.big = .None
+            a.deck_after()
+        }
+        D_GROUND_ALL => {
+            // The background of this slide on every slide.
+            if a.sw.d.order.len() > 0 {
+                let c = a.card()
+                a.sw.d.begin(a.sw.d.order.clone(), "")
+                let bg = if a.sw.d.cards[c].t.at(0, "cSld/bg") is .Some(b) { a.sw.d.cards[c].t.xml(b) } else { "" }
+                for i in a.sw.d.order.clone() {
+                    if i == c { continue }
+                    let .Some(k) = a.sw.d.cards[i].t.kid(0, "cSld") else { continue }
+                    a.sw.d.cards[i].t.cut_all(k, ["bg"])
+                    if bg == "" { continue }
+                    let g = a.sw.d.cards[i].t.put(k, 0, bg)
+                    // A picture needs a tie of the slide's own.
+                    let ids: Vec<(str, str)> = []
+                    for t in a.sw.d.cards[c].ties.clone() { if bg.contains("\"${t.id}\"") {
+                        let made = a.sw.d.cards[i].tie(t.kind, t.to, t.out)
+                        ids.push((t.id.clone(), move made))
+                    } }
+                    a.sw.d.cards[i].t.new_ties(g, ids)
+                }
+                a.deck_after()
+            }
+        }
+        D_SAME => {
+            if a.sw.d.order.len() > 0 {
+                let e = a.sw.d.cards[a.card()].entry()
+                a.sw.d.begin(a.sw.d.order.clone(), "")
+                for i in a.sw.d.order.clone() { a.sw.d.set_entry(i, e.0, if e.1 > 0 { .Some(std.num.max(e.1 / 1000, 1)) } else { .None }) }
+                a.deck_after()
+                a.note = "All slides now come in the same way"
+            }
+        }
+        D_NUMBER | D_DATE => {
+            if a.sw.d.order.len() > 0 {
+                let kind = if id == D_NUMBER { "sldNum" } else { "dt" }
+                let on = !a.sw.d.has_foot(a.card(), kind)
+                a.end_words()
+                a.sw.d.begin(a.sw.d.order.clone(), "")
+                let day = a.today()
+                for i in a.sw.d.order.clone() { a.sw.d.set_foot(i, kind, if on { .Some(day.clone()) } else { .None }) }
+                a.deck_after()
+                a.note = if on { "Now on every slide" } else { "Taken off every slide" }
+            }
+        }
+        D_FOOT => a.ask_for(id, "Footer on every slide", ["Words, or nothing to take it off"], [""])
+        D_THING_OFF => {
+            a.sw.strip_on = false
+            a.deck_delete()
+        }
+        D_TWIN => {
+            if a.sw.things.len() > 0 && !a.sw.strip_on {
+                a.end_words()
+                let c = a.card()
+                let b = a.sw.d.lift_things(c, a.sw.things)
+                a.deck_begin("")
+                let made = a.sw.d.land_things(c, b, 14.0)
+                a.sw.things = move made
+                a.deck_after()
+            } else { return a.deck_do(D_DOUBLE) }
+        }
+        D_EDIT => { if a.sw.things.len() == 1 { a.edit_thing(a.sw.things[0]) } }
+        D_ABOUT => {
+            let n = a.sw.d.order.len()
+            let words: u64 = 0
+            let out: u64 = 0
+            for c in a.sw.d.order {
+                let inside = false
+                for u in to16(a.sw.d.words_on(c)) {
+                    if u > 32 && !inside { words += 1 }
+                    inside = u > 32
+                }
+                if a.sw.d.left_out(c) { out += 1 }
+            }
+            let name = if a.sw.path == "" { "Not saved yet" } else { base_name(a.sw.path) }
+            let (w, h) = (near(a.sw.d.w * 0.0352777), near(a.sw.d.h * 0.0352777))
+            a.warn("About this presentation", "$name\n$n ${if n == 1 { "slide" } else { "slides" }}, $out left out of the show\n$words words\n$w × $h cm")
+        }
+        C_LINK => {
+            if a.texts().len() == 0 || a.sw.edit == NOTES { a.note = "Select the words for the link first" } else {
+                a.fields[F_URL.to_u64()] = Input.of(a.link_now() ?? "https://")
+                a.menu_open = false
+                a.dialog = Dialog { ask: .Link, title: "Web address", buttons: [(C_LINK_OK, "Add link"), (C_UNLINK, "Remove"), (C_CANCEL, "Cancel")] }
+                a.type_into(F_URL)
+            }
+        }
+        C_LINK_OK | C_UNLINK => {
+            let url = from16(a.fields[F_URL.to_u64()].t)
+            a.close_dialog()
+            if id == C_UNLINK { a.deck_dress(.Link("")) } else if url != "" && url != "https://" {
+                if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:")) { url = if url.contains("@") && !url.contains("/") { "mailto:$url" } else { "https://$url" } }
+                let c = a.card()
+                if a.sw.edit != 0 && a.sw.a == a.sw.b { a.type_words1(scalars(url)) }
+                if a.sw.edit != 0 && a.sw.a == a.sw.b {
+                    let n = scalars(url).len()
+                    a.sw.a = Mark1 { p: a.sw.b.p, i: a.sw.b.i - n }
+                }
+                let tie = a.sw.d.cards[c].tie("hyperlink", url, true)
+                a.deck_dress(.Link(tie))
+                a.sw.a = a.sw.b
+            }
+        }
+        C_OPEN_LINK => { if a.link_now() is .Some(u) { a.open_link(u) } }
+        C_DATE => a.type_sign(a.today())
+        C_FIND => {
+            if a.sw.edit != 0 && a.sw.a != a.sw.b && a.sw.a.p == a.sw.b.p {
+                let (lo, hi) = a.sw.ends()
+                a.fields[F_FIND.to_u64()] = Input.of(a.sw.q.plain(lo, hi))
+            }
+            a.focus_mode = false
+            a.tab = 8
+            a.panel_y = 0
+            a.lay_deck()
+            a.type_into(F_FIND)
+        }
+        C_NEXT => a.deck_find(false)
+        C_PREV => a.deck_find(true)
+        C_REPLACE => a.deck_replace()
+        C_REPLACE_ALL => a.deck_replace_all()
+        W_COUNT_HITS => a.deck_count()
+        C_GOTO => {
+            let n = whole(from16(a.fields[F_PAGE.to_u64()].t)).to_u64()
+            let all = a.sw.d.order.len()
+            if n < 1 || n > all { a.note = if all == 1 { "There is 1 slide" } else { "There are $all slides" } } else {
+                a.typing_in = .None
+                a.go_slide(n - 1)
+            }
+        }
+        C_ZOOM_IN => a.zoom_deck(a.deck_zoom() * 11 / 10 + 1)
+        C_ZOOM_OUT => a.zoom_deck(a.deck_zoom() * 10 / 11)
+        C_ZOOM_100 => a.zoom_deck(100)
+        C_ZOOM_FIT | C_ZOOM_PAGE | D_FIT => {
+            a.sw.fit = true
+            a.lay_deck()
+        }
+        C_FOCUS => {
+            a.focus_mode = !a.focus_mode
+            a.bar = false
+            a.lay_deck()
+        }
+        C_MATCH_CASE => a.match_case = !a.match_case
+        C_AUTOSAVE => {
+            a.autosave = !a.autosave
+            a.note = if a.autosave && a.sw.path == "" { "Save the presentation once so it has a name" } else { "" }
+            a.save_settings()
+        }
+        _ => return !(id == C_OPEN || id == C_CLOSE || id == C_EXIT || id == C_MIN || id == C_MAX || id == C_PRINT_OK || id == C_CANCEL || id == C_KEEP || id == C_LEAVE || id == C_FILE_OK || id == C_UP || id == C_SAVE_NOW || id == C_WRITE || id == C_BACK || id >= C_FILE0 || (id >= C_RECENT0 && id < C_RECENT0 + 100) || (id >= C_THEME0 && id < C_THEME0 + 100) || (id >= C_DESK0 && id < C_DESK0 + 100) || (id >= C_FIELD0 && id < C_FIELD0 + 100) || (id >= C_PLACE0 && id < C_PLACE0 + 100) || (id >= C_KIND0 && id < C_KIND0 + 100) || (id >= C_PRINTER0 && id < C_PRINTER0 + 100) || id == W_DEFAULTS)
+    }
+    a.repaint()
+    true
+}
+
+priv fn App.deck_out(mut a: App, kind: str, title: str) needs { All } {
+    a.end_words()
+    if a.sw.d.order.len() == 0 {
+        a.note = "There are no slides yet"
+        return
+    }
+    a.sw.out = kind.clone()
+    a.ask_name(title)
+}
+/// The answer to a question with a text box.
+priv fn App.deck_answer(mut a: App) needs { Win, Measure } {
+    let s = from16(a.fields[F_A.to_u64()].t).trim().clone()
+    a.close_dialog()
+    if a.sw.d.order.len() == 0 { return }
+    a.end_words()
+    a.sw.d.begin(a.sw.d.order.clone(), "")
+    for i in a.sw.d.order.clone() { a.sw.d.set_foot(i, "ftr", if s == "" { .None } else { .Some(s.clone()) }) }
+    a.deck_after()
+}
+
+/// Whether something is chosen, saying so when not.
+priv fn App.any_thing(mut a: App) -> bool {
+    if a.sw.things.len() > 0 && a.sw.d.order.len() > 0 { return true }
+    a.note = "Choose something on the slide first"
+    false
+}
+/// What is chosen, with the insides of groups in place of the groups.
+priv fn App.leaves(a: App) -> Vec<u32> {
+    let l: Vec<u32> = []
+    for k in a.sw.things { a.sw.d.cards[a.card()].t.leaves_of(k, mut l) }
+    if l.len() == 0 { l.append_move(a.sw.things.clone()) }
+    l
+}
+/// Tables and charts cannot be turned.
+priv fn App.turnable(a: App) -> Vec<u32> {
+    let l: Vec<u32> = []
+    for k in a.sw.things { if !a.sw.d.cards[a.card()].t.is(k, "graphicFrame") { l.push(k) } }
+    l
+}
+priv fn App.text_there(a: App, k: u32) -> bool {
+    for t in a.sw.d.cards[a.card()].things() { if a.sw.d.cards[a.card()].t.texts_of(t).contains(k) { return true } }
+    false
+}
+
+priv fn App.fill_things(mut a: App, v: u32) needs { Win, Measure } {
+    if a.sw.edit != 0 && a.sw.edit != NOTES && a.sw.d.cards[a.card()].t.is(a.sw.edit, "tc") {
+        // The cell being worked in.
+        let c = a.card()
+        a.deck_begin("")
+        a.fill_cell(c, a.sw.edit, v)
+        a.deck_after()
+        return
+    }
+    if !a.any_thing() {
+        a.repaint()
+        return
+    }
+    let c = a.card()
+    a.deck_begin("")
+    for k in a.leaves() {
+        if a.sw.d.cards[c].t.at(k, "graphic/graphicData/tbl") is .Some(_) { for x in a.sw.d.cards[c].t.texts_of(k) { a.fill_cell(c, x, v) } } else if a.sw.d.cards[c].t.kid(k, "spPr") is .Some(sp) { if !a.sw.d.cards[c].t.is(k, "cxnSp") { a.sw.d.cards[c].t.fill_with(sp, v, SHAPE_ORDER) } }
+    }
+    a.deck_after()
+}
+priv fn App.fill_cell(mut a: App, c: u64, x: u32, v: u32) {
+    let p = if a.sw.d.cards[c].t.kid(x, "tcPr") is .Some(p) { p } else { a.sw.d.cards[c].t.add(x, "<a:tcPr/>") }
+    a.sw.d.cards[c].t.fill_with(p, v, CELL_ORDER)
+}
+priv fn App.line_things(mut a: App, how: Edge1) needs { Win, Measure } {
+    if !a.any_thing() {
+        a.repaint()
+        return
+    }
+    let c = a.card()
+    let q = a.sw.d.tints(c)
+    a.deck_begin("")
+    for k in a.leaves() { a.sw.d.line_with(c, k, how, q) }
+    a.deck_after()
+}
+/// Whether a thing throws a shade of its own.
+pub fn Deck.shaded(d: Deck, c: u64, k: u32) -> bool { d.cards[c].t.at(k, "spPr/effectLst/outerShdw") is .Some(_) }
+
+priv fn App.set_grounds(mut a: App, n: u64) needs { Win, Measure } {
+    if a.sw.d.order.len() == 0 { return }
+    let cards: Vec<u64> = []
+    for k in a.for_slides() { cards.push(a.sw.d.order[k.to_u64()]) }
+    a.sw.d.begin(cards, "")
+    for c in cards { a.sw.d.set_ground(c, if n == 0 { .None } else { .Some(deck_colour(n)) }) }
+    a.deck_after()
+}
+priv fn App.set_entries(mut a: App, kind: Option<str>, secs: Option<i64>) needs { Win, Measure } {
+    if a.sw.d.order.len() == 0 { return }
+    let cards: Vec<u64> = []
+    for k in a.for_slides() { cards.push(a.sw.d.order[k.to_u64()]) }
+    a.sw.d.begin(cards, "")
+    for c in cards {
+        let e = a.sw.d.cards[c].entry()
+        let way = if kind is .Some(s) { s.clone() } else { e.0.clone() }
+        let time: Option<i64> = if secs is .Some(n) { if n > 0 { .Some(n) } else { .None } } else if e.1 > 0 { .Some(std.num.max(e.1 / 1000, 1)) } else { .None }
+        a.sw.d.set_entry(c, way, time)
+    }
+    a.deck_after()
+}
+
+/// The table cell that table commands start from.
+pub fn App.here_cell(a: App) -> Option<u32> {
+    if a.sw.d.order.len() == 0 { return .None }
+    let c = a.card()
+    let t = a.sw.d.cards[c].t
+    if a.sw.edit != 0 && a.sw.edit != NOTES && t.is(a.sw.edit, "tc") { return .Some(a.sw.edit) }
+    if a.sw.things.len() != 1 { return .None }
+    let .Some(b) = t.at(a.sw.things[0], "graphic/graphicData/tbl") else { return .None }
+    if a.sw.cell != 0 && t.texts_of(a.sw.things[0]).contains(a.sw.cell) { return .Some(a.sw.cell) }
+    t.cell_at(b, 0, 0)
+}
+priv fn App.deck_table(mut a: App, how: u32) needs { Win, Measure } {
+    let .Some(x) = a.here_cell() else {
+        a.note = "Click a table first"
+        a.repaint()
+        return
+    }
+    let c = a.card()
+    let had = a.sw.edit != 0
+    let at = a.sw.d.cards[c].t.cell_place(x) ?? (0u32, 0u64, 0u64)
+    a.end_words()
+    a.deck_begin("")
+    if !a.sw.d.cards[c].t.table_change(x, how) {
+        for k in a.sw.d.cards[c].things() { if a.sw.d.cards[c].t.at(k, "graphic/graphicData/tbl") is .Some(b) && b == at.0 { a.sw.d.cards[c].t.cut(k) } }
+        a.sw.things = []
+        a.deck_after()
+        return
+    }
+    a.sw.d.frame_size(mut a.l.fonts, c, at.0)
+    a.deck_after()
+    if had {
+        // The caret goes on in the new row or column, or in what is left.
+        let (r, k) = match how { 1 => (at.1 + 1, at.2), 3 => (at.1, at.2 + 1), _ => (at.1, at.2) }
+        for z in [(r, k), (if r > 0 { r - 1 } else { 0 }, k), (r, if k > 0 { k - 1 } else { 0 }), (0u64, 0u64)] {
+            if a.sw.edit != 0 { break }
+            if a.sw.d.cards[c].t.cell_at(at.0, z.0, z.1) is .Some(n) && !a.sw.d.cards[c].t.flag(n, "hMerge", false) && !a.sw.d.cards[c].t.flag(n, "vMerge", false) { a.start_words(n) }
+        }
+    }
+}
+/// Writes down how large a table has become.
+pub fn Deck.frame_size(mut d: Deck, mut fonts: Fonts, c: u64, tbl: u32) needs { Measure } {
+    let k = tbl
+    while k != 0 && !d.cards[c].t.is(k, "graphicFrame") { k = d.cards[c].t.n[k.to_u64()].up }
+    let g = d.grid(mut fonts, c, tbl, d.tints(c), 1)
+    if d.cards[c].t.kid(k, "xfrm") is .Some(x) { if d.cards[c].t.seat(x) is .Some(s) { d.cards[c].t.sit(x, s.x, s.y, g.xs[g.xs.len() - 1], g.ys[g.ys.len() - 1]) } }
+}
+
+/// Bold, italic and the like, off when they are on.
+priv fn App.toggle_look(mut a: App, id: u32) needs { Win, Measure } {
+    let .Some(z) = a.now_looks() else {
+        a.note = "Choose a text first"
+        return
+    }
+    let t = z.0
+    let (name, v) = match id {
+        C_BOLD => ("b", if t.bold { "0" } else { "1" })
+        C_ITALIC => ("i", if t.italic { "0" } else { "1" })
+        C_UNDERLINE => ("u", if t.under { "none" } else { "sng" })
+        C_STRIKE => ("strike", if t.strike { "noStrike" } else { "sngStrike" })
+        C_SUPER => ("baseline", if t.base > 0.0 { "0" } else { "30000" })
+        C_SUB => ("baseline", if t.base < 0.0 { "0" } else { "-25000" })
+        W_SMALL => ("cap", if t.caps == 1 { "none" } else { "small" })
+        _ => ("cap", if t.caps == 2 { "none" } else { "all" })
+    }
+    a.deck_dress(.Attr { name, v })
+}
+
+/// Types a sign or word at the caret, or in a text of its own.
+priv fn App.type_sign(mut a: App, s: str) needs { Win, Measure } {
+    if a.sw.edit == 0 { a.drop_shape("text") }
+    if a.sw.edit != 0 { a.type_words1(scalars(s)) }
+}
+
+/// Changes capitals in the chosen words, or in all text of what is chosen.
+priv fn App.deck_case(mut a: App, how: u32) needs { Win, Measure } {
+    if a.sw.edit != 0 {
+        let (lo, hi) = a.sw.ends()
+        if lo == hi {
+            let w = a.sw.q.word_at(lo)
+            lo = w.0
+            hi = w.1
+        }
+        a.sw.q.recase(lo, hi, how)
+        a.put_words("")
+        return
+    }
+    let l = a.texts()
+    if l.len() == 0 { return }
+    let c = a.card()
+    a.deck_begin("")
+    for k in l { if a.sw.d.cards[c].t.kid(k, "txBody") is .Some(b) {
+        let q = read_prose(a.sw.d.cards[c].t, b)
+        q.recase(Mark1 {}, q.last(), how)
+        q.write(mut a.sw.d.cards[c].t, b)
+    } }
+    a.deck_after()
+}
+/// 0 as in sentences, 1 small, 2 capitals, 3 each word, 4 the other way round.
+pub fn Prose.recase(mut q: Prose, a: Mark1, b: Mark1, how: u32) {
+    for p in a.p..b.p + 1 {
+        let n = q.p[p].l.len()
+        let first = true
+        for i in (if p == a.p { a.i } else { 0 })..(if p == b.p { std.num.min(b.i, n) } else { n }) {
+            let (c, look) = q.p[p].l[i]
+            if c >= 65536 { continue }
+            let small = fold(c.to_u16()).to_u32()
+            let big = upper_of(c)
+            let to = match how { 0 => if first { big } else { small }, 1 => small, 2 => big, 3 => if i == 0 || gap_sign2(q.p[p].l[i - 1].0) { big } else { small }, _ => if c == small { big } else { small } }
+            if c > 32 && how == 0 { first = c == '.' || c == '!' || c == '?' }
+            q.p[p].l[i] = (to, look)
+        }
+    }
+}
+priv fn gap_sign2(c: u32) -> bool { c <= 32 || c == '-' || c == '(' || c == '"' }
+/// The capital of a letter.
+priv fn upper_of(c: u32) -> u32 {
+    let u = to16(calc.upper_str(from16([c.to_u16()])))
+    if u.len() == 1 { u[0].to_u32() } else { c }
+}
+
+/// The address the words at the caret lead to.
+pub fn App.link_now(a: App) -> Option<str> {
+    if a.sw.edit == 0 || a.sw.edit == NOTES { return .None }
+    let n = a.sw.q.look_at(a.sw.b)
+    let .Some(k) = a.sw.q.looks[n.to_u64()].kid(0, "hlinkClick") else { return .None }
+    a.sw.d.cards[a.card()].to(a.sw.q.looks[n.to_u64()].attr(k, "id"))
+}
+
+/// Gets ready to draw a shape with the mouse; a click puts one of a usual size.
+priv fn App.pick_draw(mut a: App, kind: str) needs { All } {
+    a.end_words()
+    a.need_slide()
+    if a.sw.grid { let _ = a.deck_do(D_GRID) }
+    a.sw.draw = if a.sw.draw == kind { "" } else { kind.clone() }
+    a.sw.things = []
+    a.sw.strip_on = false
+    a.note = if a.sw.draw == "" { "" } else if kind == "text" { "Drag on the slide for the width of the text, or click where it starts" } else { "Drag on the slide to draw it, or click for a usual size. Shift keeps it even" }
+    a.repaint()
+}
+
+/// Opens the text of a thing.
+pub fn App.edit_thing(mut a: App, k: u32) needs { Win, Measure } {
+    let c = a.card()
+    let t = a.sw.d.cards[c].t
+    if t.is(k, "sp") { a.start_words(k) } else if t.at(k, "graphic/graphicData/tbl") is .Some(_) { if a.here_cell() is .Some(x) { a.start_words(x) } }
+}
+
+// ---- Mouse -----------------------------------------------------------------------------------
+
+/// The cell of a table under a place on the slide.
+priv fn App.cell_under(mut a: App, k: u32, p: (f64, f64)) -> Option<u32> needs { Measure } {
+    let c = a.card()
+    let .Some(tbl) = a.sw.d.cards[c].t.at(k, "graphic/graphicData/tbl") else { return .None }
+    let .Some(s) = a.sw.d.box_of(c, k) else { return .None }
+    let q = s.m.back().at(p.0, p.1)
+    let g = a.sw.d.grid(mut a.l.fonts, c, tbl, a.sw.d.tints(c), 1)
+    for x in g.cells { if q.0 >= g.xs[x.c] && q.0 < g.xs[x.c + x.w] && q.1 >= g.ys[x.r] && q.1 < g.ys[x.r + x.h] { return .Some(x.tag) } }
+    .None
+}
+/// The place in the open text under the mouse.
+priv fn App.mark_under(mut a: App, x: i32, y: i32) -> Mark1 needs { Measure } {
+    let .Some(z) = a.edit_set() else { return Mark1 {} }
+    let p = z.1.back().at(x.to_f64(), y.to_f64())
+    z.0.f.hit(a.sw.q, p.0, p.1)
+}
+/// Whether a point is in the box of the open text, away from its edge.
+priv fn App.in_words(mut a: App, x: i32, y: i32) -> bool needs { Measure } {
+    if a.sw.edit == 0 { return false }
+    if a.sw.edit == NOTES { return a.notes_box().has(x, y) }
+    let c = a.card()
+    let p = a.on_slide(x, y)
+    if a.sw.d.cards[c].t.is(a.sw.edit, "tc") {
+        let .Some(z) = a.sw.d.cell_box(mut a.l.fonts, c, a.sw.edit, a.sw.d.tints(c), 1) else { return false }
+        let q = z.2.back().at(p.0, p.1)
+        return q.0 >= z.1.l && q.0 <= z.1.r && q.1 >= z.1.t && q.1 <= z.1.b
+    }
+    let .Some(s) = a.sw.d.box_of(c, a.sw.edit) else { return false }
+    let q = s.m.back().at(p.0, p.1)
+    let g = a.px(3).to_f64() / a.deck_scale()
+    q.0 > g && q.1 > g && q.0 < s.w - g && q.1 < s.h - g
+}
+
+pub fn App.deck_down(mut a: App, x: i32, y: i32, shift: bool) needs { All } {
+    if !a.sw.on { return }
+    let ctrl = Win.key(0x11) < 0
+    a.note = ""
+    a.sw.act = .None
+    a.sw.moved = false
+    a.sw.start = Point { x, y }
+    a.sw.guides = []
+    let _ = Win.capture(a.hwnd)
+    a.drag = .Show
+    let v = a.strip_box()
+    if v.w() > 0 && v.has(x, y) {
+        let th = a.deck_thumb()
+        if th.1 > 0 && x >= v.r - a.px(12) {
+            if y >= th.0 && y < th.0 + th.1 {
+                a.drag = .Scroll
+                a.grab = y - th.0
+            } else { a.scroll_strip(a.sw.strip + (if y < th.0 { -1 } else { 1 }) * (v.h() - a.px(40))) }
+            return
+        }
+        a.end_words()
+        a.sw.strip_on = true
+        a.sw.things = []
+        if a.small_under(x, y) is .Some(i) {
+            if a.clicks == 2 && a.sw.grid {
+                a.go_slide(i)
+                let _ = a.deck_run(D_GRID)
+                a.sw.strip_on = false
+                a.drag = .None
+                let _ = Win.release()
+                return
+            }
+            a.sw.again = a.sw.picks.contains(i.to_u32()) && a.sw.picks.len() > 1
+            if a.sw.again && !ctrl && !shift {
+                let l = a.sw.picks.clone()
+                a.go_slide(i)
+                a.sw.picks = move l
+            } else { a.pick_slide(i, ctrl, shift) }
+            a.sw.act = .Slides
+            a.sw.hold = i.to_u32()
+        }
+        a.repaint()
+        return
+    }
+    a.sw.strip_on = false
+    if a.sw.d.order.len() == 0 {
+        a.add_slide()
+        return
+    }
+    if a.notes_box().has(x, y) {
+        a.start_words(NOTES)
+        a.click_words(x, y, shift)
+        return
+    }
+    let p = a.on_slide(x, y)
+    a.sw.from = p
+    a.sw.to = p
+    if a.sw.draw != "" {
+        a.sw.act = .Draw
+        a.repaint()
+        return
+    }
+    if a.knob_at(x, y) is .Some(n) {
+        a.end_words()
+        if a.sw.things.len() == 1 {
+            a.sw.act = if n == 8 { .Turn } else { .Size }
+            a.sw.hold = n
+            a.hold_seats()
+            a.repaint()
+            return
+        }
+    }
+    if a.in_words(x, y) {
+        if ctrl && a.clicks == 1 {
+            let at = a.mark_under(x, y)
+            a.sw.a = at
+            a.sw.b = at
+            if a.link_now() is .Some(u) {
+                a.open_link(u)
+                return
+            }
+        }
+        a.click_words(x, y, shift)
+        return
+    }
+    let was = a.sw.edit
+    a.end_words()
+    let k = a.thing_under(p)
+    if k is .Some(t) {
+        let c = a.card()
+        a.sw.again = a.sw.things.contains(t) && was == 0
+        if shift || ctrl {
+            if a.sw.things.contains(t) && shift {
+                let l: Vec<u32> = []
+                for q in a.sw.things { if q != t { l.push(q) } }
+                a.sw.things = move l
+                a.repaint()
+                return
+            }
+            if !a.sw.things.contains(t) { a.sw.things.push(t) }
+        } else if !a.sw.things.contains(t) { a.sw.things = [t] }
+        if was != 0 && a.sw.d.cards[c].t.texts_of(t).contains(was) { a.sw.again = false }
+        a.sw.hold = t
+        a.sw.act = .Shift
+        a.hold_seats()
+        if a.clicks == 2 {
+            a.sw.act = .None
+            a.open_at(t, x, y)
+        }
+    } else {
+        if !shift && !ctrl { a.sw.things = [] }
+        a.sw.act = .Lasso
+    }
+    a.repaint()
+}
+
+/// Opens the text under the mouse with the caret there.
+priv fn App.open_at(mut a: App, t: u32, x: i32, y: i32) needs { Win, Measure } {
+    let c = a.card()
+    let k = t
+    if a.sw.d.cards[c].t.at(t, "graphic/graphicData/tbl") is .Some(_) {
+        let .Some(z) = a.cell_under(t, a.on_slide(x, y)) else { return }
+        k = z
+    } else if !a.sw.d.cards[c].t.is(t, "sp") { return }
+    a.sw.things = [t]
+    a.start_words(k)
+    if a.sw.edit == 0 { return }
+    let at = a.mark_under(x, y)
+    a.sw.a = at
+    a.sw.b = at
+    if a.clicks == 2 {
+        let w = a.sw.q.word_at(at)
+        a.sw.a = w.0
+        a.sw.b = w.1
+    }
+}
+priv fn App.click_words(mut a: App, x: i32, y: i32, shift: bool) needs { Win, Measure } {
+    let at = a.mark_under(x, y)
+    a.sw.goal = .None
+    if a.clicks == 2 {
+        let w = a.sw.q.word_at(at)
+        a.sw.a = w.0
+        a.sw.b = w.1
+    } else if a.clicks == 3 {
+        a.sw.a = Mark1 { p: at.p, i: 0 }
+        a.sw.b = Mark1 { p: at.p, i: a.sw.q.p[at.p].l.len() }
+    } else {
+        a.set_mark(at, shift)
+        a.sw.act = .Words
+    }
+    a.wake_caret()
+    a.repaint()
+}
+priv fn App.hold_seats(mut a: App) {
+    let c = a.card()
+    let l: Vec<(u32, Seat1)> = []
+    for k in a.sw.things { if a.sw.d.seat_of(c, k) is .Some(s) { l.push((k, s)) } }
+    a.sw.seats = move l
+}
+
+/// Lines and middles that things snap to: upright ones and level ones.
+priv fn App.snap_lines(a: App) -> (Vec<f64>, Vec<f64>) {
+    let (xs, ys): (Vec<f64>, Vec<f64>) = ([0.0, a.sw.d.w / 2.0, a.sw.d.w], [0.0, a.sw.d.h / 2.0, a.sw.d.h])
+    let c = a.card()
+    for k in a.sw.d.cards[c].things() {
+        if a.sw.things.contains(k) { continue }
+        if a.sw.d.box_of(c, k) is .Some(s) {
+            let q = s.around()
+            xs.append_move([q.0, (q.0 + q.2) / 2.0, q.2])
+            ys.append_move([q.1, (q.1 + q.3) / 2.0, q.3])
+        }
+    }
+    (move xs, move ys)
+}
+/// How far to go so that one of the places meets a line, and that line.
+priv fn snap_to(places: [f64], lines: [f64], reach: f64) -> Option<(f64, f64)> {
+    let best: Option<(f64, f64)> = .None
+    let least = reach
+    for p in places { for l in lines { if std.f64.abs(l - p) < least {
+        least = std.f64.abs(l - p)
+        best = .Some((l - p, l))
+    } } }
+    best
+}
+
+pub fn App.deck_move(mut a: App, x: i32, y: i32) needs { Win, Measure } {
+    let far = std.num.max(x - a.sw.start.x, a.sw.start.x - x) + std.num.max(y - a.sw.start.y, a.sw.start.y - y)
+    if a.sw.act == Grab.Slides {
+        if far < a.px(5) && a.sw.drop is .None { return }
+        let n = a.sw.spots.len()
+        let to = n
+        for i in 0..n {
+            let q = a.small_spot(i)
+            let before = if a.sw.grid { y < q.t - a.px(10) || (y < q.b + a.px(28) && x < (q.l + q.r) / 2) } else { y < (q.t + q.b) / 2 }
+            if before && to == n { to = i }
+        }
+        a.sw.drop = .Some(to)
+        // Near the edge the small slides roll.
+        let v = a.strip_box()
+        if y < v.t + a.px(16) || y > v.b - a.px(16) {
+            a.sw.strip += if y < v.t + a.px(16) { -a.px(14) } else { a.px(14) }
+            a.lay_deck()
+            let _ = Win.set_timer(a.hwnd, 3, 40, 0)
+        }
+        a.repaint()
+        return
+    }
+    if a.sw.act == Grab.Words {
+        a.sw.b = a.mark_under(x, y)
+        a.see_mark()
+        a.repaint()
+        return
+    }
+    let p = a.on_slide(x, y)
+    a.sw.to = p
+    if a.sw.act == Grab.Lasso || a.sw.act == Grab.Draw {
+        a.sw.moved = far >= a.px(4)
+        a.repaint()
+        return
+    }
+    if !(a.sw.act == Grab.Shift || a.sw.act == Grab.Size || a.sw.act == Grab.Turn) || a.sw.seats.len() == 0 { return }
+    if !a.sw.moved {
+        if far < a.px(4) { return }
+        a.sw.moved = true
+        if a.sw.act == Grab.Shift && Win.key(0x11) < 0 {
+            // With Ctrl a copy goes along and the first stays.
+            let c = a.card()
+            let b = a.sw.d.lift_things(c, a.sw.things)
+            a.deck_begin("")
+            let made = a.sw.d.land_things(c, b, 0.0)
+            a.sw.things = move made
+            a.hold_seats()
+        } else { a.deck_begin("") }
+        a.sw.d.rest()
+    }
+    a.drag_things(p)
+    let c = a.card()
+    a.sw.d.cards[c].rev += 1
+    a.repaint()
+}
+
+/// Puts the chosen things where the drag has them.
+priv fn App.drag_things(mut a: App, p: (f64, f64)) needs { Win, Measure } {
+    let c = a.card()
+    let (dx, dy) = (p.0 - a.sw.from.0, p.1 - a.sw.from.1)
+    let shift = Win.key(0x10) < 0
+    let free = Win.key(0x12) < 0 || !a.sw.snap
+    let reach = a.px(6).to_f64() / a.deck_scale()
+    a.sw.guides = []
+    if a.sw.act == Grab.Shift {
+        if shift { if std.f64.abs(dx) > std.f64.abs(dy) { dy = 0.0 } else { dx = 0.0 } }
+        if !free {
+            let o = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+            for z in a.sw.seats {
+                let q = z.1.ready().around()
+                o = (std.f64.min(o.0, q.0), std.f64.min(o.1, q.1), std.f64.max(o.2, q.2), std.f64.max(o.3, q.3))
+            }
+            let l = a.snap_lines()
+            if !(shift && dx == 0.0) { if snap_to([o.0 + dx, (o.0 + o.2) / 2.0 + dx, o.2 + dx], l.0, reach) is .Some(s) {
+                dx += s.0
+                a.sw.guides.push((true, s.1))
+            } }
+            if !(shift && dy == 0.0) { if snap_to([o.1 + dy, (o.1 + o.3) / 2.0 + dy, o.3 + dy], l.1, reach) is .Some(s) {
+                dy += s.0
+                a.sw.guides.push((false, s.1))
+            } }
+        }
+        for z in a.sw.seats.clone() { a.sw.d.put_seat(c, z.0, Seat1 { x: z.1.x + dx, y: z.1.y + dy, ..z.1 }) }
+        return
+    }
+    let (k, s) = a.sw.seats[0]
+    if a.sw.d.cards[c].t.is_line(k) {
+        let m = s.ready().m
+        let (u, v) = (m.at(0.0, 0.0), m.at(s.w, s.h))
+        let still = if a.sw.hold == 0 { v } else { u }
+        let to = p
+        if !free {
+            let l = a.snap_lines()
+            if snap_to([to.0], l.0, reach) is .Some(q) { to = (q.1, to.1) }
+            if snap_to([to.1], l.1, reach) is .Some(q) { to = (to.0, q.1) }
+        }
+        if shift { if std.f64.abs(to.0 - still.0) > std.f64.abs(to.1 - still.1) { to = (to.0, still.1) } else { to = (still.0, to.1) } }
+        let (b, e) = if a.sw.hold == 0 { (to, still) } else { (still, to) }
+        a.sw.d.put_seat(c, k, Seat1 { x: std.f64.min(b.0, e.0), y: std.f64.min(b.1, e.1), w: std.f64.abs(e.0 - b.0), h: std.f64.abs(e.1 - b.1), rot: 0.0, fh: e.0 < b.0, fv: e.1 < b.1, m: Shift.none() })
+        return
+    }
+    let mid = (s.x + s.w / 2.0, s.y + s.h / 2.0)
+    if a.sw.act == Grab.Turn {
+        let r = std.f64.atan2(p.0 - mid.0, mid.1 - p.1) * 57.29577951308232
+        // Shift turns in steps; straight up and level hold a little.
+        let step = if shift { 15.0 } else { 90.0 }
+        let near_step = (r / step).round() * step
+        if shift || std.f64.abs(r - near_step) < 3.0 { r = near_step }
+        a.sw.d.put_seat(c, k, Seat1 { rot: r, ..s })
+        return
+    }
+    let g = KNOBS[a.sw.hold.to_u64()]
+    let (sx, sy) = (g.0 * 2.0 - 1.0, g.1 * 2.0 - 1.0)
+    let back = turn_shift(0.0 - s.rot).at(dx, dy)
+    let (w, h) = (std.f64.max(s.w + sx * back.0, 4.0), std.f64.max(s.h + sy * back.1, 4.0))
+    if s.rot == 0.0 && !free {
+        let l = a.snap_lines()
+        if sx != 0.0 { if snap_to([if sx > 0.0 { s.x + w } else { s.x + s.w - w }], l.0, reach) is .Some(q) {
+            w = std.f64.max(w + q.0 * sx, 4.0)
+            a.sw.guides.push((true, q.1))
+        } }
+        if sy != 0.0 { if snap_to([if sy > 0.0 { s.y + h } else { s.y + s.h - h }], l.1, reach) is .Some(q) {
+            h = std.f64.max(h + q.0 * sy, 4.0)
+            a.sw.guides.push((false, q.1))
+        } }
+    }
+    let whole = a.sw.d.cards[c].t.is(k, "pic") != shift
+    if whole && sx != 0.0 && sy != 0.0 && s.w > 0.5 && s.h > 0.5 {
+        let n = std.f64.max(w / s.w, h / s.h)
+        w = s.w * n
+        h = s.h * n
+        a.sw.guides = []
+    }
+    // The side across stays where it is.
+    let by = turn_shift(s.rot).at(sx * (w - s.w) / 2.0, sy * (h - s.h) / 2.0)
+    a.sw.d.put_seat(c, k, Seat1 { x: mid.0 + by.0 - w / 2.0, y: mid.1 + by.1 - h / 2.0, w, h, ..s })
+}
+
+pub fn App.deck_up(mut a: App) needs { All } {
+    let act = a.sw.act
+    a.sw.act = .None
+    a.sw.guides = []
+    match act {
+        .Slides => {
+            if a.sw.drop is .Some(to) {
+                a.sw.drop = .None
+                a.move_slides(to)
+            } else if a.sw.again && !(Win.key(0x11) < 0) && !(Win.key(0x10) < 0) { a.go_slide(a.sw.hold.to_u64()) }
+        }
+        .Draw => {
+            let kind = a.sw.draw.clone()
+            a.sw.draw = ""
+            let (p, q) = (a.sw.from, a.sw.to)
+            if a.sw.moved { a.place_drawn(kind, p, q, Win.key(0x10) < 0) } else {
+                let (w, h) = match kind { "line" | "arrow" => (200.0f64, 0.0f64), "text" => (0.0f64, 0.0f64), _ => (170.0f64, 120.0f64) }
+                if text_shape(kind) { w = 120.0 }
+                a.place_drawn(kind, p, (p.0 + w, p.1 + h), false)
+            }
+        }
+        .Lasso => {
+            if a.sw.moved {
+                let c = a.card()
+                let (p, q) = (a.sw.from, a.sw.to)
+                let (l, t, r, b) = (std.f64.min(p.0, q.0), std.f64.min(p.1, q.1), std.f64.max(p.0, q.0), std.f64.max(p.1, q.1))
+                for k in a.sw.d.cards[c].things() { if a.sw.d.box_of(c, k) is .Some(s) {
+                    let z = s.around()
+                    if z.0 >= l && z.1 >= t && z.2 <= r && z.3 <= b && !a.sw.things.contains(k) { a.sw.things.push(k) }
+                } }
+            }
+        }
+        .Shift | .Size | .Turn => {
+            if a.sw.moved {
+                if act == Grab.Size {
+                    // Text boxes stay as high as their text.
+                    let c = a.card()
+                    let q = a.sw.d.tints(c)
+                    for k in a.sw.things.clone() { a.sw.d.fit_box(mut a.l.fonts, c, k, q) }
+                }
+                a.deck_after()
+            } else if act == Grab.Shift && a.sw.things.len() == 1 && !(Win.key(0x10) < 0) && !(Win.key(0x11) < 0) {
+                // A click on a text opens it; on other shapes the second click does.
+                let k = a.sw.hold
+                let c = a.card()
+                let t = a.sw.d.cards[c].t
+                let words = t.flag_at_box(k) || t.holder(k) is .Some(_)
+                if t.is(k, "sp") && !t.is_line(k) && (words || a.sw.again) || (t.at(k, "graphic/graphicData/tbl") is .Some(_) && a.sw.again) { a.open_at(k, a.sw.start.x, a.sw.start.y) }
+            }
+        }
+        _ => {}
+    }
+    a.sw.moved = false
+    a.repaint()
+}
+
+pub fn App.deck_context(mut a: App, x: i32, y: i32) needs { All } {
+    if !a.sw.on { return }
+    if a.sw.live {
+        a.step_show(-1)
+        return
+    }
+    let m: Vec<(u32, u64, str)> = []
+    if a.small_under(x, y) is .Some(i) {
+        a.end_words()
+        a.sw.strip_on = true
+        a.sw.things = []
+        if !a.sw.picks.contains(i.to_u32()) { a.go_slide(i) }
+        m = [(D_SLIDE, I_NEW, "New slide after this"), (D_DOUBLE, I_COPY, "Double"), (D_LAYOUTS, I_LANDSCAPE, "Layout…"), (D_HIDE, I_VIEW, if a.sw.d.left_out(a.card()) { "Show in the slide show" } else { "Leave out of the show" }), (0, 0, ""), (C_CUT, I_CUT, "Cut"), (C_COPY, I_COPY, "Copy"), (C_PASTE, I_PASTE, "Paste"), (0, 0, ""), (D_AS_PIC, I_PICTURE, "Save as a picture…"), (D_DROP, I_CLOSE, "Delete")]
+        a.open_menu(x, y, 230, 0, move m)
+        return
+    }
+    if !a.deck_box().has(x, y) || a.sw.d.order.len() == 0 {
+        if a.notes_box().has(x, y) || a.strip_box().has(x, y) { a.open_menu(x, y, 200, 0, [(C_PASTE, I_PASTE, "Paste"), (D_SLIDE, I_NEW, "New slide")]) }
+        return
+    }
+    a.sw.strip_on = false
+    if a.in_words(x, y) {
+        if a.sw.a == a.sw.b {
+            let at = a.mark_under(x, y)
+            a.set_mark(at, false)
+        }
+        m = [(C_CUT, I_CUT, "Cut"), (C_COPY, I_COPY, "Copy"), (C_PASTE, I_PASTE, "Paste"), (0, 0, ""), (C_LINK, I_LINK, "Link…")]
+        if a.link_now() is .Some(_) { m.push((C_OPEN_LINK, I_LINK, "Open link")) }
+        if a.sw.d.cards[a.card()].t.is(a.sw.edit, "tc") { m.append_move(table_menu()) } else { m.append_move([(C_CASES, I_CASE, "Change case…"), (C_ALL, I_TEXT, "Select all")]) }
+        a.open_menu(x, y, 220, 0, move m)
+        return
+    }
+    a.end_words()
+    let p = a.on_slide(x, y)
+    if a.thing_under(p) is .Some(k) {
+        if !a.sw.things.contains(k) { a.sw.things = [k] }
+        let c = a.card()
+        let grid = a.sw.d.cards[c].t.at(k, "graphic/graphicData/tbl") is .Some(_)
+        let (shape, group) = (a.sw.d.cards[c].t.is(k, "sp"), a.sw.d.cards[c].t.is(k, "grpSp"))
+        m = [(C_CUT, I_CUT, "Cut"), (C_COPY, I_COPY, "Copy"), (C_PASTE, I_PASTE, "Paste"), (D_TWIN, I_COPY, "Double  Ctrl+D"), (0, 0, "")]
+        if a.sw.things.len() == 1 && (shape || grid) { m.push((D_EDIT, I_TEXT, "Change the text")) }
+        if grid {
+            if a.cell_under(k, p) is .Some(z) { a.sw.cell = z }
+            m.append_move(table_menu())
+        }
+        m.append_move([(D_FRONT, I_UP, "To the front"), (D_BACK, I_DOWN, "To the back")])
+        if a.sw.things.len() > 1 { m.push((D_GROUP, I_MERGE, "Group")) } else if group { m.push((D_UNGROUP, I_SPLIT, "Take apart")) }
+        m.push((D_THING_OFF, I_CLOSE, "Delete"))
+    } else {
+        a.sw.things = []
+        m = [(C_PASTE, I_PASTE, "Paste"), (D_LAYOUTS, I_LANDSCAPE, "Layout…"), (D_TEXT, I_TEXT, "Text box"), (D_PICTURE, I_PICTURE, "Picture…"), (0, 0, ""), (D_SHOW_HERE, I_LANDSCAPE, "Show from this slide"), (D_AS_PIC, I_PICTURE, "Save as a picture…")]
+    }
+    a.open_menu(x, y, 220, 0, move m)
+}
+priv fn table_menu() -> Vec<(u32, u64, str)> { [(0, 0, ""), (D_CELL0, I_ROWUP, "Row above"), (D_CELL0 + 1, I_ROWDOWN, "Row below"), (D_CELL0 + 2, I_COLLEFT, "Column left"), (D_CELL0 + 3, I_COLRIGHT, "Column right"), (D_CELL0 + 4, I_DELROW, "Delete row"), (D_CELL0 + 5, I_DELCOL, "Delete column"), (D_CELL0 + 6, I_MERGE, "Join with the next"), (D_CELL0 + 7, I_SPLIT, "Take apart"), (0, 0, "")] }
+
+/// The mouse pointer on this side.
+pub fn App.deck_cursor(mut a: App, x: i32, y: i32) -> u64 needs { Measure } {
+    if a.strip_box().has(x, y) { return if a.small_under(x, y) is .Some(_) { 32649 } else { 32512 } }
+    if a.sw.d.order.len() == 0 { return 32649 }
+    if a.notes_box().has(x, y) { return 32513 }
+    if a.sw.draw != "" { return 32515 }
+    if a.sw.act == Grab.Shift { return 32646 }
+    if a.knob_at(x, y) is .Some(n) {
+        if n == 8 { return 32649 }
+        if a.sw.d.cards[a.card()].t.is_line(a.sw.things[0]) { return 32515 }
+        // Arrows that turn with the thing.
+        let rot = if a.sw.d.seat_of(a.card(), a.sw.things[0]) is .Some(s) { s.rot } else { 0.0 }
+        let turn = (n.to_i32() + near(rot / 45.0) + 80) % 4
+        return match turn { 0 => 32642, 1 => 32645, 2 => 32643, _ => 32644 }
+    }
+    if a.in_words(x, y) { return 32513 }
+    if a.thing_under(a.on_slide(x, y)) is .Some(_) { 32646 } else { 32512 }
+}
+
+pub fn App.deck_wheel(mut a: App, x: i32, turn: i32, flat: bool) needs { Win, Measure } {
+    let v = a.strip_box()
+    if a.sw.grid || x < v.r {
+        a.scroll_strip(a.sw.strip - turn * a.px(90) / 120)
+        return
+    }
+    if a.sw.fit {
+        // A slide that is shown whole gives way to the next.
+        if a.sw.edit == 0 { a.turn_slide(if turn > 0 { -1 } else { 1 }) }
+        return
+    }
+    if flat { a.sw.x -= turn * a.px(80) / 120 } else { a.sw.y -= turn * a.px(80) / 120 }
+    a.lay_deck()
+    a.repaint()
+}
+priv fn App.turn_slide(mut a: App, by: i32) needs { Win, Measure } {
+    let to = a.sw.d.at.to_i32() + by
+    if to >= 0 && to.to_u64() < a.sw.d.order.len() { a.go_slide(to.to_u64()) }
+}
+
+// ---- Keys ------------------------------------------------------------------------------------
+
+pub fn App.deck_typed(mut a: App, c: u16) needs { Win, Measure } {
+    if a.sw.live || !a.sw.on { return }
+    if a.sw.edit == 0 {
+        // Typing with one thing chosen goes on in its text.
+        if a.sw.things.len() != 1 || a.sw.strip_on { return }
+        a.edit_thing(a.sw.things[0])
+        if a.sw.edit == 0 { return }
+    }
+    // Letters beyond the first plane come as two units.
+    if c >= 0xD800 && c < 0xDC00 {
+        a.sw.pair = c
+        return
+    }
+    let u = c.to_u32()
+    if c >= 0xDC00 && c < 0xE000 {
+        if a.sw.pair == 0 { return }
+        u = 0x10000 + ((a.sw.pair.to_u32() - 0xD800) << 10) + (u - 0xDC00)
+    }
+    a.sw.pair = 0
+    a.type_words1([u])
+}
+
+pub fn App.deck_key(mut a: App, vk: u32, shift: bool, ctrl: bool, alt: bool) -> bool needs { All } {
+    if a.sw.edit != 0 && !alt && a.words_key(vk, shift, ctrl) { return true }
+    let n = a.sw.d.order.len()
+    if !ctrl && !alt && a.sw.things.len() > 0 && !a.sw.strip_on && vk >= 0x25 && vk <= 0x28 {
+        // Arrows nudge what is chosen.
+        let d: f64 = if shift { 10.0 } else { 1.0 }
+        let c = a.card()
+        a.sw.d.begin([c], "nudge")
+        a.sw.d.shift_things(c, a.sw.things, if vk == 0x25 { -d } else if vk == 0x27 { d } else { 0.0 }, if vk == 0x26 { -d } else if vk == 0x28 { d } else { 0.0 })
+        a.deck_after()
+        return true
+    }
+    let cols: i32 = if a.sw.grid { std.num.max((a.strip_box().w() - a.px(20)) / a.px(236), 1) } else { 1 }
+    match vk {
+        0x26 | 0x25 | 0x21 | 0x28 | 0x27 | 0x22 => {
+            let by = if vk == 0x26 { -cols } else if vk == 0x28 { cols } else if vk == 0x25 || vk == 0x21 { -1 } else { 1 }
+            let to = a.sw.d.at.to_i32() + by
+            if ctrl && a.sw.strip_on { a.run(if by < 0 { D_EARLIER } else { D_LATER }) } else if shift && a.sw.strip_on && to >= 0 && to.to_u64() < n { a.pick_slide(to.to_u64(), false, true) } else { a.turn_slide(by) }
+        }
+        0x24 => a.go_slide(0)
+        0x23 => { if n > 0 { a.go_slide(n - 1) } }
+        0x2E | 0x08 => {
+            if a.sw.things.len() > 0 || a.sw.strip_on || a.sw.grid { a.deck_delete() }
+        }
+        0x0D => {
+            if alt { return false }
+            if a.sw.grid && n > 0 { a.run(D_GRID) } else if a.sw.things.len() == 1 && !a.sw.strip_on {
+                a.edit_thing(a.sw.things[0])
+                a.repaint()
+            } else { a.run(D_SLIDE) }
+        }
+        0x71 => { if a.sw.things.len() == 1 { a.edit_thing(a.sw.things[0]) } }
+        0x09 => {
+            if ctrl || alt { return false }
+            if n > 0 {
+                // From one thing to the next.
+                let l = a.sw.d.cards[a.card()].things()
+                if l.len() > 0 {
+                    let at: Option<u64> = .None
+                    for i in 0..l.len() { if a.sw.things.len() > 0 && a.sw.things[0] == l[i] { at = .Some(i) } }
+                    let to = if at is .Some(i) { if shift { (i + l.len() - 1) % l.len() } else { (i + 1) % l.len() } } else if shift { l.len() - 1 } else { 0 }
+                    a.sw.things = [l[to]]
+                    a.sw.strip_on = false
+                    a.repaint()
+                }
+            }
+        }
+        0x1B => {
+            if a.sw.act != Grab.None {
+                // Puts what is being dragged back.
+                if a.sw.moved && (a.sw.act == Grab.Shift || a.sw.act == Grab.Size || a.sw.act == Grab.Turn) {
+                    let _ = a.sw.d.undo()
+                    a.sw.d.ahead = []
+                }
+                a.sw.act = .None
+                a.sw.drop = .None
+                a.sw.guides = []
+                a.drag = .None
+                let _ = Win.release()
+                a.deck_after()
+            } else if a.sw.draw != "" {
+                a.sw.draw = ""
+                a.note = ""
+            } else if a.sw.things.len() > 0 { a.sw.things = [] } else if a.focus_mode { a.run(C_FOCUS) } else if a.sw.grid { a.run(D_GRID) }
+            a.repaint()
+        }
+        0x72 => a.run(if shift { C_PREV } else { C_NEXT })
+        0x73 => { if alt { a.leave(C_EXIT) } else { return false } }
+        0x74 => a.run(if shift { D_SHOW_HERE } else { D_SHOW })
+        0x7A => a.run(C_FOCUS)
+        0x7B => a.run(C_SAVE_AS)
+        _ => {
+            if !ctrl { return false }
+            let id: u32 = match vk {
+                'N' => C_NEW
+                'M' => D_SLIDE
+                'O' => C_OPEN
+                'S' => if shift { C_SAVE_AS } else { C_SAVE }
+                'P' => C_PRINT
+                'Z' => if shift { C_REDO } else { C_UNDO }
+                'Y' => C_REDO
+                'X' => C_CUT
+                'C' => C_COPY
+                'V' => if shift { C_PASTE_TEXT } else { C_PASTE }
+                'A' => C_ALL
+                'D' => D_TWIN
+                'G' => if shift { D_UNGROUP } else { D_GROUP }
+                'F' | 'H' => C_FIND
+                'B' => C_BOLD
+                'I' => C_ITALIC
+                'U' => C_UNDERLINE
+                'K' => C_LINK
+                'L' => C_ALIGN
+                'E' => C_ALIGN + 1
+                'R' => C_ALIGN + 2
+                'J' => C_ALIGN + 3
+                'W' => C_CLOSE
+                ' ' => C_CLEAR
+                0xDD => C_GROW
+                0xDB => C_SHRINK
+                0xBB => if shift { C_SUPER } else { C_SUB }
+                0x6B => C_ZOOM_IN
+                0x6D | 0xBD => C_ZOOM_OUT
+                '0' | 0x60 => D_FIT
+                _ => 0
+            }
+            if id == 0 { return false }
+            a.run(id)
+        }
+    }
+    true
+}
+
+/// Keys while a text is open. False passes the key on.
+priv fn App.words_key(mut a: App, vk: u32, shift: bool, ctrl: bool) -> bool needs { All } {
+    let at = a.sw.b
+    let (lo, hi) = a.sw.ends()
+    match vk {
+        0x25 | 0x27 => {
+            let right = vk == 0x27
+            a.sw.goal = .None
+            let to = if lo != hi && !shift && !ctrl { if right { hi } else { lo } } else { a.sw.q.beside(at, right, ctrl) }
+            a.set_mark(to, shift)
+        }
+        0x26 | 0x28 => {
+            let .Some(z) = a.edit_set() else { return false }
+            let (r, x) = z.0.f.find(at)
+            let goal = a.sw.goal ?? x
+            let n = z.0.f.rows.len()
+            if n == 0 { return true }
+            let to = if vk == 0x26 { if r == 0 { Mark1 { p: 0, i: 0 } } else { z.0.f.hit(a.sw.q, goal, z.0.f.rows[r - 1].top + z.0.f.rows[r - 1].high / 2.0) } } else if r + 1 >= n { a.sw.q.last() } else { z.0.f.hit(a.sw.q, goal, z.0.f.rows[r + 1].top + z.0.f.rows[r + 1].high / 2.0) }
+            a.set_mark(to, shift)
+            a.sw.goal = .Some(goal)
+        }
+        0x24 | 0x23 => {
+            a.sw.goal = .None
+            if ctrl {
+                a.set_mark(if vk == 0x24 { Mark1 {} } else { a.sw.q.last() }, shift)
+                return true
+            }
+            let .Some(z) = a.edit_set() else { return false }
+            let (r, _) = z.0.f.find(at)
+            if r >= z.0.f.rows.len() { return true }
+            let row = z.0.f.rows[r]
+            let last = r + 1 >= z.0.f.rows.len() || z.0.f.rows[r + 1].p != row.p
+            a.set_mark(Mark1 { p: row.p, i: if vk == 0x24 { row.from } else if last { row.to } else { std.num.max(row.to, row.from + 1) - 1 } }, shift)
+        }
+        0x08 | 0x2E => {
+            if vk == 0x2E && shift {
+                a.run(C_CUT)
+                return true
+            }
+            if lo == hi {
+                if vk == 0x08 && at.i == 0 && a.sw.edit != NOTES && a.now_looks() is .Some(z) && (z.2 != 0 || z.1.lvl > 0) {
+                    // First the mark goes, then the line joins the one above.
+                    if z.1.lvl > 0 { a.deck_stance(.Level(-1)) } else { a.deck_stance(.Mark(0)) }
+                    return true
+                }
+                a.sw.a = a.sw.q.beside(at, vk == 0x2E, ctrl)
+                if a.sw.a == at { return true }
+            }
+            let look = a.sw.q.look_at(at)
+            let (l, h) = a.sw.ends()
+            let to = a.sw.q.erase(l, h)
+            a.sw.a = to
+            a.sw.b = to
+            a.sw.look = .None
+            if a.sw.q.p[to.p].l.len() == 0 { a.sw.q.p[to.p].end = look }
+            if Win.ticks() - a.sw.typed_at > 1500 { a.sw.d.rest() }
+            a.put_words("rub")
+        }
+        0x2D => {
+            if shift { a.run(C_PASTE) } else if ctrl { a.run(C_COPY) } else { return false }
+        }
+        0x0D => {
+            if shift { a.type_words1([SOFT]) } else if ctrl {
+                a.end_words()
+                a.run(D_SLIDE)
+            } else {
+                let p = a.sw.q.p[lo.p]
+                if lo == hi && p.l.len() == 0 && a.sw.edit != NOTES && a.now_looks() is .Some(z) && z.2 != 0 && z.1.lvl > 0 {
+                    // Enter on an empty line of a list steps out of it.
+                    a.deck_stance(.Level(-1))
+                    return true
+                }
+                a.sw.d.rest()
+                a.type_words1([10])
+                a.sw.d.rest()
+            }
+        }
+        0x09 => {
+            if ctrl { return false }
+            if a.sw.edit == NOTES {
+                a.type_words1([9])
+                return true
+            }
+            let c = a.card()
+            if a.sw.d.cards[c].t.is(a.sw.edit, "tc") {
+                a.next_box(shift)
+                return true
+            }
+            // At the start of a line Tab moves it a level.
+            if lo.i == 0 || lo.p != hi.p || shift { a.deck_stance(.Level(if shift { -1 } else { 1 })) } else { a.type_words1([9]) }
+        }
+        0x1B => {
+            let k = a.sw.edit
+            a.end_words()
+            if k != NOTES {
+                let c = a.card()
+                a.sw.things = []
+                for t in a.sw.d.cards[c].things() { if a.sw.d.cards[c].t.texts_of(t).contains(k) { a.sw.things = [t] } }
+            }
+            a.deck_after()
+        }
+        _ => return false
+    }
+    true
+}
+/// Goes to the next cell of a table; after the last one a row is added.
+priv fn App.next_box(mut a: App, back: bool) needs { Win, Measure } {
+    let c = a.card()
+    let x = a.sw.edit
+    let k: u32 = 0
+    for t in a.sw.d.cards[c].things() { if a.sw.d.cards[c].t.texts_of(t).contains(x) { k = t } }
+    let l = a.sw.d.cards[c].t.texts_of(k)
+    let at: u64 = 0
+    for i in 0..l.len() { if l[i] == x { at = i } }
+    if back {
+        if at > 0 { a.start_words(l[at - 1]) }
+        return
+    }
+    if at + 1 < l.len() {
+        a.start_words(l[at + 1])
+        return
+    }
+    let place = a.sw.d.cards[c].t.cell_place(x) ?? (0u32, 0u64, 0u64)
+    a.deck_table(1)
+    if a.sw.d.cards[c].t.cell_at(place.0, place.1 + 1, 0) is .Some(n) { a.start_words(n) }
+}

@@ -1,0 +1,322 @@
+/// The tabs, side panels and status line of the presentation side.
+namespace writer
+
+pub const DECK_TABS: [(str, u64); 8] = [("File", I_FILE), ("Home", I_HOME), ("Insert", I_INSERT), ("Design", I_BRUSH), ("Arrange", I_MERGE), ("Show", I_LANDSCAPE), ("View", I_VIEW), ("Find", I_FIND)]
+
+/// A colour as it is on the slide on show.
+pub fn App.deck_shade(a: App, c: u32) -> u32 {
+    if c == NO_COLOR || c & OF_DESIGN == 0 || a.sw.d.cards.len() == 0 { return c }
+    let i = if a.sw.d.order.len() > 0 { a.card() } else { a.sw.d.main }
+    a.sw.d.tints(i).named(TINT_SAYS[std.num.min((c & 15).to_u64(), 9)])
+}
+
+/// The colours of the design and the usual ones.
+pub fn App.deck_paints(a: App, mut s: Shelf, base: u32, none: str) {
+    let gap = s.px(4)
+    let w = (s.w - gap * 8) / 9
+    for i in 0..35u64 {
+        if i == 0 && none == "" { continue }
+        let c = deck_colour(i)
+        let k = i.to_i32()
+        let l = s.x + k % 9 * (w + gap)
+        let t = s.y + k / 9 * (w + gap)
+        s.out.push(Ctl { id: base + i.to_u32(), q: Rect { l, t, r: l + w, b: t + w }, kind: .Swatch, colour: a.deck_shade(c), text: if i == 0 { none.clone() } else if i < 11 { "Follows the design" } else { "" } })
+    }
+    s.y += 4 * (w + gap)
+}
+
+priv fn App.shape_grid(a: App, mut s: Shelf, base: u32) {
+    let list: Vec<(u32, u64, str)> = []
+    for i in 0..READY.len() { list.push((base + i.to_u32(), i, READY[i].1)) }
+    s.grid(.Shape, 8, 24, list)
+}
+priv fn App.table_rows(a: App, mut s: Shelf) {
+    s.head("This table")
+    s.rows([(D_CELL0, I_ROWUP, "Row above"), (D_CELL0 + 1, I_ROWDOWN, "Row below"), (D_CELL0 + 2, I_COLLEFT, "Col. left"), (D_CELL0 + 3, I_COLRIGHT, "Col. right"), (D_CELL0 + 4, I_DELROW, "Delete row"), (D_CELL0 + 5, I_DELCOL, "Delete col."), (D_CELL0 + 6, I_MERGE, "Join next"), (D_CELL0 + 7, I_SPLIT, "Take apart")])
+}
+
+pub fn App.deck_panel(a: App, mut s: Shelf) {
+    let n = a.sw.picks.len()
+    let some = if n > 1 { "$n chosen slides" } else { "This slide" }
+    match a.tab {
+        1 => {
+            s.grid(.Row, 1, 36, [(C_NEW, I_NEW, "New presentation"), (C_OPEN, I_OPEN, "Open…"), (C_SAVE, I_SAVE, "Save"), (C_SAVE_AS, I_SAVEAS, "Save as…"), (C_PDF, I_PDF, "Export as PDF…"), (C_PRINT, I_PRINT, "Print…")])
+            s.head("Start from a design")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..DESIGNS.len() { list.push((D_NEW0 + i.to_u32(), i, DESIGNS[i].0)) }
+            s.grid(.Design, 3, 40, list)
+            s.head("Save as something else")
+            s.grid(.Row, 1, 32, [(D_AS_PNG, I_PICTURE, "Every slide as a picture…"), (D_AS_PIC, I_PICTURE, "Chosen slides as pictures…"), (D_AS_TXT, I_TEXT, "The words…")])
+            s.head("Saving")
+            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute"), (D_ABOUT, I_COUNT, "About this file")])
+            a.recent_list(mut s)
+        }
+        2 => {
+            s.icons([(C_CUT, I_CUT, "Cut  Ctrl+X"), (C_COPY, I_COPY, "Copy  Ctrl+C"), (C_PASTE, I_PASTE, "Paste  Ctrl+V"), (D_TWIN, I_INSFILE, "Double  Ctrl+D"), (D_THING_OFF, I_CLOSE, "Delete"), (C_CLEAR, I_CLEAR, "Clear formatting  Ctrl+Space")])
+            s.head("Slides")
+            s.rows([(D_SLIDE, I_NEW, "New slide"), (D_LAYOUTS, I_LANDSCAPE, "Layout"), (D_DOUBLE, I_COPY, "Double"), (D_DROP, I_CLOSE, "Delete"), (D_EARLIER, I_UP, "Earlier"), (D_LATER, I_NEXT, "Later")])
+            s.head("Text")
+            let w = s.w
+            let x = s.x
+            s.w = w - s.px(68)
+            s.grid(.Box, 1, 32, [(C_FONTS, 0, if a.sw.now_name == "" { "Font" } else { a.sw.now_name.clone() })])
+            s.y -= s.px(38)
+            s.x += s.w + s.px(6)
+            s.w = s.px(62)
+            let size = if a.sw.looks is .Some(z) { calc.general_in((z.0.size * 10.0).round() / 10.0, 5) } else { "" }
+            s.grid(.Box, 1, 32, [(C_SIZES, 0, size)])
+            s.x = x
+            s.w = w
+            s.icons([(C_BOLD, I_BOLD, "Bold  Ctrl+B"), (C_ITALIC, I_ITALIC, "Italic  Ctrl+I"), (C_UNDERLINE, I_UNDERLINE, "Underline  Ctrl+U"), (C_STRIKE, I_STRIKE, "Strikethrough"), (C_GROW, I_GROW, "Bigger  Ctrl+]"), (C_SHRINK, I_SHRINK, "Smaller  Ctrl+["), (C_COLOURS, I_COLOUR, "Text colour"), (C_MARKERS, I_MARKER, "Highlight"), (C_CASES, I_CASE, "Change case"), (C_SUPER, I_SUPER, "Superscript  Ctrl+Shift+="), (C_SUB, I_SUB, "Subscript  Ctrl+="), (W_CAPS, I_CAPS, "All capitals")])
+            s.head("Paragraph")
+            s.icons([(C_ALIGN, I_LEFT, "Align left  Ctrl+L"), (C_ALIGN + 1, I_CENTRE, "Centre  Ctrl+E"), (C_ALIGN + 2, I_RIGHT, "Align right  Ctrl+R"), (C_ALIGN + 3, I_JUSTIFY, "Justify  Ctrl+J"), (C_OUTDENT, I_OUTDENT, "A level up  Shift+Tab"), (C_INDENT, I_INDENT, "A level down  Tab"), (C_BULLETS, I_BULLETS, "Bulleted list"), (C_NUMBERS, I_NUMBERS, "Numbered list"), (C_LISTS, I_STAR, "List styles"), (C_SPACES, I_SPACING, "Line and paragraph spacing"), (C_LINK, I_LINK, "Link  Ctrl+K"), (W_SMALL, I_SMALL, "Small capitals")])
+            s.head("Text in its box")
+            s.icons([(D_TOP, I_TOPS, "At the top"), (D_MIDDLE, I_MIDS, "In the middle"), (D_LOW, I_LOWS, "At the bottom")])
+        }
+        3 => {
+            s.rows([(D_TEXT, I_TEXT, "Text box"), (D_PICTURE, I_PICTURE, "Picture…"), (D_LINE, I_RULE, "Line"), (D_ARROW, I_NEXT, "Arrow"), (C_LINK, I_LINK, "Link…"), (D_SLIDE, I_NEW, "New slide")])
+            s.grid(.Row, 1, 32, [(D_SLIDES_FROM, I_INSFILE, "Slides of another file…")])
+            s.head("Shapes")
+            a.shape_grid(mut s, D_SHAPE0)
+            if a.here_cell() is .Some(_) { a.table_rows(mut s) } else {
+                let tr = a.grid_hot / 10 + 1
+                let tc = a.grid_hot % 10 + 1
+                s.head(if a.grid_hot < 0 { "New table" } else { "New table: $tc × $tr" })
+                let list: Vec<(u32, u64, str)> = []
+                for r in 0..6u32 { for c in 0..8u32 { list.push((C_GRID0 + r * 10 + c, 0, "")) } }
+                s.grid(.Cell, 8, 18, list)
+            }
+            s.head("On every slide")
+            s.rows([(D_NUMBER, I_PAGENO, "Slide no."), (D_DATE, I_DATE, "Date"), (D_FOOT, I_FOOTER, "Footer…")])
+            s.head("Symbols")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..SYMBOLS.len() { list.push((C_SYM0 + i.to_u32(), 0, SYMBOLS[i])) }
+            s.grid(.Letter, 8, 25, list)
+        }
+        4 => {
+            s.head("Colours and fonts of all slides")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..DESIGNS.len() { list.push((D_DESIGN0 + i.to_u32(), i, DESIGNS[i].0)) }
+            s.grid(.Design, 2, 50, list)
+            s.head("Slide size")
+            s.grid(.Button, 3, 30, [(D_WIDE, 0, "Wide 16:9"), (D_OLD, 0, "Old 4:3"), (D_PAPER, 0, "A4 paper")])
+            s.head("Background: $some")
+            a.deck_paints(mut s, D_GROUND0, "As the design")
+            s.grid(.Row, 1, 32, [(D_GROUND_PIC, I_PICTURE, "A picture as background…"), (D_GROUND_ALL, I_PAGES, "The same on every slide")])
+            s.head(some)
+            s.rows([(D_LAYOUTS, I_LANDSCAPE, "Layout")])
+        }
+        5 => {
+            if a.sw.things.len() == 0 && a.here_cell() is .None { for t in ["Click something on the slide first.", "Shift+click adds more to it."] { s.grid(.Say, 1, 16, [(0, 0, t.clone())]) } }
+            s.head("Fill")
+            a.deck_paints(mut s, D_FILL0, "Not filled")
+            s.grid(.Button, 4, 26, [(D_CLEAR0, 0, "Solid"), (D_CLEAR0 + 1, 0, "75%"), (D_CLEAR0 + 2, 0, "50%"), (D_CLEAR0 + 3, 0, "25%")])
+            s.head("Line")
+            a.deck_paints(mut s, D_EDGE0, "No line")
+            s.grid(.Button, 5, 26, [(D_WIDTH0, 0, "¾"), (D_WIDTH0 + 1, 0, "1½"), (D_WIDTH0 + 2, 0, "3"), (D_WIDTH0 + 3, 0, "4½"), (D_WIDTH0 + 4, 0, "6")])
+            s.grid(.Button, 4, 26, [(D_DASH0, 0, "Whole"), (D_DASH0 + 1, 0, "Dashes"), (D_DASH0 + 2, 0, "Dots"), (D_DASH0 + 3, 0, "Both")])
+            s.rows([(D_HEAD, I_PREV, "Arrow start"), (D_TAIL, I_NEXT, "Arrow end"), (D_SHADE, I_SHADE, "Shadow")])
+            s.head("Order")
+            s.rows([(D_FRONT, I_ROWUP, "To the front"), (D_BACK, I_ROWDOWN, "To the back"), (D_RAISE, I_UP, "Forward"), (D_LOWER, I_DOWN, "Backward"), (D_GROUP, I_MERGE, "Group"), (D_UNGROUP, I_SPLIT, "Take apart")])
+            s.head("Line up")
+            s.grid(.Button, 3, 26, [(D_ALIGN0, 0, "Left"), (D_ALIGN0 + 1, 0, "Centre"), (D_ALIGN0 + 2, 0, "Right"), (D_ALIGN0 + 3, 0, "Top"), (D_ALIGN0 + 4, 0, "Middle"), (D_ALIGN0 + 5, 0, "Bottom")])
+            s.grid(.Button, 2, 26, [(D_ALIGN0 + 6, 0, "Space across"), (D_ALIGN0 + 7, 0, "Space down")])
+            s.head("Turn")
+            s.rows([(D_TURN_L, I_UNDO, "Left"), (D_TURN_R, I_REDO, "Right"), (D_FLIP, I_EVEN, "Mirror"), (D_FLOP, I_SORT, "Upside down")])
+            s.head("Change the shape to")
+            a.shape_grid(mut s, D_RESHAPE0)
+        }
+        6 => {
+            s.grid(.Row, 1, 36, [(D_SHOW, I_LANDSCAPE, "From the first slide  F5"), (D_SHOW_HERE, I_NEXT, "From this slide  Shift+F5"), (D_ROUND, I_REDO, "Start again at the end")])
+            s.head(some)
+            s.grid(.Row, 1, 32, [(D_HIDE, I_VIEW, "Leave out of the show")])
+            s.head("How it comes in")
+            s.grid(.Button, 2, 30, [(D_ENTRY0, 0, "At once"), (D_ENTRY0 + 1, 0, "Fade"), (D_ENTRY0 + 2, 0, "Push"), (D_ENTRY0 + 3, 0, "Wipe")])
+            s.head("Goes on by itself after")
+            s.grid(.Button, 5, 30, [(D_SECS0, 0, "Click"), (D_SECS0 + 1, 0, "3 s"), (D_SECS0 + 2, 0, "5 s"), (D_SECS0 + 3, 0, "10 s"), (D_SECS0 + 4, 0, "20 s")])
+            s.grid(.Row, 1, 32, [(D_SAME, I_PAGES, "The same for every slide")])
+            s.head("Keys during the show")
+            for t in ["Click, Space, → : next slide", "Right click, ← : the one before", "Number and Enter : that slide", "B or W : black or white screen", "L : pointer     D : draw     E : rub out", "Esc : end the show"] { s.grid(.Say, 1, 15, [(0, 0, t.clone())]) }
+        }
+        7 => {
+            s.grid(.Row, 1, 32, [(D_GRID, I_PAGES, "Show all slides small"), (D_NOTES, I_NOTES, "Notes under the slide"), (D_SNAP, I_RULER, "Snap to other things")])
+            s.head("Zoom")
+            s.rows([(D_FIT, I_FIT, "Whole slide"), (C_ZOOM_100, I_ZOOM, "100%"), (C_FOCUS, I_FOCUS, "Focus  F11")])
+            s.head("Theme")
+            let list: Vec<(u32, u64, str)> = []
+            for i in 0..THEME_NAMES.len() { list.push((C_THEME0 + i.to_u32(), i, if i == 0 { "Orange" } else { THEME_NAMES[i] })) }
+            s.grid(.Theme, 2, 58, list)
+            s.head("Background colour")
+            s.colours(C_DESK0, SOFTS, "As the theme")
+        }
+        _ => {
+            s.head("Find")
+            s.field(C_FIELD0 + F_FIND, "Words to find")
+            s.grid(.Button, 2, 32, [(C_PREV, 0, "Previous"), (C_NEXT, 0, "Next")])
+            s.head("Replace with")
+            s.field(C_FIELD0 + F_WITH, "New words")
+            s.grid(.Button, 2, 32, [(C_REPLACE, 0, "Replace"), (C_REPLACE_ALL, 0, "Replace all")])
+            s.grid(.Row, 1, 32, [(C_MATCH_CASE, I_CASE, "Match capitals"), (W_COUNT_HITS, I_COUNT, "Count them")])
+            if a.note != "" { s.grid(.Say, 1, 24, [(0, 0, a.note.clone())]) }
+            s.head("Go to slide")
+            s.field(C_FIELD0 + F_PAGE, "Slide number")
+            s.grid(.Button, 1, 32, [(C_GOTO, 0, "Go")])
+        }
+    }
+}
+
+/// Whether a control of the presentation side shows as switched on.
+pub fn App.deck_lit(a: App, id: u32) -> bool {
+    if id > C_TAB0 && id < C_TAB0 + 9 { return a.tab == id - C_TAB0 }
+    if id >= C_THEME0 && id < C_THEME0 + 8 { return a.look_now() == (id - C_THEME0).to_u64() }
+    if id >= C_FILE0 { return a.file_at == (id - C_FILE0).to_i32() }
+    if id >= C_PRINTER0 && id < C_PRINTER0 + 6 { return a.printer == (id - C_PRINTER0).to_u64() }
+    if id >= C_KIND0 && id < C_KIND0 + 2 { return a.save_kind == id - C_KIND0 }
+    if id >= C_DESK0 && id < C_DESK0 + 24 { return a.desk == SOFTS[(id - C_DESK0).to_u64()] }
+    if id >= D_PER0 && id < D_PER0 + 7 { return a.sw.per == id - D_PER0 }
+    if id >= D_SHAPE0 && id < D_SHAPE0 + 40 { return a.sw.draw == READY[(id - D_SHAPE0).to_u64()].0 }
+    let there = a.sw.d.order.len() > 0
+    if id >= D_ENTRY0 && id < D_ENTRY0 + 4 { return there && a.sw.d.cards[a.card()].entry().0 == ENTRIES[(id - D_ENTRY0).to_u64()].0 }
+    if id >= D_SECS0 && id < D_SECS0 + 5 { return there && (a.sw.d.cards[a.card()].entry().1 + 999) / 1000 == SECS[(id - D_SECS0).to_u64()] }
+    if a.sw.looks is .Some(z) {
+        let (t, p) = (z.0, z.1)
+        match id {
+            C_BOLD => return t.bold
+            C_ITALIC => return t.italic
+            C_UNDERLINE => return t.under && !t.link
+            C_STRIKE => return t.strike
+            C_SUPER => return t.base > 0.0
+            C_SUB => return t.base < 0.0
+            W_CAPS => return t.caps == 2
+            W_SMALL => return t.caps == 1
+            C_BULLETS => return z.2 == 1
+            C_NUMBERS => return z.2 == 2
+            _ => {}
+        }
+        if id >= C_ALIGN && id < C_ALIGN + 4 { return p.align.to_u32() == id - C_ALIGN }
+    }
+    match id {
+        D_TEXT => a.sw.draw == "text"
+        D_LINE => a.sw.draw == "line"
+        D_ARROW => a.sw.draw == "arrow"
+        D_GRID => a.sw.grid
+        D_NOTES => a.sw.notes_on
+        D_SNAP => a.sw.snap
+        D_ROUND => a.sw.round
+        D_FIT => a.sw.fit
+        D_HIDE => there && a.sw.d.left_out(a.card())
+        D_NUMBER => there && a.sw.d.has_foot(a.card(), "sldNum")
+        D_DATE => there && a.sw.d.has_foot(a.card(), "dt")
+        D_FOOT => there && a.sw.d.has_foot(a.card(), "ftr")
+        C_AUTOSAVE => a.autosave
+        C_MATCH_CASE => a.match_case
+        _ => false
+    }
+}
+
+/// The line at the foot of the window.
+pub fn App.deck_status(mut a: App) needs { Measure } {
+    let t = a.theme()
+    let q = Rect { l: a.left() + a.px(12), t: a.bottom(), r: a.w - a.px(230), b: a.h }
+    let n = a.sw.d.order.len()
+    let at = if n == 0 { 0 } else { a.sw.d.at + 1 }
+    let k = a.sw.things.len()
+    let more = if a.note != "" { a.note.clone() } else if a.sw.edit == NOTES { "Writing notes. They are not shown to the audience" } else if a.sw.edit != 0 { "Writing. Esc when done" } else if a.sw.grid { "Drag slides to move them, double-click to work on one" } else if k > 1 { "$k things chosen" } else if k == 1 { "Drag to move, pull a corner to size, the green dot turns it" } else { "Click a text to change it" }
+    let some = if a.sw.picks.len() > 1 {
+        let c = a.sw.picks.len()
+        "$c of $n slides chosen"
+    } else { "Slide $at of $n" }
+    a.label(q, 12, false, 0, "$some      $more", t.dim)
+    let zoom = a.deck_zoom()
+    a.label(Rect { l: a.w - a.px(64), r: a.w - a.px(8), ..q }, 12, false, 2, if a.sw.grid { "" } else { "$zoom%" }, t.dim)
+}
+
+/// A button with the outline of a shape on it.
+pub fn App.draw_shape_button(mut a: App, c: Ctl, on: bool, hot: bool) {
+    let t = a.theme()
+    let soft = mix(t.panel, t.accent, 46)
+    if on || hot {
+        a.cv.round(c.q, a.px(4), if on { soft } else { t.card }, if on { soft } else { t.card })
+        a.cv.ring(c.q, a.px(4), 1.0, if on { t.accent } else { t.edge })
+    }
+    let n = std.num.max(std.num.min(c.q.w(), c.q.h()) - a.px(8), 6)
+    let (l, u) = ((c.q.l + c.q.r - n) / 2, (c.q.t + c.q.b - n) / 2)
+    let m = Shift { x: l.to_f64(), y: u.to_f64() + 0.1 * n.to_f64(), ..Shift.none() }
+    let list: Vec<(f64, f64, f64, f64)> = []
+    for f in ready_shape(READY[c.icon].0, [], n.to_f64(), n.to_f64() * 0.8, m) { if f.filled || !f.lined || READY[c.icon].0.ends_with("Brace") { list.append_move(if f.filled { f.p.lines() } else { f.p.stroked(Brush { wide: 1.6, ..Stage.board(1, 1, Shift.none()).brush() }, []) }) } }
+    let v = cover(list, false, false, a.cv.clip)
+    if v.q.w() > 0 { a.cv.stamp(v.q.l, v.q.t, v.q.w(), v.q.h(), v.m, if hot || on { t.accent } else { mix(t.ink, t.panel, 50) }) }
+}
+
+/// A button with the colours of a design on it.
+pub fn App.draw_design_button(mut a: App, c: Ctl, hot: bool) needs { Measure } {
+    let t = a.theme()
+    let d = DESIGNS[c.icon]
+    let q = c.q
+    let r = a.px(6)
+    let (back, ink) = if d.4 { (d.1[2], 0xFFFFFFu32) } else { (d.1[1], d.1[0]) }
+    a.cv.round(q, r, back, back)
+    let n = (q.w() - a.px(16)) / 6
+    for i in 0..6i32 { a.cv.fill(Rect { l: q.l + a.px(8) + i * n, t: q.b - a.px(10), r: q.l + a.px(8) + i * n + n - a.px(2), b: q.b - a.px(5) }, d.1[4 + i.to_u64()]) }
+    a.label(Rect { l: q.l + a.px(8), t: q.t + a.px(2), r: q.r - a.px(4), b: q.b - a.px(11) }, 12, true, 0, c.text, ink)
+    a.cv.ring(q, r, if hot { 2.0 } else { 1.0 }, if hot { t.accent } else { t.edge })
+}
+
+// ---- On paper --------------------------------------------------------------------------------
+
+/// The paper a sheet of slides goes on: A4, lying down where the slides fit better that way.
+pub fn App.deck_page(a: App) -> Page {
+    let flat = a.sw.per == 1 || a.sw.per == 4
+    Page { w: if flat { 16838 } else { 11906 }, h: if flat { 11906 } else { 16838 }, ..a.d.sheet(0) }
+}
+/// Shares the chosen slides out over sheets of paper.
+pub fn App.deck_sheets(mut a: App, list: [u32]) -> u32 {
+    let n = std.num.max(a.sw.per.to_u64(), 1)
+    let o: Vec<Vec<u32>> = []
+    for i in 0..list.len() {
+        if i % n == 0 { o.push([]) }
+        let k = o.len() - 1
+        o[k].push(list[i])
+    }
+    a.sw.papers = move o
+    a.sw.papers.len().to_u32()
+}
+/// Draws sheet `k`, `sc` dots to a point, onto the canvas.
+pub fn App.draw_deck_sheet(mut a: App, k: u64, sc: f64) needs { Measure } {
+    let g = a.deck_page()
+    let (pw, ph) = (g.w.to_f64() / 20.0, g.h.to_f64() / 20.0)
+    let edge = 34.0f64
+    let list = a.sw.papers[k].clone()
+    let (cols, rows): (u64, u64) = match a.sw.per { 2 => (1, 2), 3 => (1, 3), 4 => (2, 2), 6 => (2, 3), _ => (1, 1) }
+    let (cw, ch) = ((pw - edge * 2.0) / cols.to_f64(), (ph - edge * 2.0) / rows.to_f64())
+    for i in 0..list.len() {
+        let at = list[i].to_u64()
+        let (x, y) = (edge + (i % cols).to_f64() * cw, edge + (i / cols).to_f64() * ch)
+        let (w, h) = if a.sw.per == 0 { (cw, ch * 0.46) } else if a.sw.per == 1 { (cw, ch) } else if a.sw.per == 3 { (cw * 0.55, ch - 16.0) } else { (cw - 14.0, ch - 24.0) }
+        let z = std.f64.min(w / a.sw.d.w, h / a.sw.d.h)
+        let (dw, dh) = (a.sw.d.w * z, a.sw.d.h * z)
+        let l = if a.sw.per == 3 { x } else { x + (cw - dw) / 2.0 }
+        let t = if a.sw.per == 1 { y + (ch - dh) / 2.0 } else { y }
+        let (pxw, pxh) = (std.num.max(near(dw * sc), 1), std.num.max(near(dh * sc), 1))
+        let p = a.picture_of(at, pxw, pxh, Rect { l: 0, t: 0, r: pxw, b: pxh }, 0, false, true)
+        let (dl, dt) = (near(l * sc), near(t * sc))
+        a.cv.picture(dl, dt, p)
+        let line = std.num.max(near(0.6 * sc), 1)
+        a.cv.frame(Rect { l: dl, t: dt, r: dl + pxw, b: dt + pxh }, line, 0x808080)
+        if a.sw.per == 3 { for r in 1..8i32 { a.cv.fill(Rect { l: near((x + cw * 0.6) * sc), t: near((y + r.to_f64() * dh / 7.0) * sc), r: near((x + cw) * sc), b: near((y + r.to_f64() * dh / 7.0) * sc) + line }, 0xA0A0A0) } }
+        if a.sw.per == 0 {
+            let words = a.sw.d.notes_text(a.sw.d.order[at])
+            let q = bare_prose()
+            q.looks = [Wood.from("<a:rPr sz=\"1200\"><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill></a:rPr>")]
+            let _ = q.type_in(Mark1 {}, scalars(words), 0)
+            let f = a.sw.d.flow(mut a.l.fonts, q, Style1 { from: [] }, a.sw.d.tints(a.sw.d.order[at]), cw, 1.0, 0.0, 1)
+            let s = Stage.board(1, 1, Shift.none())
+            s.e.w = a.cv.w
+            s.e.h = a.cv.h
+            s.fonts_grey = true
+            s.e.px = std.mem.replace(mut a.cv.px, [])
+            s.write(mut a.l.fonts, f, q, Shift { a: sc, b: 0.0, c: 0.0, d: sc, x: x * sc, y: (t + dh + 18.0) * sc })
+            a.cv.px = std.mem.replace(mut s.e.px, [])
+        }
+    }
+}

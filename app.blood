@@ -172,7 +172,7 @@ pub fn kind_of(x: str) -> u32 {
 }
 
 @derive(Copy, Eq)
-pub enum Drag { None, Text, Word, Picture, Scroll, Slider, Field, Edge, Side, Sheet, Paper }
+pub enum Drag { None, Text, Word, Picture, Scroll, Slider, Field, Edge, Side, Sheet, Paper, Show }
 
 /// A one-line text box: its text, the caret, and where a selection started.
 pub struct Input {
@@ -231,8 +231,8 @@ pub struct App {
 
     /// The open side panel, 0 for none, and how far it is scrolled.
     tab: u32 = 2
-    /// The tab each side had open: documents, sheets and PDF files.
-    tabs: [u32; 3] = [2, 2, 1]
+    /// The tab each side had open: documents, sheets, PDF files and slides.
+    tabs: [u32; 4] = [2, 2, 1, 2]
     panel_y: i32 = 0
     hover: u32 = 0
     tip_on: bool = false
@@ -251,6 +251,7 @@ pub struct App {
     look: u64 = 0
     look2: u64 = 0
     look3: u64 = 0
+    look4: u64 = 0
     desk: u32 = NO_COLOR
     icons: Vec<(u64, Picture)>
     ui: u64 = 0
@@ -279,6 +280,9 @@ pub struct App {
     /// Whether a PDF file is on show in place of both, and all about it.
     pdfs: bool = false
     pf: PdfPane
+    /// Whether the slides are on show, and all about them.
+    decks: bool = false
+    sw: ShowPane
     /// Where the last right click was, for menus that lead to other menus.
     menu_at: Point = Point {}
     /// Whether the mouse is on the edge of the left side.
@@ -375,6 +379,13 @@ pub fn App.thumb(a: App) -> (i32, i32) {
 /// Lays out pending edits and keeps scrolling in range.
 @inline(never)
 pub fn App.settle(mut a: App) needs { Win, Measure } {
+    if a.decks {
+        a.l.update(mut a.d)
+        a.lay_deck()
+        a.retitle()
+        a.repaint()
+        return
+    }
     if a.pdfs {
         // The document behind is kept laid out all the same.
         a.l.update(mut a.d)
@@ -405,7 +416,7 @@ pub fn App.scroll_to(mut a: App, y: i32) needs { Win, Measure } {
 @inline(never)
 pub fn App.follow(mut a: App) needs { Win, Measure } {
     a.settle()
-    if a.pdfs { return }
+    if a.pdfs || a.decks { return }
     let at = a.d.sel.b
     let c = a.l.caret(a.d, at)
     let s = a.scale()
@@ -480,7 +491,7 @@ pub fn App.moved(mut a: App, to: Pos, extend: bool) needs { Win, Measure } {
 @inline(never)
 pub fn App.shown_name(a: App) -> str {
     let path = a.spot()
-    let name = if path == "" { if a.pdfs { if a.pf.on { "Untitled PDF" } else { "No PDF open" } } else if a.cells { "Untitled sheet" } else { "Untitled" } } else { base_name(path) }
+    let name = if path == "" { if a.pdfs { if a.pf.on { "Untitled PDF" } else { "No PDF open" } } else if a.cells { "Untitled sheet" } else if a.decks { "Untitled slides" } else { "Untitled" } } else { base_name(path) }
     let star = if a.unsaved(a.side_no()) { "  •" } else { "" }
     "$name$star"
 }
@@ -539,7 +550,9 @@ pub fn App.load_settings(mut a: App) needs { Win, std.sys.Fs } {
             "sheets" => a.cells = n != 0
             "pdfs" => a.pdfs = n != 0
             "pdf theme" => a.look3 = std.num.min(n.to_u64(), THEMES.len() - 1)
-            "recent" => if a.recent.len() < 18 { a.recent.push(value) }
+            "slides" => a.decks = n != 0
+            "slide theme" => a.look4 = std.num.min(n.to_u64(), THEMES.len() - 1)
+            "recent" => if a.recent.len() < 24 { a.recent.push(value) }
             "word" => {
                 a.speller.learn(to16(value))
                 a.learned.push(value)
@@ -557,7 +570,7 @@ pub fn App.save_settings(a: App) needs { Win, std.sys.Fs } {
         "$c"
     }
     let (s, c, t, r, i) = (flag(a.spell_on), flag(a.fix_on), flag(a.autosave), flag(a.ruler_on), flag(a.inches))
-    let out = "theme=$look\nsheet theme=${a.look2}\nbackground=$desk\nspelling=$s\ncorrections=$c\nautosave=$t\nrulers=$r\ninches=$i\nside=${a.side}\nsheets=${flag(a.cells)}\npdfs=${flag(a.pdfs)}\npdf theme=${a.look3}\n"
+    let out = "theme=$look\nsheet theme=${a.look2}\nbackground=$desk\nspelling=$s\ncorrections=$c\nautosave=$t\nrulers=$r\ninches=$i\nside=${a.side}\nsheets=${flag(a.cells)}\npdfs=${flag(a.pdfs)}\npdf theme=${a.look3}\nslides=${flag(a.decks)}\nslide theme=${a.look4}\n"
     for r in a.recent { out.push("recent=$r\n") }
     for w in a.learned { out.push("word=$w\n") }
     let raw: Vec<u8> = []
@@ -571,7 +584,7 @@ priv fn flag(b: bool) -> str { if b { "1" } else { "0" } }
 pub fn App.remember(mut a: App, path: str) needs { Win, std.sys.Fs } {
     // Six of each kind, as each side shows its own.
     let list: Vec<str> = [path.clone()]
-    let left: [i32; 3] = [6, 6, 6]
+    let left: [i32; 4] = [6, 6, 6, 6]
     left[side_of(ending(path)).to_u64()] -= 1
     for r in a.recent {
         let k = side_of(ending(r)).to_u64()
@@ -604,7 +617,7 @@ pub fn App.leave(mut a: App, next: u32) needs { All } {
     a.next = 0
     if next == C_EXIT {
         // Every side may hold something unsaved.
-        for s in [a.side_no(), (a.side_no() + 1) % 3, (a.side_no() + 2) % 3] {
+        for s in [a.side_no(), (a.side_no() + 1) % 4, (a.side_no() + 2) % 4, (a.side_no() + 3) % 4] {
             if a.unsaved(s) && a.lose & side_bit(s) == 0 {
                 a.ask_keep(s, next)
                 return
@@ -613,7 +626,7 @@ pub fn App.leave(mut a: App, next: u32) needs { All } {
     } else {
         // What the command takes the place of.
         let s = if next == P_TO_WORD { 0u32 } else if next == P_EMPTY { 2 } else { a.side_no() }
-        if (next == C_NEW || next == P_TO_WORD || next == P_EMPTY || (next >= W_MADE0 && next < W_MADE0 + 9)) && a.unsaved(s) && a.lose & side_bit(s) == 0 {
+        if (next == C_NEW || next == P_TO_WORD || next == P_EMPTY || (next >= W_MADE0 && next < W_MADE0 + 9) || (next >= D_NEW0 && next < D_NEW0 + 10)) && a.unsaved(s) && a.lose & side_bit(s) == 0 {
             a.ask_keep(s, next)
             return
         }
@@ -623,17 +636,17 @@ pub fn App.leave(mut a: App, next: u32) needs { All } {
 
 pub fn side_bit(side: u32) -> u32 { 1 << side }
 
-/// The side on show: 0 documents, 1 sheets, 2 PDF files.
-pub fn App.side_no(a: App) -> u32 { if a.pdfs { 2 } else if a.cells { 1 } else { 0 } }
+/// The side on show: 0 documents, 1 sheets, 2 PDF files, 3 slides.
+pub fn App.side_no(a: App) -> u32 { if a.decks { 3 } else if a.pdfs { 2 } else if a.cells { 1 } else { 0 } }
 
 /// The side a kind of file belongs to.
-pub fn side_of(x: str) -> u32 { if x == "pdf" { 2 } else if sheet_kind(x) { 1 } else { 0 } }
+pub fn side_of(x: str) -> u32 { if x == "pdf" { 2 } else if sheet_kind(x) { 1 } else if deck_kind(x) { 3 } else { 0 } }
 
 /// Asks what to do with the unsaved changes on one side, then goes on with `next`.
 pub fn App.ask_keep(mut a: App, side: u32, next: u32) needs { All } {
     a.switch(side)
     let path = a.spot()
-    let name = if path != "" { base_name(path) } else if side == 2 { "this PDF" } else if side == 1 { "this workbook" } else { "this document" }
+    let name = if path != "" { base_name(path) } else if side == 2 { "this PDF" } else if side == 1 { "this workbook" } else if side == 3 { "this presentation" } else { "this document" }
     a.tell("Save your changes?", "You have changed $name. Changes you do not save are lost.", [(C_KEEP, "Save"), (C_LEAVE, "Don't save"), (C_CANCEL, "Cancel")])
     a.next = next
 }
@@ -647,6 +660,10 @@ pub fn App.go(mut a: App, next: u32) needs { All } {
                 a.new_book()
                 return
             }
+            if a.decks {
+                a.show_deck(new_deck(1), "")
+                return
+            }
             a.path = ""
             a.format = .Docx
             a.show_doc(Doc.blank())
@@ -654,7 +671,8 @@ pub fn App.go(mut a: App, next: u32) needs { All } {
         C_OPEN => {
             a.insert_file = false
             a.pf.task = 0
-            a.browse("Open a Word, Excel or PDF file", false, false)
+            a.sw.task = 0
+            a.browse("Open a Word, Excel, PDF or PowerPoint file", false, false)
         }
         C_PENDING => {
             let p = a.pending.clone()
@@ -672,6 +690,7 @@ pub fn App.go(mut a: App, next: u32) needs { All } {
         _ => {
             a.lose = 0
             if next >= W_MADE0 && next < W_MADE0 + 9 { a.show_made((next - W_MADE0).to_u64()) }
+            if next >= D_NEW0 && next < D_NEW0 + 10 { a.show_deck(new_deck((next - D_NEW0).to_u64()), "") }
         }
     }
 }
@@ -731,8 +750,13 @@ pub fn App.open_path(mut a: App, path: str) needs { All } {
     let .Some(bytes) = a.fetch_file(path) else { return }
     let paged = is_pdf(bytes)
     let book = !paged && is_book(bytes, ending(path))
-    let side: u32 = if paged { 2 } else if book { 1 } else { 0 }
+    let deck = !paged && !book && is_deck(bytes, ending(path))
+    let side: u32 = if paged { 2 } else if book { 1 } else if deck { 3 } else { 0 }
     if a.pdfs { a.end_quill(true) }
+    if a.decks {
+        a.stop_show()
+        a.end_words()
+    }
     if a.unsaved(side) && a.lose & side_bit(side) == 0 {
         a.pending = path.clone()
         a.ask_keep(side, C_PENDING)
@@ -745,6 +769,10 @@ pub fn App.open_path(mut a: App, path: str) needs { All } {
     }
     if book {
         a.open_book(path, bytes)
+        return
+    }
+    if deck {
+        a.open_deck(path, bytes)
         return
     }
     let .Some(got) = a.read_doc(path, bytes) else { return }
@@ -787,6 +815,10 @@ pub fn App.save(mut a: App, ask: bool) needs { All } {
         a.save_pdf(ask)
         return
     }
+    if a.decks {
+        a.save_deck(ask)
+        return
+    }
     if a.cells {
         a.save_book(ask)
         return
@@ -816,7 +848,7 @@ priv fn App.has_objects(a: App) -> bool {
 
 pub fn App.ask_name(mut a: App, title: str) needs { All } {
     let path = a.spot()
-    let name = if path == "" { if a.pdfs { "Pages" } else if a.cells { "Workbook" } else { "Document" } } else { base_name(path) }
+    let name = if path == "" { if a.pdfs { "Pages" } else if a.cells { "Workbook" } else if a.decks { "Presentation" } else { "Document" } } else { base_name(path) }
     let cut = name.len()
     for i in 1..name.len() { if name.byte(i) == '.' { cut = i } }
     a.fields[F_NAME.to_u64()] = Input.of(name[..cut].clone())
@@ -827,6 +859,10 @@ pub fn App.ask_name(mut a: App, title: str) needs { All } {
 pub fn App.write_file(mut a: App) needs { All } {
     if a.pdfs {
         a.write_pdf()
+        return
+    }
+    if a.decks {
+        a.write_deck()
         return
     }
     let path = a.save_path.clone()
@@ -1018,6 +1054,10 @@ pub fn App.place_image(mut a: App, move data: Vec<u8>) needs { Win, Measure } {
         a.pane_picture(move data)
         return
     }
+    if a.decks {
+        a.deck_picture(data)
+        return
+    }
     if image_kind(data) == 0 {
         // Other kinds are stored as PNG, which every program can open.
         data = match read_picture(data) { .Some(p) => write_png(p), .None => [] }
@@ -1161,6 +1201,10 @@ pub fn App.set_zoom(mut a: App, z: i32) needs { Win, Measure } {
         a.zoom_pane(z)
         return
     }
+    if a.decks {
+        a.zoom_deck(z)
+        return
+    }
     a.zoom = std.num.clamp(z, 25, 400)
     a.sized = []
     a.follow()
@@ -1202,6 +1246,7 @@ pub fn App.type_words(mut a: App, s: str) needs { Win, Measure } {
 pub fn App.menu_spot(mut a: App, id: u32) -> (i32, i32) needs { Measure } {
     for c in a.panel_controls() { if c.id == id { return (c.q.l, c.q.b + a.px(4)) } }
     if a.pdfs { return (a.left() + a.px(20), a.top() + a.px(20)) }
+    if a.decks { return (a.deck_box().l + a.px(20), a.top() + a.px(20)) }
     if a.cells {
         let q = a.zone_box(calc.zone_of(0, a.k.w.at.r, a.k.w.at.c))
         return (q.l, q.b + a.px(4))
@@ -1359,7 +1404,7 @@ pub fn App.print_now(mut a: App) needs { Win, Measure } {
         }
         for i in 0..paper.leaves.len() { list.push(i.to_u32()) }
     } else {
-        let pages = if a.pdfs { a.pf.f.leaves.len().to_i32() } else { a.l.pages }
+        let pages = if a.pdfs { a.pf.f.leaves.len().to_i32() } else if a.decks { a.sw.d.order.len().to_i32() } else { a.l.pages }
         let .Some(got) = page_list(if range.trim() == "" { "1-" } else { range }, std.num.max(pages, 0).to_u32()) else {
             a.dialog.title = if pages < 2 { "There is only page 1" } else { "Pages go from 1 to $pages, such as 1-3, 5" }
             a.type_into(F_RANGE)
@@ -1367,6 +1412,11 @@ pub fn App.print_now(mut a: App) needs { Win, Measure } {
         }
         list = move got
         a.close_dialog()
+        if a.decks {
+            let n = a.deck_sheets(list)
+            list = []
+            for i in 0..n { list.push(i) }
+        }
     }
     let ok = a.print_pages(who, list, copies, paper)
     a.note = if ok { "Sent to $who" } else { "Printing stopped" }
@@ -1468,7 +1518,7 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
             a.repaint()
         }
         C_THEME0 => {
-            if a.pdfs { a.look3 = i } else if a.cells { a.look2 = i } else { a.look = i }
+            if a.decks { a.look4 = i } else if a.pdfs { a.look3 = i } else if a.cells { a.look2 = i } else { a.look = i }
             a.icons = []
             a.save_settings()
             a.repaint()
@@ -1509,7 +1559,7 @@ pub fn App.run_choice(mut a: App, id: u32) needs { All } {
             let n = F_NAME.to_u64()
             let name = from16(a.fields[n].t)
             let x = ending(name)
-            if kind_of(x) < 9 || sheet_kind(x) { a.fields[n] = Input.of(name[..name.len() - x.len() - 1].clone()) }
+            if kind_of(x) < 9 || sheet_kind(x) || (a.decks && deck_kind(x)) { a.fields[n] = Input.of(name[..name.len() - x.len() - 1].clone()) }
             a.repaint()
         }
         C_PRINTER0 => {
@@ -1545,22 +1595,26 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
     let g = a.here()
     let (pw, ph) = (g.w, g.h)
     a.note = ""
-    if id == S_WORD || id == S_EXCEL || id == P_SIDE {
+    if id == S_WORD || id == S_EXCEL || id == P_SIDE || id == D_SIDE {
         a.menu_open = false
-        a.switch(if id == P_SIDE { 2 } else if id == S_EXCEL { 1 } else { 0 })
+        a.switch(if id == D_SIDE { 3 } else if id == P_SIDE { 2 } else if id == S_EXCEL { 1 } else { 0 })
         return
     }
     if a.pdfs {
         a.menu_open = false
         if a.pane_run(id) { return }
     }
+    if a.decks {
+        a.menu_open = false
+        if a.deck_run(id) { return }
+    } else if id > D_SIDE && id < D_END { return }
     // The rest are for documents and sheets; what belongs to the PDF side means nothing there.
     if id > P_SIDE && id < P_MARK0 + 10 { return }
     if a.cells {
         a.menu_open = false
         if a.sheet_run(id) { return }
     }
-    if !a.cells && !a.pdfs && a.more_run_first(id) { return }
+    if !a.cells && !a.pdfs && !a.decks && a.more_run_first(id) { return }
     if id >= C_FONT0 {
         a.menu_open = false
         a.run_choice(id)
@@ -1606,6 +1660,7 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
         C_CANCEL => {
             a.next = 0
             a.lose = 0
+            a.sw.task = 0
             a.close_dialog()
         }
         C_KEEP => {

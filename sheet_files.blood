@@ -2,8 +2,8 @@
 namespace writer
 
 /// The path of the file on the side that is showing.
-pub fn App.spot(a: App) -> str { if a.pdfs { a.pf.path.clone() } else if a.cells { a.k.path.clone() } else { a.path.clone() } }
-pub fn App.unsaved(a: App, side: u32) -> bool { if side == 2 { a.pf.dirty() } else if side == 1 { a.k.w.dirty } else { a.d.dirty } }
+pub fn App.spot(a: App) -> str { if a.decks { a.sw.path.clone() } else if a.pdfs { a.pf.path.clone() } else if a.cells { a.k.path.clone() } else { a.path.clone() } }
+pub fn App.unsaved(a: App, side: u32) -> bool { if side == 3 { a.sw.dirty() } else if side == 2 { a.pf.dirty() } else if side == 1 { a.k.w.dirty } else { a.d.dirty } }
 
 /// Shows a workbook in place of the one there.
 pub fn App.show_book(mut a: App, move w: calc.Work, path: str, kind: u32) needs { All } {

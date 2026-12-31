@@ -207,7 +207,7 @@ priv fn Wood.dressed(t: Wood, how: Dress) -> Wood {
         .Attr { name, v } => { if v == "" { o.unset(0, name) } else { o.set(0, name, v) } }
         .Ink(c) => {
             o.cut_all(0, DYES)
-            let _ = o.put(0, o.spot(0, "solidFill", RUN_ORDER), "<a:solidFill><a:srgbClr val=\"${colour_hex(c)}\"/></a:solidFill>")
+            let _ = o.put(0, o.spot(0, "solidFill", RUN_ORDER), paint_xml(c, 100))
         }
         .Hi(c) => {
             o.cut_all(0, ["highlight"])

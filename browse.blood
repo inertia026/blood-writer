@@ -81,7 +81,7 @@ pub fn App.list_folder(mut a: App) needs { Win, std.sys.Fs } {
         if e.1 & 2 != 0 || e.0.starts_with(".") || e.0.starts_with("$$") || e.0.starts_with("~") { continue }
         if e.1 & 16 != 0 { dirs.push((e.0.clone(), true)) } else {
             let x = ending(e.0)
-            let ok = if a.for_picture { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" } else if a.pdfs && a.saving { x == a.pf.kind } else if a.pdf_out && a.saving { x == "pdf" } else if a.pdfs && a.pf.task != 0 { page_kind(x) } else { (x == "pdf" && !a.insert_file) ||  kind_of(x) < 9 || x == "doc" || x == "docm" || x == "dotx" || x == "markdown" || x == "log" || (sheet_kind(x) && !a.insert_file) }
+            let ok = if a.for_picture { x == "png" || x == "jpg" || x == "jpeg" || x == "bmp" || x == "gif" } else if a.decks && a.saving { if a.sw.out != "" { x == a.sw.out } else { deck_kind(x) } } else if a.decks && a.sw.task == D_SLIDES_FROM { deck_kind(x) } else if a.pdfs && a.saving { x == a.pf.kind } else if a.pdf_out && a.saving { x == "pdf" } else if a.pdfs && a.pf.task != 0 { page_kind(x) } else { (x == "pdf" && !a.insert_file) ||  kind_of(x) < 9 || x == "doc" || x == "docm" || x == "dotx" || x == "markdown" || x == "log" || (sheet_kind(x) && !a.insert_file) || (deck_kind(x) && !a.insert_file) }
             if ok { files.push((e.0.clone(), false)) }
         }
     }
@@ -144,6 +144,10 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
             a.pane_file(path)
             return
         }
+        if a.decks && a.sw.task == D_SLIDES_FROM {
+            a.deck_file(path)
+            return
+        }
         if what != 0 {
             a.picked_file(what, path)
             return
@@ -169,13 +173,13 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
         }
     }
     let x = ending(name)
-    let want: str = if a.pdfs { a.pf.kind.clone() } else if a.pdf_out { "pdf" } else if a.cells { SHEET_KINDS[a.save_kind.to_u64()].clone() } else { KINDS[a.save_kind.to_u64()].clone() }
+    let want: str = if a.decks { if a.sw.out != "" { a.sw.out.clone() } else { DECK_KINDS[std.num.min(a.save_kind, 1).to_u64()].clone() } } else if a.pdfs { a.pf.kind.clone() } else if a.pdf_out { "pdf" } else if a.cells { SHEET_KINDS[a.save_kind.to_u64()].clone() } else { KINDS[a.save_kind.to_u64()].clone() }
     if x != want && !(want == "txt" && x == "log") && !(want == "md" && x == "markdown") && !(want == "csv" && x == "tsv") {
         // A name typed with another known ending wins over the buttons.
-        if a.pdfs { name.push(".$want") } else if !a.pdf_out && a.cells && sheet_kind_of(x) < 9 { a.save_kind = sheet_kind_of(x) } else if !a.pdf_out && !a.cells && kind_of(x) < 9 { a.save_kind = kind_of(x) } else { name.push(".$want") }
+        if a.decks && a.sw.out == "" && (x == "pptx" || x == "ppsx") { a.save_kind = if x == "ppsx" { 1 } else { 0 } } else if a.pdfs || a.decks { name.push(".$want") } else if !a.pdf_out && a.cells && sheet_kind_of(x) < 9 { a.save_kind = sheet_kind_of(x) } else if !a.pdf_out && !a.cells && kind_of(x) < 9 { a.save_kind = kind_of(x) } else { name.push(".$want") }
     }
     a.save_path = "$dir$slash$name"
-    if there(a.save_path) && (a.save_path != a.spot() || (a.pdfs && a.pf.only is .Some(_))) && !(a.pdfs && a.pf.many) {
+    if there(a.save_path) && (a.save_path != a.spot() || a.sw.out != "" || (a.pdfs && a.pf.only is .Some(_))) && !(a.pdfs && a.pf.many) {
         a.tell("Replace this file?", "$name is already in this folder. Saving will replace what is in it.", [(C_SAVE_NOW, "Replace"), (C_BACK, "Go back")])
         return
     }
@@ -186,6 +190,10 @@ pub fn App.file_ok(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
 pub fn App.save_checked(mut a: App) needs { Win, Measure, std.sys.Fs, std.sys.Env } {
     if a.pdfs {
         a.write_pdf()
+        return
+    }
+    if a.decks {
+        a.write_deck()
         return
     }
     if a.cells {
