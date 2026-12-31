@@ -1,0 +1,908 @@
+/// Changes to a slide: things put in, moved, turned, dressed, grouped, copied, and its tables.
+/// Callers note the change with `Deck.begin` first.
+namespace writer
+
+/// The order of tags inside a shape's settings and a table cell's, as the format wants them.
+pub const SHAPE_ORDER: [str; 14] = ["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln", "effectLst", "effectDag", "scene3d", "sp3d"]
+pub const LINE_ORDER: [str; 11] = ["noFill", "solidFill", "gradFill", "pattFill", "prstDash", "custDash", "round", "bevel", "miter", "headEnd", "tailEnd"]
+pub const CELL_ORDER: [str; 14] = ["lnL", "lnR", "lnT", "lnB", "lnTlToBr", "lnBlToTr", "cell3D", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "headers"]
+pub const SLIDE_ORDER: [str; 5] = ["cSld", "clrMapOvr", "transition", "timing", "extLst"]
+pub const OFFICE_NS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+pub fn has_no(l: [u32], k: u32) -> bool {
+    for q in l { if q == k { return true } }
+    false
+}
+
+/// The largest number any thing on the slide has.
+pub fn Wood.top_id(t: Wood, k: u32) -> i64 {
+    let n: i64 = 1
+    if t.is(k, "cNvPr") { n = std.num.max(n, std.num.clamp(t.num(k, "id", 1), 1, 1000000000)) }
+    for q in t.tags(k) { n = std.num.max(n, t.top_id(q)) }
+    n
+}
+/// Gives a thing and all inside it numbers of their own.
+pub fn Wood.fresh_ids(mut t: Wood, k: u32, mut n: i64) {
+    if t.is(k, "cNvPr") {
+        n += 1
+        t.set(k, "id", "$n")
+    }
+    for q in t.tags(k) { t.fresh_ids(q, mut n) }
+}
+pub fn Wood.id_of(t: Wood, k: u32) -> str { if t.label(k) is .Some(c) { t.attr(c, "id") } else { "" } }
+
+/// All things on the slide that can be chosen, from the back to the front.
+pub fn Card.things(c: Card) -> Vec<u32> {
+    let o: Vec<u32> = []
+    for k in c.t.tags(c.shapes()) { if c.t.is_thing(k) && !c.t.hidden(k) { o.push(k) } }
+    o
+}
+pub fn Wood.is_thing(t: Wood, k: u32) -> bool { t.is(k, "sp") || t.is(k, "pic") || t.is(k, "cxnSp") || t.is(k, "grpSp") || t.is(k, "graphicFrame") }
+pub fn Card.by_id(c: Card, id: str) -> Option<u32> {
+    for k in c.things() { if c.t.id_of(k) == id { return .Some(k) } }
+    .None
+}
+/// Whether a thing is a line without an inside.
+pub fn Wood.is_line(t: Wood, k: u32) -> bool { t.is(k, "cxnSp") || t.attr_at(k, "spPr/prstGeom", "prst") == "line" }
+
+/// The box of a thing, or of a part of a group, on the slide: its size and the way to the slide.
+pub fn Deck.box_of(d: Deck, c: u64, k: u32) -> Option<Seat1> {
+    let .Some(s) = d.seat_of(c, k) else { return .None }
+    let t = d.cards[c].t
+    let up = t.n[k.to_u64()].up
+    let m = s.m
+    while up != 0 && !t.is(up, "spTree") && !t.is(up, "cSld") {
+        if t.is(up, "grpSp") { m = m.then(t.group_shift(up)) }
+        up = t.n[up.to_u64()].up
+    }
+    .Some(Seat1 { m, ..s })
+}
+/// The upright box around it: left, top, right, bottom.
+pub fn Seat1.around(s: Seat1) -> (f64, f64, f64, f64) {
+    let o = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for q in [(0.0f64, 0.0f64), (s.w, 0.0), (s.w, s.h), (0.0, s.h)] {
+        let p = s.m.at(q.0, q.1)
+        o = (std.f64.min(o.0, p.0), std.f64.min(o.1, p.1), std.f64.max(o.2, p.0), std.f64.max(o.3, p.1))
+    }
+    o
+}
+
+/// The tag a thing's place is written in, made with its present place when missing.
+pub fn Deck.own_place(mut d: Deck, c: u64, k: u32) -> Option<u32> {
+    if d.cards[c].t.kid(k, "xfrm") is .Some(x) { return .Some(x) }
+    let .Some(sp) = d.cards[c].t.looks_of(k) else { return .None }
+    if d.cards[c].t.kid(sp, "xfrm") is .Some(x) { if d.cards[c].t.kid(x, "off") is .Some(_) { return .Some(x) } }
+    let s = d.seat_of(c, k) ?? Seat1 { w: 100.0, h: 50.0, m: Shift.none() }
+    let x = d.cards[c].t.need(sp, "xfrm", SHAPE_ORDER, "a:")
+    d.cards[c].t.sit(x, s.x, s.y, s.w, s.h)
+    if s.rot != 0.0 { d.cards[c].t.set(x, "rot", "${(s.rot * 60000.0).round().to_i64()}") }
+    .Some(x)
+}
+pub fn Deck.put_seat(mut d: Deck, c: u64, k: u32, s: Seat1) {
+    let .Some(x) = d.own_place(c, k) else { return }
+    // Tables grow by their columns and rows.
+    if d.cards[c].t.at(k, "graphic/graphicData/tbl") is .Some(t) {
+        if d.cards[c].t.seat(x) is .Some(o) { if o.w > 0.5 && o.h > 0.5 && (std.f64.abs(o.w - s.w) > 0.01 || std.f64.abs(o.h - s.h) > 0.01) {
+            if d.cards[c].t.kid(t, "tblGrid") is .Some(g) { for q in d.cards[c].t.tags(g) { if d.cards[c].t.is(q, "gridCol") {
+                let w = d.cards[c].t.num(q, "w", 0).to_f64() * s.w / o.w
+                d.cards[c].t.set(q, "w", "${std.num.max(w.round().to_i64(), 1)}")
+            } } }
+            for q in d.cards[c].t.tags(t) { if d.cards[c].t.is(q, "tr") {
+                let h = d.cards[c].t.num(q, "h", 0).to_f64() * s.h / o.h
+                d.cards[c].t.set(q, "h", "${std.num.max(h.round().to_i64(), 1)}")
+            } }
+        } }
+    }
+    d.cards[c].t.sit(x, s.x, s.y, s.w, s.h)
+    if d.cards[c].t.is(k, "graphicFrame") { return }
+    let turn = s.rot - std.f64.floor(s.rot / 360.0) * 360.0
+    if std.f64.abs(turn) < 0.001 { d.cards[c].t.unset(x, "rot") } else { d.cards[c].t.set(x, "rot", "${(turn * 60000.0).round().to_i64()}") }
+    if s.fh { d.cards[c].t.set(x, "flipH", "1") } else { d.cards[c].t.unset(x, "flipH") }
+    if s.fv { d.cards[c].t.set(x, "flipV", "1") } else { d.cards[c].t.unset(x, "flipV") }
+}
+
+// ---- New things ------------------------------------------------------------------------------
+
+priv fn place_xml(l: f64, t: f64, w: f64, h: f64, more: str) -> str {
+    let e = emu_box(l, t, w, h)
+    "<a:xfrm$more><a:off x=\"${e.0}\" y=\"${e.1}\"/><a:ext cx=\"${e.2}\" cy=\"${e.3}\"/></a:xfrm>"
+}
+priv fn emu_box(l: f64, t: f64, w: f64, h: f64) -> (i64, i64, i64, i64) { ((l * EMU).round().to_i64(), (t * EMU).round().to_i64(), std.num.max((w * EMU).round().to_i64(), 0), std.num.max((h * EMU).round().to_i64(), 0)) }
+
+/// The names of new things: their kind and number.
+priv fn name_xml(name: str, id: i64) -> str {
+    let s = ""
+    put_xml(mut s, name)
+    "<p:cNvPr id=\"$id\" name=\"$s $id\"/>"
+}
+
+pub fn Deck.add_text_box(mut d: Deck, c: u64, l: f64, t: f64, w: f64, h: f64) -> u32 {
+    let id = d.cards[c].t.top_id(0) + 1
+    let up = d.cards[c].shapes()
+    d.cards[c].t.add(up, "<p:sp><p:nvSpPr>${name_xml("Text", id)}<p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr>${place_xml(l, t, w, h, "")}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap=\"square\" rtlCol=\"0\"><a:spAutoFit/></a:bodyPr><a:lstStyle/><a:p><a:endParaRPr sz=\"1800\"/></a:p></p:txBody></p:sp>")
+}
+
+/// A ready-made shape. Lines are told by `line`, with an arrow head at the end when `arrow`.
+pub fn Deck.add_shape(mut d: Deck, c: u64, kind: str, s: Seat1) -> u32 {
+    let id = d.cards[c].t.top_id(0) + 1
+    let up = d.cards[c].shapes()
+    let flip = "${if s.fh { " flipH=\"1\"" } else { "" }}${if s.fv { " flipV=\"1\"" } else { "" }}"
+    let at = place_xml(s.x, s.y, s.w, s.h, flip)
+    if kind == "line" || kind == "arrow" {
+        let head = if kind == "arrow" { "<a:tailEnd type=\"triangle\"/>" } else { "" }
+        return d.cards[c].t.add(up, "<p:cxnSp><p:nvCxnSpPr>${name_xml("Line", id)}<p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>$at<a:prstGeom prst=\"line\"><a:avLst/></a:prstGeom><a:ln w=\"28575\"><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill>$head</a:ln></p:spPr></p:cxnSp>")
+    }
+    let name = "Shape"
+    for q in READY { if q.0 == kind { name = q.1.clone() } }
+    d.cards[c].t.add(up, "<p:sp><p:nvSpPr>${name_xml(name, id)}<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>$at<a:prstGeom prst=\"$kind\"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr rtlCol=\"0\" anchor=\"ctr\"/><a:lstStyle/><a:p><a:pPr algn=\"ctr\"/><a:endParaRPr sz=\"1800\"><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill></a:endParaRPr></a:p></p:txBody></p:sp>")
+}
+
+/// Stores a picture file and returns the tie to it from leaf `c`.
+pub fn Deck.store_picture(mut d: Deck, c: u64, data: [u8]) -> str {
+    let x = match image_kind(data) { 2 => "jpeg", _ => "png" }
+    let name = d.fresh_name("ppt/media/image", x)
+    d.made.push((name.clone(), data.to_vec()))
+    d.cards[c].tie("image", name, false)
+}
+pub fn Deck.add_picture(mut d: Deck, c: u64, data: [u8], l: f64, t: f64, w: f64, h: f64) -> u32 {
+    let tie = d.store_picture(c, data)
+    let id = d.cards[c].t.top_id(0) + 1
+    let up = d.cards[c].shapes()
+    d.cards[c].t.add(up, "<p:pic><p:nvPicPr>${name_xml("Picture", id)}<p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip xmlns:r=\"$OFFICE_NS\" r:embed=\"$tie\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${place_xml(l, t, w, h, "")}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>")
+}
+
+pub fn Deck.add_table(mut d: Deck, c: u64, rows: u64, cols: u64, l: f64, t: f64, w: f64) -> u32 {
+    let id = d.cards[c].t.top_id(0) + 1
+    let up = d.cards[c].shapes()
+    let (each, high) = ((w * EMU / cols.to_f64()).to_i64(), 370840i64)
+    let s = "<p:graphicFrame><p:nvGraphicFramePr>${name_xml("Table", id)}<p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"${(l * EMU).to_i64()}\" y=\"${(t * EMU).to_i64()}\"/><a:ext cx=\"${each * cols.to_i64()}\" cy=\"${high * rows.to_i64()}\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr firstRow=\"1\" bandRow=\"1\"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid>"
+    for _ in 0..cols { s.push("<a:gridCol w=\"$each\"/>") }
+    s.push("</a:tblGrid>")
+    for _ in 0..rows {
+        s.push("<a:tr h=\"$high\">")
+        for _ in 0..cols { s.push(EMPTY_CELL) }
+        s.push("</a:tr>")
+    }
+    s.push("</a:tbl></a:graphicData></a:graphic></p:graphicFrame>")
+    d.cards[c].t.add(up, s)
+}
+priv const EMPTY_CELL: str = "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr/></a:p></a:txBody><a:tcPr/></a:tc>"
+
+// ---- Order, place and groups -----------------------------------------------------------------
+
+/// Moves things among their neighbours: 0 to the front, 1 to the back, 2 one up, 3 one down.
+pub fn Deck.restack(mut d: Deck, c: u64, list: [u32], how: u32) {
+    let up = d.cards[c].shapes()
+    let kids = d.cards[c].t.n[up.to_u64()].kids.clone()
+    let (rest, moved): (Vec<u32>, Vec<u32>) = ([], [])
+    if how < 2 {
+        for k in kids { if has_no(list, k) { moved.push(k) } else { rest.push(k) } }
+        // The group's own settings stay first.
+        let at: u64 = 0
+        if how == 0 { at = rest.len() } else { while at < rest.len() && !d.cards[c].t.is_thing(rest[at]) && !d.cards[c].t.is(rest[at], "AlternateContent") { at += 1 } }
+        let _ = splice<u32>(mut rest, at, 0, move moved)
+        d.cards[c].t.n[up.to_u64()].kids = move rest
+        return
+    }
+    let n = kids.len()
+    if how == 2 {
+        let i = n
+        while i > 1 {
+            i -= 1
+            if has_no(list, kids[i - 1]) && !has_no(list, kids[i]) && d.cards[c].t.is_thing(kids[i]) { kids.swap(i, i - 1) }
+        }
+    } else {
+        for i in 1..n { if has_no(list, kids[i]) && !has_no(list, kids[i - 1]) && d.cards[c].t.is_thing(kids[i - 1]) { kids.swap(i, i - 1) } }
+    }
+    d.cards[c].t.n[up.to_u64()].kids = move kids
+}
+
+/// Moves things by a distance on the slide.
+pub fn Deck.shift_things(mut d: Deck, c: u64, list: [u32], dx: f64, dy: f64) {
+    for k in list { if d.seat_of(c, k) is .Some(s) { d.put_seat(c, k, Seat1 { x: s.x + dx, y: s.y + dy, ..s }) } }
+}
+
+/// Lines things up: 0 left, 1 middle, 2 right, 3 top, 4 half way, 5 bottom, 6 even gaps across,
+/// 7 even gaps down. One thing by itself goes by the slide.
+pub fn Deck.line_up(mut d: Deck, c: u64, list: [u32], how: u32) {
+    let all: Vec<(u32, (f64, f64, f64, f64))> = []
+    let o = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for k in list { if d.box_of(c, k) is .Some(s) {
+        let q = s.around()
+        o = (std.f64.min(o.0, q.0), std.f64.min(o.1, q.1), std.f64.max(o.2, q.2), std.f64.max(o.3, q.3))
+        all.push((k, q))
+    } }
+    if all.len() == 0 { return }
+    if all.len() == 1 { o = (0.0, 0.0, d.w, d.h) }
+    if how >= 6 {
+        if all.len() < 3 { return }
+        let down = how == 7
+        // By their place, then with the same gap between neighbours.
+        let n = all.len()
+        for i in 1..n {
+            let j = i
+            while j > 0 && (if down { all[j].1.1 < all[j - 1].1.1 } else { all[j].1.0 < all[j - 1].1.0 }) {
+                all.swap(j, j - 1)
+                j -= 1
+            }
+        }
+        let sum = 0.0f64
+        for q in all { sum += if down { q.1.3 - q.1.1 } else { q.1.2 - q.1.0 } }
+        let gap = ((if down { o.3 - o.1 } else { o.2 - o.0 }) - sum) / (n - 1).to_f64()
+        let at = if down { o.1 } else { o.0 }
+        for q in all {
+            let by = at - (if down { q.1.1 } else { q.1.0 })
+            d.shift_things(c, [q.0], if down { 0.0 } else { by }, if down { by } else { 0.0 })
+            at += gap + (if down { q.1.3 - q.1.1 } else { q.1.2 - q.1.0 })
+        }
+        return
+    }
+    for q in all {
+        let (l, t, r, b) = q.1
+        let dx: f64 = match how { 0 => o.0 - l, 1 => (o.0 + o.2 - l - r) / 2.0, 2 => o.2 - r, _ => 0.0 }
+        let dy: f64 = match how { 3 => o.1 - t, 4 => (o.1 + o.3 - t - b) / 2.0, 5 => o.3 - b, _ => 0.0 }
+        d.shift_things(c, [q.0], dx, dy)
+    }
+}
+
+/// Turns things by an angle, or mirrors them.
+pub fn Deck.turn_things(mut d: Deck, c: u64, list: [u32], by: f64) { for k in list { if d.seat_of(c, k) is .Some(s) { d.put_seat(c, k, Seat1 { rot: s.rot + by, ..s }) } } }
+pub fn Deck.flip_things(mut d: Deck, c: u64, list: [u32], up: bool) { for k in list { if d.seat_of(c, k) is .Some(s) { d.put_seat(c, k, if up { Seat1 { fv: !s.fv, rot: -s.rot, ..s } } else { Seat1 { fh: !s.fh, rot: -s.rot, ..s } }) } } }
+
+/// Puts things into one group and returns it.
+pub fn Deck.group(mut d: Deck, c: u64, list: [u32]) -> Option<u32> {
+    let up = d.cards[c].shapes()
+    let o = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    let inside: Vec<u32> = []
+    // In the order they lie on each other.
+    for k in d.cards[c].t.tags(up) {
+        // Placeholders and tables cannot be in groups.
+        if !has_no(list, k) || d.cards[c].t.holder(k) is .Some(_) || d.cards[c].t.at(k, "graphic/graphicData/tbl") is .Some(_) { continue }
+        let .Some(s) = d.box_of(c, k) else { continue }
+        let q = s.around()
+        o = (std.f64.min(o.0, q.0), std.f64.min(o.1, q.1), std.f64.max(o.2, q.2), std.f64.max(o.3, q.3))
+        inside.push(k)
+    }
+    if inside.len() < 2 { return .None }
+    let id = d.cards[c].t.top_id(0) + 1
+    let e = emu_box(o.0, o.1, o.2 - o.0, o.3 - o.1)
+    let at = d.cards[c].t.place(inside[inside.len() - 1])
+    let g = d.cards[c].t.put(up, at + 1, "<p:grpSp><p:nvGrpSpPr>${name_xml("Group", id)}<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"${e.0}\" y=\"${e.1}\"/><a:ext cx=\"${e.2}\" cy=\"${e.3}\"/><a:chOff x=\"${e.0}\" y=\"${e.1}\"/><a:chExt cx=\"${e.2}\" cy=\"${e.3}\"/></a:xfrm></p:grpSpPr></p:grpSp>")
+    for k in inside {
+        d.cards[c].t.cut(k)
+        d.cards[c].t.n[k.to_u64()].up = g
+        d.cards[c].t.n[g.to_u64()].kids.push(k)
+    }
+    .Some(g)
+}
+/// Takes a group apart and returns what was in it.
+pub fn Deck.ungroup(mut d: Deck, c: u64, g: u32) -> Vec<u32> {
+    let o: Vec<u32> = []
+    if !d.cards[c].t.is(g, "grpSp") { return o }
+    let gs = d.cards[c].t.at(g, "grpSpPr/xfrm")
+    let s = if gs is .Some(x) { d.cards[c].t.seat(x) ?? Seat1 { w: 0.0, h: 0.0, m: Shift.none() } } else { Seat1 { w: 0.0, h: 0.0, m: Shift.none() } }
+    let m = d.cards[c].t.group_shift(g)
+    let (kx, ky) = (std.f64.hypot(m.a, m.b), std.f64.hypot(m.c, m.d))
+    let up = d.cards[c].t.n[g.to_u64()].up
+    let at = d.cards[c].t.place(g)
+    for k in d.cards[c].t.tags(g) {
+        if !d.cards[c].t.is_thing(k) { continue }
+        if d.seat_of(c, k) is .Some(q) {
+            let mid = m.at(q.x + q.w / 2.0, q.y + q.h / 2.0)
+            let (w, h) = (q.w * kx, q.h * ky)
+            let mirrored = s.fh != s.fv
+            d.put_seat(c, k, Seat1 { w, h, x: mid.0 - w / 2.0, y: mid.1 - h / 2.0, rot: (if mirrored { -q.rot } else { q.rot }) + s.rot, fh: q.fh != s.fh, fv: q.fv != s.fv, m: Shift.none() })
+        }
+        o.push(k)
+    }
+    d.cards[c].t.cut(g)
+    let n = at
+    for k in o {
+        d.cards[c].t.n[k.to_u64()].up = up
+        let _ = splice<u32>(mut d.cards[c].t.n[up.to_u64()].kids, n, 0, [k])
+        n += 1
+    }
+    o
+}
+
+// ---- Fill, line and shade --------------------------------------------------------------------
+
+/// The things in a group, or the thing itself.
+pub fn Wood.leaves_of(t: Wood, k: u32, mut o: Vec<u32>) { if t.is(k, "grpSp") { for q in t.tags(k) { if t.is_thing(q) { t.leaves_of(q, mut o) } } } else { o.push(k) } }
+
+pub fn paint_xml(c: u32, alpha: i64) -> str {
+    let s = if c & 0xFF000000 != 0 && c != NO_COLOR { "<a:schemeClr val=\"${TINT_SAYS[(c & 15).to_u64()]}\">" } else { "<a:srgbClr val=\"${colour_hex(c)}\">" }
+    let end = if c & 0xFF000000 != 0 && c != NO_COLOR { "</a:schemeClr>" } else { "</a:srgbClr>" }
+    "<a:solidFill>$s${if alpha < 100 { "<a:alpha val=\"${alpha * 1000}\"/>" } else { "" }}$end</a:solidFill>"
+}
+/// Colours of the design are told from others by a mark in the top byte.
+pub const OF_DESIGN: u32 = 0x40000000
+pub const TINT_SAYS: [str; 10] = ["bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
+
+/// Fills a thing, a table cell or a background; NO_COLOR takes the fill away.
+pub fn Wood.fill_with(mut t: Wood, sp: u32, c: u32, order: [str]) {
+    let alpha: i64 = 100
+    if t.kid(sp, "solidFill") is .Some(k) { for q in t.tags(k) { if t.kid(q, "alpha") is .Some(a) { alpha = t.num(a, "val", 100000) / 1000 } } }
+    t.cut_all(sp, DYES)
+    let _ = t.put(sp, t.spot(sp, "solidFill", order), if c == NO_COLOR { "<a:noFill/>" } else { paint_xml(c, alpha) })
+}
+/// How much of a fill covers what is behind it, in hundredths.
+pub fn Deck.clear_fill(mut d: Deck, c: u64, k: u32, alpha: i64, q: Tints) {
+    let .Some(sp) = d.cards[c].t.kid(k, "spPr") else { return }
+    if d.cards[c].t.is(k, "pic") {
+        if d.cards[c].t.at(k, "blipFill/blip") is .Some(b) {
+            d.cards[c].t.cut_all(b, ["alphaModFix"])
+            if alpha < 100 { let _ = d.cards[c].t.put(b, 0, "<a:alphaModFix amt=\"${alpha * 1000}\"/>") }
+        }
+        return
+    }
+    let o = d.fill_of(c, k, q)
+    if o.kind == 0 { return }
+    if d.cards[c].t.kid(sp, "solidFill") is .None && (o.kind == 1 || d.cards[c].t.kid(sp, "gradFill") is .None) { d.cards[c].t.fill_with(sp, o.colour, SHAPE_ORDER) }
+    for n in ["solidFill", "gradFill"] { if d.cards[c].t.kid(sp, n) is .Some(f) { d.cards[c].t.set_alpha(f, alpha) } }
+}
+priv fn Wood.set_alpha(mut t: Wood, k: u32, alpha: i64) {
+    for q in t.tags(k) {
+        let n = t.name(q)
+        if n.ends_with("Clr") {
+            t.cut_all(q, ["alpha"])
+            if alpha < 100 { let _ = t.add(q, "<a:alpha val=\"${alpha * 1000}\"/>") }
+        } else { t.set_alpha(q, alpha) }
+    }
+}
+
+/// A change to the line around a thing.
+pub enum Edge1 { Colour(u32), Width(f64), Dash(str), Head(bool), Tail(bool) }
+
+pub fn Deck.line_with(mut d: Deck, c: u64, k: u32, how: Edge1, q: Tints) {
+    let .Some(sp) = d.cards[c].t.kid(k, "spPr") else { return }
+    let was = d.rim_of(c, k, q)
+    let ln = d.cards[c].t.need(sp, "ln", SHAPE_ORDER, "a:")
+    match how {
+        .Colour(v) => {
+            d.cards[c].t.fill_with(ln, v, LINE_ORDER)
+            if v != NO_COLOR && !d.cards[c].t.has(ln, "w") { d.cards[c].t.set(ln, "w", "${(std.f64.max(was.w, 1.0) * EMU).to_i64()}") }
+        }
+        .Width(w) => {
+            d.cards[c].t.set(ln, "w", "${(w * EMU).to_i64()}")
+            if was.dye.kind == 0 { d.cards[c].t.fill_with(ln, OF_DESIGN | 1, LINE_ORDER) }
+        }
+        .Dash(s) => {
+            d.cards[c].t.cut_all(ln, ["prstDash", "custDash"])
+            let _ = d.cards[c].t.put(ln, d.cards[c].t.spot(ln, "prstDash", LINE_ORDER), "<a:prstDash val=\"$s\"/>")
+        }
+        .Head(on) => d.cards[c].t.arrow_end(ln, "headEnd", on)
+        .Tail(on) => d.cards[c].t.arrow_end(ln, "tailEnd", on)
+    }
+}
+priv fn Wood.arrow_end(mut t: Wood, ln: u32, name: str, on: bool) {
+    t.cut_all(ln, [name.clone()])
+    let _ = t.put(ln, t.spot(ln, name, LINE_ORDER), "<a:$name type=\"${if on { "triangle" } else { "none" }}\"/>")
+}
+
+/// Puts a soft shade under a thing or takes it away.
+pub fn Deck.shade_with(mut d: Deck, c: u64, k: u32, on: bool) {
+    let .Some(sp) = d.cards[c].t.kid(k, "spPr") else { return }
+    d.cards[c].t.cut_all(sp, ["effectLst", "effectDag"])
+    let _ = d.cards[c].t.put(sp, d.cards[c].t.spot(sp, "effectLst", SHAPE_ORDER), if on { "<a:effectLst><a:outerShdw blurRad=\"76200\" dist=\"38100\" dir=\"2700000\" algn=\"tl\" rotWithShape=\"0\"><a:srgbClr val=\"000000\"><a:alpha val=\"40000\"/></a:srgbClr></a:outerShdw></a:effectLst>" } else { "<a:effectLst/>" })
+}
+
+/// Another outline for a shape.
+pub fn Deck.reshape(mut d: Deck, c: u64, k: u32, kind: str) {
+    let .Some(sp) = d.cards[c].t.kid(k, "spPr") else { return }
+    if d.cards[c].t.is(k, "cxnSp") { return }
+    d.cards[c].t.cut_all(sp, ["prstGeom", "custGeom"])
+    let _ = d.cards[c].t.put(sp, d.cards[c].t.spot(sp, "prstGeom", SHAPE_ORDER), "<a:prstGeom prst=\"$kind\"><a:avLst/></a:prstGeom>")
+}
+
+/// Sets the background of a slide, layout or master; none goes back to the design's.
+pub fn Deck.set_ground(mut d: Deck, c: u64, colour: Option<u32>) {
+    let .Some(k) = d.cards[c].t.kid(0, "cSld") else { return }
+    d.cards[c].t.cut_all(k, ["bg"])
+    if colour is .Some(v) { let _ = d.cards[c].t.put(k, 0, "<p:bg><p:bgPr>${paint_xml(v, 100)}<a:effectLst/></p:bgPr></p:bg>") }
+}
+/// A picture as the background.
+pub fn Deck.picture_ground(mut d: Deck, c: u64, data: [u8]) {
+    let tie = d.store_picture(c, data)
+    let .Some(k) = d.cards[c].t.kid(0, "cSld") else { return }
+    d.cards[c].t.cut_all(k, ["bg"])
+    let _ = d.cards[c].t.put(k, 0, "<p:bg><p:bgPr><a:blipFill><a:blip xmlns:r=\"$OFFICE_NS\" r:embed=\"$tie\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>")
+}
+
+// ---- Text of whole things --------------------------------------------------------------------
+
+/// The tags that hold text in a thing: a shape's own, or every cell's.
+pub fn Wood.texts_of(t: Wood, k: u32) -> Vec<u32> {
+    let o: Vec<u32> = []
+    let l: Vec<u32> = []
+    t.leaves_of(k, mut l)
+    for q in l {
+        if t.is(q, "sp") { if t.kid(q, "txBody") is .Some(_) { o.push(q) } }
+        if t.at(q, "graphic/graphicData/tbl") is .Some(b) { for r in t.tags(b) { if t.is(r, "tr") { for x in t.tags(r) { if t.is(x, "tc") && !t.flag(x, "hMerge", false) && !t.flag(x, "vMerge", false) { o.push(x) } } } } }
+    }
+    o
+}
+
+/// A change to paragraphs.
+pub enum Stance { Align(str), Level(i64), Mark(u32), Lines(i64), Before(i64), After(i64) }
+
+/// The marks offered before paragraphs; 0 none, 1 to 5 bullets, 6 to 10 numbers.
+pub const DOTS: [str; 5] = ["•", "–", "▪", "○", "✓"]
+pub const COUNTS: [str; 5] = ["arabicPeriod", "arabicParenR", "alphaLcParenR", "alphaUcPeriod", "romanLcPeriod"]
+
+pub fn Prose.restance(mut q: Prose, a: u64, b: u64, how: Stance) {
+    for p in a..std.num.min(b + 1, q.p.len()) {
+        match how {
+            .Align(s) => q.p[p].set.set(0, "algn", s)
+            .Level(by) => {
+                let n = std.num.clamp(q.p[p].set.num(0, "lvl", 0) + by, 0, 8)
+                if n == 0 { q.p[p].set.unset(0, "lvl") } else { q.p[p].set.set(0, "lvl", "$n") }
+                // Its own indents would hold it where it was.
+                q.p[p].set.unset(0, "marL")
+                q.p[p].set.unset(0, "indent")
+            }
+            .Mark(n) => {
+                q.p[p].set.cut_all(0, ["buNone", "buAutoNum", "buChar", "buBlip", "buFont", "buFontTx"])
+                let lvl = q.p[p].set.num(0, "lvl", 0)
+                if n == 0 {
+                    let _ = q.p[p].set.put(0, q.p[p].set.spot(0, "buNone", PARA_ORDER), "<a:buNone/>")
+                    q.p[p].set.set(0, "marL", "${lvl * 457200}")
+                    q.p[p].set.set(0, "indent", "0")
+                } else {
+                    let _ = q.p[p].set.put(0, q.p[p].set.spot(0, "buFont", PARA_ORDER), "<a:buFont typeface=\"Arial\"/>")
+                    let s = if n < 6 { "<a:buChar char=\"${DOTS[(n - 1).to_u64()]}\"/>" } else { "<a:buAutoNum type=\"${COUNTS[(n - 6).to_u64()]}\"/>" }
+                    let _ = q.p[p].set.put(0, q.p[p].set.spot(0, "buChar", PARA_ORDER), s)
+                    let room: i64 = if n < 6 { 285750 } else { 400050 }
+                    q.p[p].set.set(0, "marL", "${lvl * 457200 + room}")
+                    q.p[p].set.set(0, "indent", "-$room")
+                }
+            }
+            .Lines(v) => q.p[p].set.gap("lnSpc", "<a:spcPct val=\"${v * 1000}\"/>")
+            .Before(v) => q.p[p].set.gap("spcBef", "<a:spcPts val=\"${v * 100}\"/>")
+            .After(v) => q.p[p].set.gap("spcAft", "<a:spcPts val=\"${v * 100}\"/>")
+        }
+    }
+}
+priv fn Wood.gap(mut t: Wood, name: str, inside: str) {
+    t.cut_all(0, [name.clone()])
+    let _ = t.put(0, t.spot(0, name, PARA_ORDER), "<a:$name>$inside</a:$name>")
+}
+
+/// Where the text of a shape or cell stands: 0 top, 1 middle, 2 bottom.
+pub fn Deck.set_anchor(mut d: Deck, c: u64, k: u32, n: u64) {
+    let s = ["t", "ctr", "b"][n]
+    if d.cards[c].t.is(k, "tc") {
+        let p = if d.cards[c].t.kid(k, "tcPr") is .Some(p) { p } else { d.cards[c].t.add(k, "<a:tcPr/>") }
+        d.cards[c].t.set(p, "anchor", s)
+    } else if d.cards[c].t.at(k, "txBody/bodyPr") is .Some(b) { d.cards[c].t.set(b, "anchor", s) }
+}
+
+/// Makes a shape that grows with its text as high as the text.
+pub fn Deck.fit_box(mut d: Deck, mut fonts: Fonts, c: u64, k: u32, q: Tints) needs { Measure } {
+    if !d.cards[c].t.is(k, "sp") { return }
+    let room = d.room(c, k)
+    if room.auto != 2 || room.vert != 0 { return }
+    let .Some(b) = d.cards[c].t.kid(k, "txBody") else { return }
+    let .Some(s) = d.seat_of(c, k) else { return }
+    let p = read_prose(d.cards[c].t, b)
+    let f = d.flow(mut fonts, p, d.style_of(c, k, q), q, if room.wrap { std.f64.max(s.w - room.l - room.r, 1.0) } else { 100000.0 }, 1.0, 0.0, 1)
+    let h = std.f64.max(f.high, 1.0) + room.t + room.b
+    if std.f64.abs(h - s.h) < 0.05 { return }
+    let y = if room.anchor == 1 { s.y + (s.h - h) / 2.0 } else if room.anchor == 2 { s.y + s.h - h } else { s.y }
+    d.put_seat(c, k, Seat1 { y, h, ..s })
+}
+
+// ---- Tables ----------------------------------------------------------------------------------
+
+/// The table a cell is in, and the cell's row and column.
+pub fn Wood.cell_place(t: Wood, x: u32) -> Option<(u32, u64, u64)> {
+    if !t.is(x, "tc") { return .None }
+    let row = t.n[x.to_u64()].up
+    let b = t.n[row.to_u64()].up
+    let (r, c) = (0u64, 0u64)
+    for k in t.tags(b) { if t.is(k, "tr") {
+        if k == row { break }
+        r += 1
+    } }
+    for k in t.tags(row) { if t.is(k, "tc") {
+        if k == x { break }
+        c += 1
+    } }
+    .Some((b, r, c))
+}
+priv fn Wood.rows_in(t: Wood, b: u32) -> Vec<u32> {
+    let o: Vec<u32> = []
+    for k in t.tags(b) { if t.is(k, "tr") { o.push(k) } }
+    o
+}
+priv fn Wood.cells_in(t: Wood, r: u32) -> Vec<u32> {
+    let o: Vec<u32> = []
+    for k in t.tags(r) { if t.is(k, "tc") { o.push(k) } }
+    o
+}
+pub fn Wood.cell_at(t: Wood, b: u32, r: u64, c: u64) -> Option<u32> {
+    let rows = t.rows_in(b)
+    if r >= rows.len() { return .None }
+    let l = t.cells_in(rows[r])
+    if c < l.len() { .Some(l[c]) } else { .None }
+}
+
+/// A copy of a cell without its words, keeping how it looks.
+priv fn Wood.bare_cell(mut t: Wood, x: u32, up: u32) -> u32 {
+    let one = Wood { n: [] }
+    let _ = one.graft(t, x, 0)
+    let k = t.graft(one, 0, up)
+    for a in ["hMerge", "vMerge", "gridSpan", "rowSpan"] { t.unset(k, a) }
+    if t.kid(k, "txBody") is .Some(b) {
+        let q = read_prose(t, b)
+        let end = q.last()
+        let _ = q.erase(Mark1 {}, end)
+        q.p.truncate(1)
+        q.write(mut t, b)
+    }
+    k
+}
+
+/// Changes a table at a cell: 0 row above, 1 row below, 2 column left, 3 column right, 4 row away,
+/// 5 column away, 6 join with the cell to the right, 7 take joined cells apart. Returns whether
+/// the table is still there.
+pub fn Wood.table_change(mut t: Wood, x: u32, how: u32) -> bool {
+    let .Some(p) = t.cell_place(x) else { return true }
+    let (b, r, c) = p
+    let rows = t.rows_in(b)
+    match how {
+        0 | 1 => {
+            let row = rows[r]
+            let made = t.put(b, t.place(row) + (if how == 1 { 1 } else { 0 }), "<a:tr h=\"${t.num(row, "h", 370840)}\"/>")
+            let cells = t.cells_in(row)
+            for i in 0..cells.len() {
+                let k = t.bare_cell(cells[i], made)
+                // Cells joined down across the new row go on through it.
+                let tall = if how == 1 { r + 1 < rows.len() && t.cells_in(rows[r + 1]).len() > i && t.flag(t.cells_in(rows[r + 1])[i], "vMerge", false) } else { t.flag(cells[i], "vMerge", false) }
+                if tall { t.set(k, "vMerge", "1") }
+                t.n[made.to_u64()].kids.push(k)
+            }
+            t.count_spans(b)
+        }
+        2 | 3 => {
+            let at = c + (if how == 3 { 1 } else { 0 })
+            if t.kid(b, "tblGrid") is .Some(g) {
+                let cols: Vec<u32> = []
+                for k in t.tags(g) { if t.is(k, "gridCol") { cols.push(k) } }
+                if c < cols.len() {
+                    // The table keeps its width.
+                    let sum: i64 = 0
+                    for k in cols { sum += t.num(k, "w", 0) }
+                    let one = t.num(cols[c], "w", 914400)
+                    let _ = t.put(g, t.place(cols[c]) + (if how == 3 { 1 } else { 0 }), "<a:gridCol w=\"$one\"/>")
+                    for k in t.tags(g) { if t.is(k, "gridCol") {
+                        let w = t.num(k, "w", 0) * sum / std.num.max(sum + one, 1)
+                        t.set(k, "w", "${std.num.max(w, 1)}")
+                    } }
+                }
+            }
+            for row in rows {
+                let cells = t.cells_in(row)
+                if c >= cells.len() { continue }
+                let k = t.bare_cell(cells[c], row)
+                if at < cells.len() && t.flag(cells[at], "hMerge", false) { t.set(k, "hMerge", "1") }
+                let place = t.place(cells[c]) + (if how == 3 { 1 } else { 0 })
+                let _ = splice<u32>(mut t.n[row.to_u64()].kids, place, 0, [k])
+            }
+            t.count_spans(b)
+        }
+        4 => {
+            if rows.len() < 2 { return false }
+            // What is joined down from this row starts in the next one.
+            if r + 1 < rows.len() {
+                let (up, down) = (t.cells_in(rows[r]), t.cells_in(rows[r + 1]))
+                for i in 0..std.num.min(up.len(), down.len()) { if t.flag(down[i], "vMerge", false) && !t.flag(up[i], "vMerge", false) { t.unset(down[i], "vMerge") } }
+            }
+            t.cut(rows[r])
+            t.count_spans(b)
+        }
+        5 => {
+            if t.cells_in(rows[r]).len() < 2 { return false }
+            for row in rows {
+                let cells = t.cells_in(row)
+                if c >= cells.len() { continue }
+                if c + 1 < cells.len() && t.flag(cells[c + 1], "hMerge", false) && !t.flag(cells[c], "hMerge", false) { t.unset(cells[c + 1], "hMerge") }
+                t.cut(cells[c])
+            }
+            if t.kid(b, "tblGrid") is .Some(g) {
+                let i: u64 = 0
+                for k in t.tags(g) { if t.is(k, "gridCol") {
+                    if i == c { t.cut(k) }
+                    i += 1
+                } }
+            }
+            t.count_spans(b)
+        }
+        6 => {
+            let cells = t.cells_in(rows[r])
+            let next = c + std.num.max(t.num(x, "gridSpan", 1), 1).to_u64()
+            if next >= cells.len() || t.num(x, "rowSpan", 1) != t.num(cells[next], "rowSpan", 1) || t.flag(cells[next], "vMerge", false) { return true }
+            // The words of both stay.
+            let (u, v) = (t.kid(x, "txBody") ?? 0, t.kid(cells[next], "txBody") ?? 0)
+            if u != 0 && v != 0 {
+                let (p, q) = (read_prose(t, u), read_prose(t, v))
+                if !q.empty() {
+                    for w in t.tags(v) { if t.is(w, "p") {
+                        if p.empty() { t.cut_all(u, ["p"]) }
+                        p = Prose { p: [Verse { set: Wood.from("<a:pPr/>"), l: [(65, 0)], end: 0 }], looks: [], fields: [] }
+                        t.cut(w)
+                        t.n[w.to_u64()].up = u
+                        t.n[u.to_u64()].kids.push(w)
+                    } }
+                    let _ = t.add(v, "<a:p/>")
+                }
+            }
+            let tall = std.num.max(t.num(x, "rowSpan", 1), 1).to_u64()
+            for i in r..std.num.min(r + tall, rows.len()) {
+                let l = t.cells_in(rows[i])
+                if next < l.len() { t.set(l[next], "hMerge", "1") }
+            }
+            t.count_spans(b)
+        }
+        _ => {
+            let (w, h) = (std.num.max(t.num(x, "gridSpan", 1), 1).to_u64(), std.num.max(t.num(x, "rowSpan", 1), 1).to_u64())
+            for i in r..std.num.min(r + h, rows.len()) {
+                let l = t.cells_in(rows[i])
+                for j in c..std.num.min(c + w, l.len()) { for a in ["hMerge", "vMerge", "gridSpan", "rowSpan"] { t.unset(l[j], a) } }
+            }
+            t.count_spans(b)
+        }
+    }
+    true
+}
+/// Works out how far each cell reaches from the marks on the cells it covers.
+priv fn Wood.count_spans(mut t: Wood, b: u32) {
+    let all: Vec<Vec<u32>> = []
+    for r in t.rows_in(b) { all.push(t.cells_in(r)) }
+    for r in 0..all.len() { for c in 0..all[r].len() {
+        let k = all[r][c]
+        t.unset(k, "gridSpan")
+        t.unset(k, "rowSpan")
+        if t.flag(k, "hMerge", false) || t.flag(k, "vMerge", false) { continue }
+        let (w, h) = (1u64, 1u64)
+        while c + w < all[r].len() && t.flag(all[r][c + w], "hMerge", false) { w += 1 }
+        while r + h < all.len() && c < all[r + h].len() && t.flag(all[r + h][c], "vMerge", false) && !t.flag(all[r + h][c], "hMerge", false) { h += 1 }
+        if w > 1 { t.set(k, "gridSpan", "$w") }
+        if h > 1 { t.set(k, "rowSpan", "$h") }
+    } }
+}
+
+// ---- Copies ----------------------------------------------------------------------------------
+
+/// Things taken from a slide, with the files they use.
+pub struct Bundle1 { xml: Vec<str>, ties: Vec<Tie>, files: Vec<(str, Vec<u8>, Vec<Tie>)>, words: str = "" }
+
+priv fn Wood.tie_ids(t: Wood, k: u32, mut o: Vec<str>) {
+    for a in t.n[k.to_u64()].attrs { if a.0.starts_with("r:") && a.1 != "" && !o.contains(a.1) { o.push(a.1.clone()) } }
+    for q in t.tags(k) { t.tie_ids(q, mut o) }
+}
+pub fn Deck.lift_things(d: Deck, c: u64, list: [u32]) -> Bundle1 {
+    let b = Bundle1 { xml: [], ties: [], files: [] }
+    let ids: Vec<str> = []
+    for k in d.cards[c].things() {
+        if !has_no(list, k) { continue }
+        // A placeholder keeps its place and looks when it leaves its slide.
+        let one = Wood { n: [] }
+        let _ = one.graft(d.cards[c].t, k, 0)
+        if d.cards[c].t.holder(k) is .Some(_) { if one.looks_of(0) is .Some(sp) { if one.kid(sp, "xfrm") is .None { if d.seat_of(c, k) is .Some(s) {
+            let x = one.need(sp, "xfrm", SHAPE_ORDER, "a:")
+            one.sit(x, s.x, s.y, s.w, s.h)
+        } } } }
+        one.tie_ids(0, mut ids)
+        b.xml.push(one.xml(0))
+        for q in d.cards[c].t.texts_of(k) { if d.cards[c].t.kid(q, "txBody") is .Some(t) {
+            let p = read_prose(d.cards[c].t, t)
+            if p.empty() { continue }
+            if b.words != "" { b.words.push("\r\n") }
+            b.words.push(p.plain(Mark1 {}, p.last()))
+        } }
+    }
+    for t in d.cards[c].ties { if ids.contains(t.id) {
+        b.ties.push(Tie { id: t.id.clone(), kind: t.kind.clone(), to: t.to.clone(), out: t.out, full: t.full.clone() })
+        if !t.out { d.lift_file(t.kind, t.to, mut b.files, 0) }
+    } }
+    b
+}
+/// Puts copied things on a slide, a little aside when `by` is not 0, and returns them.
+pub fn Deck.land_things(mut d: Deck, c: u64, b: Bundle1, by: f64) -> Vec<u32> {
+    let names = d.land_files(b.files)
+    let ids: Vec<(str, str)> = []
+    for t in b.ties {
+        let to = if t.out { t.to.clone() } else { renamed(names, t.to) }
+        ids.push((t.id.clone(), d.cards[c].tie(t.kind, to, t.out)))
+    }
+    let o: Vec<u32> = []
+    let up = d.cards[c].shapes()
+    let taken: Vec<(str, str)> = []
+    for k in d.cards[c].things() { if d.cards[c].t.holder(k) is .Some(h) { taken.push((h.0.clone(), h.1.clone())) } }
+    for x in b.xml {
+        let n = d.cards[c].t.top_id(0)
+        let k = d.cards[c].t.add(up, x)
+        d.cards[c].t.fresh_ids(k, mut n)
+        d.cards[c].t.new_ties(k, ids)
+        // Two placeholders for the same purpose are not allowed on a slide.
+        if d.cards[c].t.holder(k) is .Some(h) {
+            let twice = false
+            for q in taken { if q.0 == h.0 && q.1 == h.1 { twice = true } }
+            if twice { for q in d.cards[c].t.tags(k) { if d.cards[c].t.at(q, "nvPr/ph") is .Some(p) { d.cards[c].t.cut(p) } } } else { taken.push((h.0.clone(), h.1.clone())) }
+        }
+        if by != 0.0 { d.shift_things(c, [k], by, by) }
+        o.push(k)
+    }
+    o
+}
+priv fn Wood.new_ties(mut t: Wood, k: u32, ids: [(str, str)]) {
+    for i in 0..t.n[k.to_u64()].attrs.len() {
+        if !t.n[k.to_u64()].attrs[i].0.starts_with("r:") { continue }
+        for q in ids { if q.0 == t.n[k.to_u64()].attrs[i].1 {
+            t.n[k.to_u64()].attrs[i].1 = q.1.clone()
+            break
+        } }
+    }
+    for q in t.tags(k) { t.new_ties(q, ids) }
+}
+
+// ---- Slides ----------------------------------------------------------------------------------
+
+/// Gives a slide another layout, with the places for text it offers.
+pub fn Deck.set_layout(mut d: Deck, i: u64, on: u64) {
+    let had: Vec<(str, str)> = []
+    for k in d.cards[i].things() { if d.cards[i].t.holder(k) is .Some(h) {
+        // Empty places belong to the old layout.
+        let bare = if d.cards[i].t.kid(k, "txBody") is .Some(b) { d.cards[i].t.is(k, "sp") && read_prose(d.cards[i].t, b).empty() } else { false }
+        if bare { d.cards[i].t.cut(k) } else { had.push((h.0.clone(), h.1.clone())) }
+    } }
+    let to = d.cards[on].name.clone()
+    for n in 0..d.cards[i].ties.len() { if d.cards[i].ties[n].kind == "slideLayout" { d.cards[i].ties[n].to = to.clone() } }
+    d.cards[i].on = on
+    let up = d.cards[i].shapes()
+    for k in d.cards[on].t.tags(d.cards[on].shapes()) {
+        let .Some(h) = d.cards[on].t.holder(k) else { continue }
+        if is_foot(h.0) { continue }
+        let filled: Option<u64> = .None
+        for n in 0..had.len() {
+            let same = (is_title(had[n].0) && is_title(h.0)) || (!is_title(had[n].0) && !is_title(h.0))
+            if filled is .None && same && had[n].0 != "" { filled = .Some(n) }
+        }
+        if filled is .Some(n) {
+            // What was written goes to the place that serves the same purpose.
+            let kind = had[n]
+            for q in d.cards[i].things() { if d.cards[i].t.holder(q) is .Some(g) && g.0 == kind.0 && g.1 == kind.1 { for z in d.cards[i].t.tags(q) { if d.cards[i].t.at(z, "nvPr/ph") is .Some(p) {
+                if h.0 == "obj" { d.cards[i].t.unset(p, "type") } else { d.cards[i].t.set(p, "type", h.0) }
+                if h.1 == "" { d.cards[i].t.unset(p, "idx") } else { d.cards[i].t.set(p, "idx", h.1) }
+            } } } }
+            had[n] = ("", "")
+            continue
+        }
+        let id = d.cards[i].t.top_id(0) + 1
+        let kind = if h.0 == "obj" { "" } else { " type=\"${h.0}\"" }
+        let idx = if h.1 == "" { "" } else { " idx=\"${h.1}\"" }
+        let _ = d.cards[i].t.add(up, "<p:sp><p:nvSpPr>${name_xml("Text", id)}<p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph$kind$idx/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr/></a:p></p:txBody></p:sp>")
+    }
+}
+
+/// Shows or removes the date, footer or number that every slide takes from its layout.
+pub fn Deck.set_foot(mut d: Deck, i: u64, kind: str, words: Option<str>) {
+    for k in d.cards[i].things() { if d.cards[i].t.holder(k) is .Some(h) && h.0 == kind { d.cards[i].t.cut(k) } }
+    let .Some(s) = words else { return }
+    let idx = ""
+    let l = d.cards[i].on
+    let found = false
+    for k in d.cards[l].t.tags(d.cards[l].shapes()) { if d.cards[l].t.holder(k) is .Some(h) && h.0 == kind {
+        idx = h.1.clone()
+        found = true
+    } }
+    let id = d.cards[i].t.top_id(0) + 1
+    let safe = ""
+    put_xml(mut safe, s)
+    let inside = if kind == "sldNum" { "<a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"slidenum\"><a:rPr/><a:t>‹#›</a:t></a:fld>" } else { "<a:r><a:rPr/><a:t>$safe</a:t></a:r>" }
+    // Layouts without such a place get it at the foot.
+    let at = if found { "" } else {
+        let w = d.w / 4.0
+        place_xml(match kind { "dt" => d.w * 0.07, "ftr" => d.w / 2.0 - w / 2.0, _ => d.w * 0.93 - w }, d.h * 0.925, w, d.h * 0.055, "")
+    }
+    let up = d.cards[i].shapes()
+    let _ = d.cards[i].t.add(up, "<p:sp><p:nvSpPr>${name_xml(match kind { "dt" => "Date", "ftr" => "Footer", _ => "Number" }, id)}<p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"$kind\" sz=\"quarter\"${if idx == "" { "" } else { " idx=\"$idx\"" }}/></p:nvPr></p:nvSpPr><p:spPr>$at</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p>$inside</a:p></p:txBody></p:sp>")
+}
+pub fn Deck.has_foot(d: Deck, i: u64, kind: str) -> bool {
+    for k in d.cards[i].things() { if d.cards[i].t.holder(k) is .Some(h) && h.0 == kind { return true } }
+    false
+}
+
+/// How a slide comes in: "", "fade", "push" or "wipe", and the seconds until it goes on by itself.
+pub fn Deck.set_entry(mut d: Deck, i: u64, kind: str, secs: Option<i64>) {
+    d.cards[i].t.cut_entry()
+    if kind == "" && secs is .None { return }
+    let inside = match kind { "" => "", "push" => "<p:push dir=\"l\"/>", "wipe" => "<p:wipe dir=\"l\"/>", _ => "<p:fade/>" }
+    let time = if secs is .Some(n) { " advTm=\"${n * 1000}\"" } else { "" }
+    let _ = d.cards[i].t.put(0, d.cards[i].t.spot(0, "transition", SLIDE_ORDER), "<p:transition spd=\"med\"$time>$inside</p:transition>")
+}
+priv fn Wood.cut_entry(mut t: Wood) {
+    t.cut_all(0, ["transition"])
+    for k in t.tags(0) { if t.is(k, "AlternateContent") { if t.at(k, "Choice/transition") is .Some(_) || t.at(k, "Fallback/transition") is .Some(_) { t.cut(k) } } }
+}
+pub fn Card.entry(c: Card) -> (str, i64) {
+    let k: Option<u32> = c.t.kid(0, "transition")
+    if k is .None { for q in c.t.tags(0) { if c.t.is(q, "AlternateContent") { for p in ["Fallback/transition", "Choice/transition"] { if k is .None { k = c.t.at(q, p) } } } } }
+    let .Some(t) = k else { return ("", 0) }
+    let kind = ""
+    for q in c.t.tags(t) { if kind == "" && !c.t.is(q, "sndAc") && !c.t.is(q, "extLst") { kind = match c.t.name(q) { "push" | "pan" => "push", "wipe" | "cover" | "pull" | "split" | "blinds" | "strips" => "wipe", _ => "fade" } } }
+    (kind, if c.t.has(t, "advTm") { std.num.max(c.t.num(t, "advTm", 0), 1) } else { 0 })
+}
+
+/// All words on a slide, a line for each paragraph.
+pub fn Deck.words_on(d: Deck, i: u64) -> str {
+    let o = ""
+    for k in d.cards[i].things() { for q in d.cards[i].t.texts_of(k) { if d.cards[i].t.kid(q, "txBody") is .Some(b) {
+        let p = read_prose(d.cards[i].t, b)
+        if p.empty() { continue }
+        if o != "" { o.push("\r\n") }
+        o.push(p.plain(Mark1 {}, p.last()))
+    } } }
+    o
+}
+/// The slide's title, or its first words.
+pub fn Deck.title_of(d: Deck, i: u64) -> str {
+    for k in d.cards[i].things() { if d.cards[i].t.holder(k) is .Some(h) && is_title(h.0) { if d.cards[i].t.kid(k, "txBody") is .Some(b) {
+        let p = read_prose(d.cards[i].t, b)
+        if !p.empty() { return p.plain(Mark1 {}, p.last()).replace("\r\n", " ").replace("\n", " ") }
+    } } }
+    ""
+}
+
+// ---- Where text is ---------------------------------------------------------------------------
+
+/// The ready-made outline that says where the text of a shape goes.
+pub fn Deck.outline_name(d: Deck, c: u64, k: u32) -> str {
+    if d.cards[c].t.at(k, "spPr/custGeom") is .Some(_) { return "" }
+    let s = d.cards[c].t.attr_at(k, "spPr/prstGeom", "prst")
+    if s != "" { return s }
+    for e in d.elders(c, k) {
+        let s = d.cards[e.0].t.attr_at(e.1, "spPr/prstGeom", "prst")
+        if s != "" { return s }
+    }
+    "rect"
+}
+
+/// A cell's box in its table, and the way from the table to the slide.
+pub fn Deck.cell_box(mut d: Deck, mut fonts: Fonts, c: u64, x: u32, q: Tints, no: u64) -> Option<(Cell1, Rect4, Shift, u64, u64)> needs { Measure } {
+    let .Some(p) = d.cards[c].t.cell_place(x) else { return .None }
+    let k = p.0
+    while k != 0 && !d.cards[c].t.is(k, "graphicFrame") { k = d.cards[c].t.n[k.to_u64()].up }
+    let .Some(b) = d.box_of(c, k) else { return .None }
+    let g = d.grid(mut fonts, c, p.0, q, no)
+    for z in g.cells { if z.tag == x { return .Some((z, Rect4 { l: g.xs[z.c], t: g.ys[z.r], r: g.xs[z.c + z.w], b: g.ys[z.r + z.h] }, b.m, g.rows.len(), g.cols.len())) } }
+    .None
+}
+
+/// Text of a shape or cell as it stands: its lines and the shift from them to the slide.
+pub fn Deck.text_spot(mut d: Deck, mut fonts: Fonts, c: u64, x: u32, p: Prose, q: Tints, no: u64) -> Option<(Set1, Shift)> needs { Measure } {
+    if d.cards[c].t.is(x, "tc") {
+        let .Some(z) = d.cell_box(mut fonts, c, x, q, no) else { return .None }
+        let .Some(at) = d.cards[c].t.cell_place(x) else { return .None }
+        let st = d.cell_style(c, at.0, z.0, z.3, z.4, q)
+        let s = d.set_text(mut fonts, p, st, q, d.cell_room(c, x), "", z.1.r - z.1.l, z.1.b - z.1.t, no)
+        let m = s.m.then(Shift { x: z.1.l, y: z.1.t, ..Shift.none() }).then(z.2)
+        return .Some((move s, m))
+    }
+    let .Some(own) = d.seat_of(c, x) else { return .None }
+    let .Some(b) = d.box_of(c, x) else { return .None }
+    let s = d.set_text(mut fonts, p, d.style_of(c, x, q), q, d.room(c, x), d.outline_name(c, x), own.w, own.h, no)
+    // What lies between the shape's own seat and the slide: the groups it is in.
+    let m = s.m.then(own.for_text()).then(own.m.back()).then(b.m)
+    .Some((move s, m))
+}
+
+/// The levels a paragraph of a shape or cell takes its looks from.
+pub fn Deck.text_style(mut d: Deck, mut fonts: Fonts, c: u64, x: u32, q: Tints) -> Style1 needs { Measure } {
+    if d.cards[c].t.is(x, "tc") {
+        if d.cell_box(mut fonts, c, x, q, 1) is .Some(z) && d.cards[c].t.cell_place(x) is .Some(at) { return d.cell_style(c, at.0, z.0, z.3, z.4, q) }
+        return Style1 { from: [] }
+    }
+    d.style_of(c, x, q)
+}

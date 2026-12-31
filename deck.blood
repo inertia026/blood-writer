@@ -273,6 +273,12 @@ priv fn Deck.restore(mut d: Deck, move p: Past) -> Past {
         let i = q.0
         d.cards[i].t = q.1.clone()
         d.cards[i].ties = q.2.clone()
+        if d.cards[i].t.is(0, "sld") {
+            // Notes made since then are no longer tied to it.
+            let name = d.cards[i].tied("notesSlide") ?? ""
+            d.cards[i].notes = .None
+            for k in 0..d.cards.len() { if name != "" && same_name(d.cards[k].name, name) { d.cards[i].notes = .Some(k) } }
+        }
         d.cards[i].rev += 1
         d.cards[i].changed = true
         d.rebase(i)
@@ -374,7 +380,7 @@ pub fn Deck.lift(d: Deck, i: u64) -> Lift {
     for t in d.cards[i].ties { if !t.out { d.lift_file(t.kind, t.to, mut l.files, 0) } }
     l
 }
-priv fn Deck.lift_file(d: Deck, kind: str, name: str, mut o: Vec<(str, Vec<u8>, Vec<Tie>)>, deep: u32) {
+pub fn Deck.lift_file(d: Deck, kind: str, name: str, mut o: Vec<(str, Vec<u8>, Vec<Tie>)>, deep: u32) {
     if kind == "slideLayout" || kind == "notesSlide" || kind == "slide" || kind == "slideMaster" || kind == "theme" || kind == "comments" || deep > 5 { return }
     for f in o { if f.0 == name { return } }
     let .Some(b) = d.part(name) else { return }
