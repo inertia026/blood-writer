@@ -1,0 +1,688 @@
+/// A presentation: its file kept part by part as it came, the slides as trees that can be changed,
+/// undo, and saving. Whatever this program does not know stays in the file.
+namespace writer
+
+/// A tie from one part of the file to another, or to an address outside it.
+pub struct Tie {
+    id: str
+    /// The last word of the type, and all of it when the file gave it.
+    kind: str
+    to: str
+    out: bool = false
+    full: str = ""
+}
+
+/// One XML part: a slide, layout, master, theme, notes page or the list of slides.
+pub struct Card {
+    name: str
+    t: Wood
+    ties: Vec<Tie>
+    /// The layout of a slide, the master of a layout, the theme of a master; its own number if none.
+    on: u64 = 0
+    /// Notes of a slide.
+    notes: Option<u64> = .None
+    /// The number the list of slides knows it by.
+    no: i64 = 0
+    /// How often it changed, for pictures of it that are kept.
+    rev: u32 = 0
+    changed: bool = false
+}
+
+/// What an undo brings back.
+pub struct Past { order: Vec<u64>, leaves: Vec<(u64, Wood, Vec<Tie>)>, tag: str, at: u64 }
+
+pub struct Deck {
+    z: Zip
+    /// Parts added or written anew, and the names of parts left out.
+    made: Vec<(str, Vec<u8>)>
+    gone: Vec<str>
+    cards: Vec<Card>
+    /// The slides in their order, and the slide on show.
+    order: Vec<u64>
+    at: u64 = 0
+    /// The leaf with the list of slides.
+    main: u64 = 0
+    /// The size of slides in points.
+    w: f64 = 960.0
+    h: f64 = 540.0
+    changes: u32 = 0
+    past: Vec<Past>
+    ahead: Vec<Past>
+    /// Pictures already opened, by part name.
+    pics: Vec<(str, Picture)>
+    fitted: Vec<(str, Picture)>
+    /// Table looks of the file.
+    looks: Option<Wood> = .None
+}
+
+pub const EMU: f64 = 12700.0
+priv const REL_NS: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+pub const DML: str = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+pub fn Deck.empty() -> Deck { Deck { z: Zip { d: [], list: [] }, made: [], gone: [], cards: [], order: [], past: [], ahead: [], pics: [], fitted: [] } }
+
+// ---- Parts -----------------------------------------------------------------------------------
+
+/// Where the ties of a part are kept.
+pub fn ties_name(part: str) -> str {
+    let cut = part.len()
+    while cut > 0 && part.byte(cut - 1) != '/' { cut -= 1 }
+    let (dir, base) = (part[..cut].clone(), part[cut..].clone())
+    "${dir}_rels/$base.rels"
+}
+
+/// The name of a part another part speaks of.
+pub fn part_from(part: str, to: str) -> str {
+    if to.starts_with("/") { return to[1..].clone() }
+    let dirs = pieces(part, '/')
+    let _ = dirs.pop() ?? ""
+    for p in pieces(to, '/') {
+        if p == ".." { let _ = dirs.pop() ?? "" } else if p != "." && p != "" { dirs.push(p.clone()) }
+    }
+    let o = ""
+    for d in dirs {
+        if d == "" { continue }
+        if o != "" { o.push("/") }
+        o.push(d)
+    }
+    o
+}
+
+/// The bytes of a part as it is now.
+pub fn Deck.part(d: Deck, name: str) -> Option<Vec<u8>> {
+    for m in d.made { if same_name(m.0, name) { return .Some(m.1.clone()) } }
+    if d.gone.contains(name) || !d.z.has(name) { return .None }
+    let b = d.z.read(name) catch { _ => return .None }
+    .Some(move b)
+}
+pub fn Deck.has_part(d: Deck, name: str) -> bool {
+    for m in d.made { if same_name(m.0, name) { return true } }
+    for l in d.cards { if same_name(l.name, name) { return true } }
+    d.z.has(name)
+}
+
+pub fn Deck.ties_of(d: Deck, part: str) -> Vec<Tie> {
+    let o: Vec<Tie> = []
+    let .Some(b) = d.part(ties_name(part)) else { return o }
+    let .Some(t) = Wood.of(b.clone()) else { return o }
+    for k in t.tags(0) {
+        let out = t.attr(k, "TargetMode") == "External"
+        let to = t.attr(k, "Target")
+        let kind = t.attr(k, "Type")
+        let cut = kind.len()
+        while cut > 0 && kind.byte(cut - 1) != '/' { cut -= 1 }
+        // Links to a place in the same file have no part.
+        o.push(Tie { id: t.attr(k, "Id"), kind: kind[cut..].clone(), to: if out || to.starts_with("#") { to.clone() } else { part_from(part, to) }, out, full: move kind })
+    }
+    o
+}
+
+pub fn Deck.load(mut d: Deck, name: str) -> Option<u64> {
+    for i in 0..d.cards.len() { if same_name(d.cards[i].name, name) { return .Some(i) } }
+    let .Some(b) = d.part(name) else { return .None }
+    let .Some(t) = Wood.of(b.clone()) else { return .None }
+    let ties = d.ties_of(name)
+    d.cards.push(Card { name: name.clone(), t: t.clone(), ties: move ties, on: d.cards.len() })
+    .Some(d.cards.len() - 1)
+}
+
+pub fn Card.tied(l: Card, kind: str) -> Option<str> {
+    for t in l.ties { if t.kind == kind { return .Some(t.to.clone()) } }
+    .None
+}
+/// The part, or address, behind an id.
+pub fn Card.to(l: Card, id: str) -> Option<str> {
+    if id == "" { return .None }
+    for t in l.ties { if t.id == id { return .Some(t.to.clone()) } }
+    .None
+}
+/// Adds a tie and returns its id.
+pub fn Card.tie(mut l: Card, kind: str, to: str, out: bool) -> str {
+    for t in l.ties { if t.kind == kind && t.to == to && t.out == out { return t.id.clone() } }
+    let n: u64 = l.ties.len() + 1
+    loop {
+        let id = "rId$n"
+        if l.to(id) is .None {
+            l.ties.push(Tie { id: id.clone(), kind: kind.clone(), to: to.clone(), out })
+            return id
+        }
+        n += 1
+    }
+    ""
+}
+
+/// Loads what a slide stands on.
+priv fn Deck.base(mut d: Deck, i: u64) {
+    if d.cards[i].tied("slideLayout") is .Some(l) { if d.load(l) is .Some(k) {
+        d.cards[i].on = k
+        d.under_layout(k)
+    } }
+    if d.cards[i].tied("notesSlide") is .Some(l) { d.cards[i].notes = d.load(l) }
+}
+priv fn Deck.under_layout(mut d: Deck, k: u64) {
+    if d.cards[k].on != k { return }
+    if d.cards[k].tied("slideMaster") is .Some(m) { if d.load(m) is .Some(j) {
+        d.cards[k].on = j
+        if d.cards[j].on == j { if d.cards[j].tied("theme") is .Some(h) { if d.load(h) is .Some(q) { d.cards[j].on = q } } }
+    } }
+}
+
+pub fn read_deck(b: [u8]) -> Option<Deck> {
+    let z = Zip.open(b) catch { _ => return .None }
+    let d = Deck { z: move z, ..Deck.empty() }
+    let first = ""
+    for t in d.ties_of("") { if t.kind == "officeDocument" { first = t.to.clone() } }
+    if first == "" { first = "ppt/presentation.xml" }
+    let .Some(m) = d.load(first) else { return .None }
+    d.main = m
+    if !d.cards[m].t.is(0, "presentation") { return .None }
+    d.measure()
+    if d.cards[m].t.kid(0, "sldIdLst") is .Some(l) {
+        for k in d.cards[m].t.tags(l) {
+            let no = d.cards[m].t.num(k, "id", 256)
+            // Both numbers are called id; the tie has a prefix.
+            let id = ""
+            for a in d.cards[m].t.n[k.to_u64()].attrs { if a.0.ends_with(":id") { id = a.1.clone() } }
+            let .Some(name) = d.cards[m].to(id) else { continue }
+            let .Some(i) = d.load(name) else { continue }
+            if d.order.contains(i) { continue }
+            d.cards[i].no = no
+            d.base(i)
+            d.order.push(i)
+        }
+    }
+    // Layouts no slide uses yet can be chosen too.
+    let masters: Vec<str> = []
+    for t in d.cards[m].ties { if t.kind == "slideMaster" { masters.push(t.to.clone()) } }
+    for n in masters {
+        let .Some(j) = d.load(n) else { continue }
+        let l: Vec<str> = []
+        for t in d.cards[j].ties { if t.kind == "slideLayout" { l.push(t.to.clone()) } }
+        for q in l { if d.load(q) is .Some(k) { d.under_layout(k) } }
+    }
+    if d.cards[m].tied("tableStyles") is .Some(n) { if d.part(n) is .Some(b) { d.looks = Wood.of(b.clone()) } }
+    .Some(move d)
+}
+
+/// Reads the size of slides from the list of slides.
+pub fn Deck.measure(mut d: Deck) {
+    let t = d.cards[d.main].t
+    d.w = std.f64.clamp(t.num_at(0, "sldSz", "cx", 9144000).to_f64() / EMU, 40.0, 5000.0)
+    d.h = std.f64.clamp(t.num_at(0, "sldSz", "cy", 6858000).to_f64() / EMU, 40.0, 5000.0)
+}
+
+/// The leaf of the slide on show.
+pub fn Deck.now(d: Deck) -> u64 { if d.at < d.order.len() { d.order[d.at] } else { d.main } }
+/// The tag that holds the things on a slide.
+pub fn Card.shapes(l: Card) -> u32 { l.t.at(0, "cSld/spTree") ?? 0 }
+
+/// All layouts, as places among the leaves.
+pub fn Deck.layouts(d: Deck) -> Vec<u64> {
+    let o: Vec<u64> = []
+    for m in 0..d.cards.len() {
+        if !d.cards[m].t.is(0, "sldMaster") { continue }
+        for t in d.cards[m].ties { if t.kind == "slideLayout" { for i in 0..d.cards.len() { if same_name(d.cards[i].name, t.to) && !o.contains(i) { o.push(i) } } } }
+    }
+    o
+}
+pub fn Card.title(l: Card) -> str { l.t.attr_at(0, "cSld", "name") }
+
+// ---- Undo ------------------------------------------------------------------------------------
+
+/// Notes how things are before a change to these leaves. Changes with the same `tag`, one after the
+/// other, are undone together; "" never joins.
+pub fn Deck.begin(mut d: Deck, l: [u64], tag: str) {
+    d.changes += 1
+    for i in l {
+        d.cards[i].changed = true
+        d.cards[i].rev += 1
+    }
+    d.ahead = []
+    if tag != "" && d.past.len() > 0 && d.past[d.past.len() - 1].tag == tag { return }
+    let p = d.picture_of(l, tag)
+    d.past.push(move p)
+    if d.past.len() > 200 { let _ = splice<Past>(mut d.past, 0, 1, []) }
+}
+priv fn Deck.picture_of(d: Deck, l: [u64], tag: str) -> Past {
+    let was: Vec<(u64, Wood, Vec<Tie>)> = []
+    for i in l { was.push((i, d.cards[i].t.clone(), d.cards[i].ties.clone())) }
+    Past { order: d.order.clone(), leaves: move was, tag: tag.clone(), at: d.at }
+}
+/// Makes the next change stand by itself.
+pub fn Deck.rest(mut d: Deck) { if d.past.len() > 0 { d.past[d.past.len() - 1].tag = "" } }
+
+pub fn Deck.undo(mut d: Deck) -> bool {
+    if d.past.len() == 0 { return false }
+    let p = d.past.pop() ?? Past { order: [], leaves: [], tag: "", at: 0 }
+    let now = d.restore(move p)
+    d.ahead.push(move now)
+    true
+}
+pub fn Deck.redo(mut d: Deck) -> bool {
+    if d.ahead.len() == 0 { return false }
+    let p = d.ahead.pop() ?? Past { order: [], leaves: [], tag: "", at: 0 }
+    let now = d.restore(move p)
+    d.past.push(move now)
+    true
+}
+priv fn Deck.restore(mut d: Deck, move p: Past) -> Past {
+    let l: Vec<u64> = []
+    for q in p.leaves { l.push(q.0) }
+    let now = d.picture_of(l, "")
+    for q in p.leaves {
+        let i = q.0
+        d.cards[i].t = q.1.clone()
+        d.cards[i].ties = q.2.clone()
+        d.cards[i].rev += 1
+        d.cards[i].changed = true
+        d.rebase(i)
+    }
+    d.order = p.order.clone()
+    d.at = std.num.min(p.at, if d.order.len() > 0 { d.order.len() - 1 } else { 0 })
+    d.changes += 1
+    d.measure()
+    now
+}
+/// Finds the layout of a slide again after its ties changed.
+pub fn Deck.rebase(mut d: Deck, i: u64) {
+    if d.cards[i].t.is(0, "sld") { d.base(i) }
+}
+
+// ---- Slides ----------------------------------------------------------------------------------
+
+/// A name for a new part that is not taken.
+pub fn Deck.fresh_name(d: Deck, dir: str, x: str) -> str {
+    let n: u64 = 1
+    loop {
+        let s = "$dir$n.$x"
+        if !d.has_part(s) { return s }
+        n += 1
+    }
+    ""
+}
+
+/// Adds a new leaf to the file.
+pub fn Deck.new_leaf(mut d: Deck, name: str, move t: Wood) -> u64 {
+    d.cards.push(Card { name: name.clone(), t: move t, ties: [], on: d.cards.len(), changed: true })
+    d.cards.len() - 1
+}
+
+priv fn Deck.next_no(d: Deck) -> i64 {
+    let n: i64 = 255
+    for l in d.cards { n = std.num.max(n, l.no) }
+    n + 1
+}
+
+pub const SLIDE_HEAD: str = "<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">"
+pub const NO_GROUP: str = "<p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
+
+/// What a placeholder is for and its number.
+pub fn Wood.holder(t: Wood, i: u32) -> Option<(str, str)> {
+    for n in t.tags(i) {
+        let s = t.name(n)
+        if !(s == "nvSpPr" || s == "nvPicPr" || s == "nvGraphicFramePr" || s == "nvCxnSpPr") { continue }
+        if t.at(n, "nvPr/ph") is .Some(k) {
+            let kind = t.attr(k, "type")
+            return .Some((if kind == "" { "obj" } else { kind.clone() }, t.attr(k, "idx")))
+        }
+    }
+    .None
+}
+/// Placeholders that only show what the layout says, such as dates and numbers.
+pub fn is_foot(kind: str) -> bool { kind == "dt" || kind == "ftr" || kind == "sldNum" || kind == "hdr" }
+
+/// Adds a slide on layout `on` at place `at` of the order. The caller has called `begin`.
+pub fn Deck.new_slide(mut d: Deck, on: u64, at: u64) -> u64 {
+    let s = "$SLIDE_HEAD<p:cSld><p:spTree>$NO_GROUP"
+    let id: u32 = 2
+    let tree = d.cards[on].shapes()
+    for k in d.cards[on].t.tags(tree) {
+        let .Some(h) = d.cards[on].t.holder(k) else { continue }
+        if is_foot(h.0) { continue }
+        let name = ""
+        for q in d.cards[on].t.tags(k) { if d.cards[on].t.kid(q, "cNvPr") is .Some(c) { name = d.cards[on].t.attr(c, "name") } }
+        let safe = ""
+        put_xml(mut safe, name)
+        let kind = if h.0 == "obj" { "" } else { " type=\"${h.0}\"" }
+        let idx = if h.1 == "" { "" } else { " idx=\"${h.1}\"" }
+        s.push("<p:sp><p:nvSpPr><p:cNvPr id=\"$id\" name=\"$safe\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph$kind$idx/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr/></a:p></p:txBody></p:sp>")
+        id += 1
+    }
+    s.push("</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
+    let i = d.new_leaf(d.fresh_name("ppt/slides/slide", "xml"), Wood.from(s))
+    d.cards[i].no = d.next_no()
+    d.cards[i].on = on
+    let to = d.cards[on].name.clone()
+    let _ = d.cards[i].tie("slideLayout", to, false)
+    let _ = splice<u64>(mut d.order, at, 0, [i])
+    i
+}
+
+/// A slide taken out of a file to be put in this or another one.
+pub struct Lift {
+    t: Wood
+    ties: Vec<Tie>
+    /// The files it uses, with their own ties.
+    files: Vec<(str, Vec<u8>, Vec<Tie>)>
+    layout: str
+    notes: str = ""
+}
+
+pub fn Deck.lift(d: Deck, i: u64) -> Lift {
+    let l = Lift { t: d.cards[i].t.clone(), ties: d.cards[i].ties.clone(), files: [], layout: d.cards[d.cards[i].on].title() }
+    if d.cards[i].notes is .Some(_) { l.notes = d.notes_text(i) }
+    for t in d.cards[i].ties { if !t.out { d.lift_file(t.kind, t.to, mut l.files, 0) } }
+    l
+}
+priv fn Deck.lift_file(d: Deck, kind: str, name: str, mut o: Vec<(str, Vec<u8>, Vec<Tie>)>, deep: u32) {
+    if kind == "slideLayout" || kind == "notesSlide" || kind == "slide" || kind == "slideMaster" || kind == "theme" || kind == "comments" || deep > 5 { return }
+    for f in o { if f.0 == name { return } }
+    let .Some(b) = d.part(name) else { return }
+    let ties = d.ties_of(name)
+    o.push((name.clone(), b.clone(), ties.clone()))
+    for t in ties { if !t.out { d.lift_file(t.kind, t.to, mut o, deep + 1) } }
+}
+
+/// The place of the same picture in this file already.
+priv fn Deck.same_part(d: Deck, name: str, b: [u8]) -> bool {
+    let .Some(q) = d.part(name) else { return false }
+    if q.len() != b.len() { return false }
+    for i in 0..b.len() { if q[i] != b[i] { return false } }
+    true
+}
+
+pub fn is_picture_part(name: str) -> bool {
+    let x = ending(name)
+    x == "png" || x == "jpg" || x == "jpeg" || x == "gif" || x == "bmp" || x == "tif" || x == "tiff" || x == "emf" || x == "wmf" || x == "svg" || x == "wdp"
+}
+
+/// Puts files in and returns the names they have here.
+pub fn Deck.land_files(mut d: Deck, files: Vec<(str, Vec<u8>, Vec<Tie>)>) -> Vec<(str, str)> {
+    let names: Vec<(str, str)> = []
+    for f in files {
+        if is_picture_part(f.0) && d.same_part(f.0, f.1) {
+            names.push((f.0.clone(), f.0.clone()))
+            continue
+        }
+        let x = ending(f.0)
+        // The name without its number.
+        let cut = f.0.len() - x.len() - 1
+        while cut > 0 && f.0.byte(cut - 1) >= '0' && f.0.byte(cut - 1) <= '9' { cut -= 1 }
+        let made = d.fresh_name(f.0[..cut], x)
+        d.made.push((made.clone(), f.1.clone()))
+        names.push((f.0.clone(), move made))
+    }
+    for f in files {
+        if f.2.len() == 0 { continue }
+        let name = renamed(names, f.0)
+        if name == f.0 { continue }
+        let ties: Vec<Tie> = []
+        for t in f.2 { ties.push(Tie { id: t.id.clone(), kind: t.kind.clone(), to: if t.out { t.to.clone() } else { renamed(names, t.to) }, out: t.out, full: t.full.clone() }) }
+        d.made.push((ties_name(name), ties_file(name, ties)))
+    }
+    names
+}
+pub fn renamed(l: [(str, str)], name: str) -> str {
+    for q in l { if q.0 == name { return q.1.clone() } }
+    name.clone()
+}
+
+/// Puts a lifted slide at place `at`. The caller has called `begin`.
+pub fn Deck.land(mut d: Deck, l: Lift, at: u64) -> u64 {
+    let names = d.land_files(l.files)
+    let i = d.new_leaf(d.fresh_name("ppt/slides/slide", "xml"), l.t.clone())
+    d.cards[i].no = d.next_no()
+    for t in l.ties {
+        if t.kind == "slideLayout" {
+            // The layout of the same name, or else the first.
+            let all = d.layouts()
+            let to = if all.len() > 0 { all[0] } else { i }
+            for k in all { if d.cards[k].title() == l.layout { to = k } }
+            for k in all { if d.cards[k].title() == l.layout && d.cards[k].name == t.to { to = k } }
+            d.cards[i].on = to
+            let name = d.cards[to].name.clone()
+            d.cards[i].ties.push(Tie { id: t.id.clone(), kind: "slideLayout", to: move name })
+        } else if t.kind == "notesSlide" || t.kind == "comments" || (t.kind == "slide" && !d.has_part(t.to)) { continue } else {
+            d.cards[i].ties.push(Tie { id: t.id.clone(), kind: t.kind.clone(), to: if t.out { t.to.clone() } else { renamed(names, t.to) }, out: t.out, full: t.full.clone() })
+        }
+    }
+    if l.notes != "" { d.set_notes(i, l.notes) }
+    let _ = splice<u64>(mut d.order, at, 0, [i])
+    i
+}
+
+// ---- Notes -----------------------------------------------------------------------------------
+
+/// The notes below a slide.
+pub fn Deck.notes_text(d: Deck, i: u64) -> str {
+    let .Some(n) = d.cards[i].notes else { return "" }
+    let t = d.cards[n].t
+    let .Some(b) = notes_body(t) else { return "" }
+    let o = ""
+    for p in t.tags(b) {
+        if !t.is(p, "p") { continue }
+        if o != "" { o.push("\n") }
+        for r in t.tags(p) { if t.is(r, "br") { o.push("\u{B}") } else if t.is(r, "r") || t.is(r, "fld") { if t.kid(r, "t") is .Some(k) { o.push(t.text(k)) } } }
+    }
+    o
+}
+priv fn notes_body(t: Wood) -> Option<u32> {
+    let .Some(tree) = t.at(0, "cSld/spTree") else { return .None }
+    for k in t.tags(tree) { if t.holder(k) is .Some(h) && h.0 == "body" { return t.kid(k, "txBody") } }
+    .None
+}
+
+/// Changes the notes, adding a notes page when there is none.
+pub fn Deck.set_notes(mut d: Deck, i: u64, s: str) {
+    let body = ""
+    for p in pieces(s, '\n') {
+        body.push("<a:p>")
+        let first = true
+        for q in pieces(p.replace("\r", ""), 11) {
+            if !first { body.push("<a:br/>") }
+            first = false
+            if q == "" { continue }
+            body.push("<a:r><a:rPr/><a:t>")
+            put_xml(mut body, q)
+            body.push("</a:t></a:r>")
+        }
+        body.push("</a:p>")
+    }
+    if d.cards[i].notes is .Some(n) {
+        if notes_body(d.cards[n].t) is .Some(b) {
+            d.cards[n].t.cut_all(b, ["p"])
+            let made = Wood.from("<a:x>$body</a:x>")
+            for k in made.tags(0) {
+                let g = d.cards[n].t.graft(made, k, b)
+                d.cards[n].t.n[b.to_u64()].kids.push(g)
+            }
+            d.cards[n].changed = true
+            return
+        }
+    }
+    if s == "" { return }
+    let .Some(master) = d.notes_master() else { return }
+    let x = "<p:notes xmlns:a=\"$DML\" xmlns:r=\"$REL_NS\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree>$NO_GROUP<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Slide Image Placeholder 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\" noRot=\"1\" noChangeAspect=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"sldImg\"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Notes Placeholder 2\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>$body</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>"
+    let n = d.new_leaf(d.fresh_name("ppt/notesSlides/notesSlide", "xml"), Wood.from(x))
+    let me = d.cards[i].name.clone()
+    let _ = d.cards[n].tie("notesMaster", master, false)
+    let _ = d.cards[n].tie("slide", me, false)
+    let name = d.cards[n].name.clone()
+    let _ = d.cards[i].tie("notesSlide", name, false)
+    d.cards[i].notes = .Some(n)
+}
+
+/// The part all notes pages stand on, made when there is none.
+priv fn Deck.notes_master(mut d: Deck) -> Option<str> {
+    if d.cards[d.main].tied("notesMaster") is .Some(n) { return .Some(n) }
+    let theme: Vec<u8> = []
+    for l in d.cards { if l.t.is(0, "theme") && theme.len() == 0 { theme = l.t.file() } }
+    if theme.len() == 0 { return .None }
+    let tn = d.fresh_name("ppt/theme/theme", "xml")
+    d.made.push((tn.clone(), move theme))
+    let box = "<p:cSld><p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"bg1\"/></p:bgRef></p:bg><p:spTree>$NO_GROUP<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Slide Image Placeholder 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\" noRot=\"1\" noChangeAspect=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"sldImg\" idx=\"2\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"685800\" y=\"1143000\"/><a:ext cx=\"5486400\" cy=\"3086100\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/><a:ln w=\"12700\"><a:solidFill><a:prstClr val=\"black\"/></a:solidFill></a:ln></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Notes Placeholder 2\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"body\" sz=\"quarter\" idx=\"3\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"685800\" y=\"4400550\"/><a:ext cx=\"5486400\" cy=\"3600450\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr/><a:t>Notes</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>"
+    let x = "<p:notesMaster xmlns:a=\"$DML\" xmlns:r=\"$REL_NS\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">$box<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/><p:notesStyle><a:lvl1pPr marL=\"0\" algn=\"l\"><a:defRPr sz=\"1200\"><a:solidFill><a:schemeClr val=\"tx1\"/></a:solidFill><a:latin typeface=\"+mn-lt\"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>"
+    let n = d.new_leaf("ppt/notesMasters/notesMaster1.xml", Wood.from(x))
+    let _ = d.cards[n].tie("theme", tn, false)
+    let m = d.main
+    let id = d.cards[m].tie("notesMaster", "ppt/notesMasters/notesMaster1.xml", false)
+    let at = d.cards[m].t.spot(0, "notesMasterIdLst", MAIN_ORDER)
+    let _ = d.cards[m].t.put(0, at, "<p:notesMasterIdLst><p:notesMasterId r:id=\"$id\"/></p:notesMasterIdLst>")
+    d.cards[m].changed = true
+    .Some("ppt/notesMasters/notesMaster1.xml")
+}
+
+pub const MAIN_ORDER: [str; 12] = ["sldMasterIdLst", "notesMasterIdLst", "handoutMasterIdLst", "sldIdLst", "sldSz", "notesSz", "smartTags", "embeddedFontLst", "custShowLst", "photoAlbum", "custDataLst", "defaultTextStyle"]
+
+// ---- Saving ----------------------------------------------------------------------------------
+
+/// How one part names another: always from the top of the file.
+priv fn ties_file(part: str, ties: [Tie]) -> Vec<u8> {
+    let o = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+    let dirs = pieces(part, '/')
+    for t in ties {
+        o.push("<Relationship Id=\"")
+        put_xml(mut o, t.id)
+        o.push("\" Type=\"")
+        put_xml(mut o, if t.full != "" { t.full.clone() } else { "$REL_NS/${t.kind}" })
+        o.push("\" Target=\"")
+        if t.out || t.to.starts_with("#") { put_xml(mut o, t.to) } else {
+            // As a way from this part's folder, which every program understands.
+            let to = pieces(t.to, '/')
+            let k: u64 = 0
+            while k + 1 < dirs.len() && k + 1 < to.len() && dirs[k] == to[k] { k += 1 }
+            for _ in k + 1..dirs.len() { o.push("../") }
+            for j in k..to.len() {
+                if j > k { o.push("/") }
+                put_xml(mut o, to[j])
+            }
+        }
+        o.push(if t.out { "\" TargetMode=\"External\"/>" } else { "\"/>" })
+    }
+    o.push("</Relationships>")
+    let b: Vec<u8> = []
+    b.push_str(o)
+    b
+}
+
+priv fn kind_name(x: str) -> str {
+    match x {
+        "jpg" | "jpeg" => "image/jpeg"
+        "svg" => "image/svg+xml"
+        "wmf" => "image/x-wmf"
+        "emf" => "image/x-emf"
+        "tif" => "image/tiff"
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "bin" => "application/vnd.openxmlformats-officedocument.oleObject"
+        "vml" => "application/vnd.openxmlformats-officedocument.vmlDrawing"
+        _ => "image/$x"
+    }
+}
+
+/// The file. `show` makes it one that opens as a slide show.
+pub fn Deck.save(mut d: Deck, show: bool) -> Vec<u8> {
+    // The list of slides, written anew.
+    let m = d.main
+    let ties: Vec<Tie> = []
+    for t in d.cards[m].ties { if t.kind != "slide" && t.kind != "vbaProject" && t.kind != "revisionInfo" && t.kind != "changesInfo" { ties.push(Tie { id: t.id.clone(), kind: t.kind.clone(), to: t.to.clone(), out: t.out, full: t.full.clone() }) } }
+    d.cards[m].ties = move ties
+    if d.cards[m].t.kid(0, "sldIdLst") is .Some(k) { d.cards[m].t.cut(k) }
+    if d.order.len() > 0 {
+        let s = "<p:sldIdLst xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:r=\"$REL_NS\">"
+        for i in d.order {
+            let name = d.cards[i].name.clone()
+            let id = d.cards[m].tie("slide", name, false)
+            s.push("<p:sldId id=\"${d.cards[i].no}\" r:id=\"$id\"/>")
+        }
+        s.push("</p:sldIdLst>")
+        let at = d.cards[m].t.spot(0, "sldIdLst", MAIN_ORDER)
+        let _ = d.cards[m].t.put(0, at, s)
+    }
+    // Sections and custom shows name slides that may be gone.
+    if d.cards[m].t.kid(0, "custShowLst") is .Some(k) { d.cards[m].t.cut(k) }
+    if d.cards[m].t.kid(0, "extLst") is .Some(e) { for k in d.cards[m].t.tags(e) { if d.cards[m].t.kid(k, "sectionLst") is .Some(_) { d.cards[m].t.cut(k) } } }
+    d.cards[m].changed = true
+    // What the file still uses, starting at the top.
+    let use: std.Map<str, bool> = std.Map.new()
+    let todo: Vec<str> = []
+    for t in d.ties_of("") { if !t.out { todo.push(t.to.clone()) } }
+    let whole: Vec<(str, Vec<Tie>)> = []
+    while todo.len() > 0 {
+        let n = todo.pop() ?? ""
+        if n == "" || use.contains(n) { continue }
+        let mine: Vec<Tie> = []
+        let leaf = false
+        for l in d.cards { if same_name(l.name, n) {
+            mine = l.ties.clone()
+            leaf = true
+        } }
+        if !leaf {
+            if !d.has_part(n) { continue }
+            mine = d.ties_of(n)
+        }
+        use.insert(n.clone(), true)
+        for t in mine { if !t.out && !t.to.starts_with("#") && t.kind != "vbaProject" { todo.push(t.to.clone()) } }
+        whole.push((move n, move mine))
+    }
+    // Kinds of the parts.
+    let types = if d.part("[Content_Types].xml") is .Some(b) { if Wood.of(b.clone()) is .Some(t) { t.clone() } else { Wood.from("<Types/>") } } else { Wood.from("<Types/>") }
+    let known: std.Map<str, str> = std.Map.new()
+    let ends: std.Map<str, str> = std.Map.new()
+    for k in types.tags(0) {
+        if types.is(k, "Override") {
+            let n = types.attr(k, "PartName")
+            known.insert(if n.starts_with("/") { n[1..].clone() } else { n.clone() }, types.attr(k, "ContentType"))
+        } else { ends.insert(low_case(types.attr(k, "Extension")), types.attr(k, "ContentType")) }
+    }
+    let o = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+    let done: Vec<str> = ["rels", "xml"]
+    let over = ""
+    for w in whole {
+        let n = w.0
+        let x = ending(n)
+        let kind = known.get(n) ?? ""
+        let head = "application/vnd.openxmlformats-officedocument.presentationml."
+        if same_name(n, d.cards[m].name) { kind = if show { "${head}slideshow.main+xml" } else { "${head}presentation.main+xml" } } else if kind == "" {
+            // Parts made here.
+            if n.starts_with("ppt/slides/") { kind = "${head}slide+xml" } else if n.starts_with("ppt/notesSlides/") { kind = "${head}notesSlide+xml" } else if n.starts_with("ppt/notesMasters/") { kind = "${head}notesMaster+xml" } else if n.starts_with("ppt/theme/") { kind = "application/vnd.openxmlformats-officedocument.theme+xml" } else if x == "xml" && n.starts_with("ppt/charts/") {
+                kind = if n.starts_with("ppt/charts/style") { "application/vnd.ms-office.chartstyle+xml" } else if n.starts_with("ppt/charts/colors") { "application/vnd.ms-office.chartcolorstyle+xml" } else { "application/vnd.openxmlformats-officedocument.drawingml.chart+xml" }
+            } else if x == "xml" && n.starts_with("ppt/diagrams/") {
+                let b = base_name(n)
+                kind = if b.starts_with("drawing") { "application/vnd.ms-office.drawingml.diagramDrawing+xml" } else if b.starts_with("data") { "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml" } else if b.starts_with("layout") { "application/vnd.openxmlformats-officedocument.drawingml.diagramLayout+xml" } else if b.starts_with("colors") { "application/vnd.openxmlformats-officedocument.drawingml.diagramColors+xml" } else { "application/vnd.openxmlformats-officedocument.drawingml.diagramStyle+xml" }
+            }
+        }
+        if kind != "" {
+            over.push("<Override PartName=\"/")
+            put_xml(mut over, n)
+            over.push("\" ContentType=\"$kind\"/>")
+        }
+        if x != "" && !done.contains(x) {
+            done.push(x.clone())
+            let c = ends.get(x) ?? kind_name(x)
+            o.push("<Default Extension=\"$x\" ContentType=\"$c\"/>")
+        }
+    }
+    o.push(over)
+    o.push("</Types>")
+    let zip = Zipper.new()
+    let first: Vec<u8> = []
+    first.push_str(o)
+    zip.put("[Content_Types].xml", first, true)
+    zip.put("_rels/.rels", ties_file("", d.ties_of("")), true)
+    for w in whole {
+        let leaf: Option<u64> = .None
+        for i in 0..d.cards.len() { if same_name(d.cards[i].name, w.0) { leaf = .Some(i) } }
+        if leaf is .Some(i) && d.cards[i].changed { zip.put(w.0, d.cards[i].t.file(), true) } else if d.part(w.0) is .Some(b) {
+            let x = ending(w.0)
+            zip.put(w.0, b, !(x == "png" || x == "jpg" || x == "jpeg" || x == "gif" || x == "mp4" || x == "mp3" || x == "m4a" || x == "wmv" || x == "xlsx"))
+        }
+        if w.1.len() > 0 { zip.put(ties_name(w.0), ties_file(w.0, w.1), true) }
+    }
+    zip.finish()
+}
+
+pub fn low_case(s: str) -> str {
+    let o: Vec<u16> = []
+    for c in to16(s) { o.push(fold(c)) }
+    from16(o)
+}

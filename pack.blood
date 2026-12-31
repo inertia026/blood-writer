@@ -667,7 +667,7 @@ pub fn Xml.text(x: Xml, b: Bit) -> str {
     if b.kind == Mark.Raw { std.text.from_utf8_lossy(t) } else { plain_xml(t) }
 }
 
-priv fn plain_xml(t: [u8]) -> str {
+pub fn plain_xml(t: [u8]) -> str {
     let out: Vec<u8> = Vec.with_capacity(t.len())
     let i: u64 = 0
     while i < t.len() {

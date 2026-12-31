@@ -1,0 +1,295 @@
+/// An XML file as a tree that can be changed and written out again, with everything it holds kept.
+namespace writer
+
+/// A tag, or a stretch of text when it has no name. Places are numbers in `Wood.n`.
+pub struct Twig {
+    name: str = ""
+    attrs: Vec<(str, str)> = []
+    kids: Vec<u32> = []
+    up: u32 = 0
+    text: str = ""
+}
+
+pub struct Wood { n: Vec<Twig> }
+
+/// Text that XML keeps in attributes, with its codes worked out.
+priv fn raw_attrs(x: Xml, b: Bit) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let i = b.e
+    while i < b.end {
+        while i < b.end && (x.d[i] <= 32 || x.d[i] == '/') { i += 1 }
+        let s = i
+        while i < b.end && x.d[i] != '=' { i += 1 }
+        let e = i
+        while e > s && x.d[e - 1] <= 32 { e -= 1 }
+        while i < b.end && x.d[i] != '"' && x.d[i] != '\'' { i += 1 }
+        if i >= b.end { break }
+        let q = x.d[i]
+        let v = i + 1
+        i = v
+        while i < b.end && x.d[i] != q { i += 1 }
+        let t: [u8] = x.d.view_of()[v..i]
+        let n: [u8] = x.d.view_of()[s..e]
+        out.push((std.text.from_utf8_lossy(n), plain_xml(t)))
+        i += 1
+    }
+    out
+}
+
+/// Reads a file; node 0 is its outermost tag.
+pub fn Wood.of(move d: Vec<u8>) -> Option<Wood> {
+    let x = Xml.of(move d)
+    let t = Wood { n: [] }
+    let open: Vec<u32> = []
+    loop {
+        let b = x.next() catch { _ => return .None }
+        let .Some(b) = b else { break }
+        let up = if open.len() > 0 { open[open.len() - 1] } else { 0 }
+        match b.kind {
+            .Open | .Empty => {
+                // The name with its prefix, which `Bit` leaves out.
+                let s = b.s
+                while s > 0 && x.d[s - 1] != '<' { s -= 1 }
+                let raw: [u8] = x.d.view_of()[s..b.e]
+                let i = t.n.len().to_u32()
+                if i > 3000000 || (open.len() == 0 && i > 0) || open.len() > 400 { return .None }
+                t.n.push(Twig { name: std.text.from_utf8_lossy(raw), attrs: raw_attrs(x, b), up })
+                if open.len() > 0 { t.n[up.to_u64()].kids.push(i) }
+                if b.kind == Mark.Open { open.push(i) }
+            }
+            .Close => { let _ = open.pop() ?? 0 }
+            _ => {
+                if open.len() == 0 { continue }
+                let s = x.text(b)
+                let i = t.n.len().to_u32()
+                t.n.push(Twig { text: move s, up })
+                t.n[up.to_u64()].kids.push(i)
+            }
+        }
+    }
+    if t.n.len() == 0 { .None } else { .Some(move t) }
+}
+
+pub fn Wood.from(s: str) -> Wood {
+    let b: Vec<u8> = []
+    b.push_str(s)
+    if Wood.of(move b) is .Some(t) { t.clone() } else { Wood { n: [Twig { name: "none" }] } }
+}
+
+/// A tag's name without its prefix.
+pub fn Wood.name(t: Wood, i: u32) -> str {
+    let s = t.n[i.to_u64()].name
+    let k = s.len()
+    while k > 0 && s.byte(k - 1) != ':' { k -= 1 }
+    s[k..].clone()
+}
+
+pub fn Wood.is(t: Wood, i: u32, name: str) -> bool { ends_as(t.n[i.to_u64()].name, name) }
+
+/// Whether `s` is `name`, or `name` after a prefix.
+priv fn ends_as(s: str, name: str) -> bool {
+    let (a, b) = (s.len(), name.len())
+    if a < b || (a > b && s.byte(a - b - 1) != ':') { return false }
+    for k in 0..b { if s.byte(a - b + k) != name.byte(k) { return false } }
+    true
+}
+
+/// The first tag of this name inside `i`.
+pub fn Wood.kid(t: Wood, i: u32, name: str) -> Option<u32> {
+    for k in t.n[i.to_u64()].kids { if t.is(k, name) { return .Some(k) } }
+    .None
+}
+
+/// Follows names from tag to tag, as in "spPr/xfrm/off".
+pub fn Wood.at(t: Wood, i: u32, path: str) -> Option<u32> {
+    let at = i
+    for p in pieces(path, '/') {
+        let .Some(k) = t.kid(at, p) else { return .None }
+        at = k
+    }
+    .Some(at)
+}
+
+/// The tags inside `i`, without the text between them.
+pub fn Wood.tags(t: Wood, i: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for k in t.n[i.to_u64()].kids { if t.n[k.to_u64()].name != "" { out.push(k) } }
+    out
+}
+
+/// An attribute by its name, with or without prefix; "" when it is not there.
+pub fn Wood.attr(t: Wood, i: u32, name: str) -> str {
+    for a in t.n[i.to_u64()].attrs { if a.0 == name { return a.1.clone() } }
+    for a in t.n[i.to_u64()].attrs { if ends_as(a.0, name) { return a.1.clone() } }
+    ""
+}
+pub fn Wood.has(t: Wood, i: u32, name: str) -> bool {
+    for a in t.n[i.to_u64()].attrs { if ends_as(a.0, name) { return true } }
+    false
+}
+
+/// An attribute with a whole number.
+pub fn Wood.num(t: Wood, i: u32, name: str, other: i64) -> i64 {
+    let s = t.attr(i, name)
+    if s == "" { other } else { whole_of(s) ?? other }
+}
+pub fn whole_of(s: str) -> Option<i64> {
+    let (v, i, any) = (0i64, 0u64, false)
+    let minus = s.len() > 0 && s.byte(0) == '-'
+    if minus { i = 1 }
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' {
+        if v < 1000000000000 { v = v * 10 + (s.byte(i) - '0').to_i64() }
+        any = true
+        i += 1
+    }
+    if any { .Some(if minus { -v } else { v }) } else { .None }
+}
+/// A switch, on for "1" and "true".
+pub fn Wood.flag(t: Wood, i: u32, name: str, other: bool) -> bool {
+    let s = t.attr(i, name)
+    if s == "" { other } else { s == "1" || s == "true" || s == "on" }
+}
+/// The number of the tag at a path.
+pub fn Wood.num_at(t: Wood, i: u32, path: str, name: str, other: i64) -> i64 {
+    if t.at(i, path) is .Some(k) { t.num(k, name, other) } else { other }
+}
+pub fn Wood.attr_at(t: Wood, i: u32, path: str, name: str) -> str {
+    if t.at(i, path) is .Some(k) { t.attr(k, name) } else { "" }
+}
+
+pub fn Wood.set(mut t: Wood, i: u32, name: str, value: str) {
+    let k = i.to_u64()
+    for a in 0..t.n[k].attrs.len() {
+        if ends_as(t.n[k].attrs[a].0, name) {
+            let was = t.n[k].attrs[a].0.clone()
+            t.n[k].attrs[a] = (move was, value.clone())
+            return
+        }
+    }
+    t.n[k].attrs.push((name.clone(), value.clone()))
+}
+pub fn Wood.unset(mut t: Wood, i: u32, name: str) {
+    let k = i.to_u64()
+    let l: Vec<(str, str)> = []
+    for a in t.n[k].attrs { if !ends_as(a.0, name) { l.push((a.0.clone(), a.1.clone())) } }
+    t.n[k].attrs = move l
+}
+
+/// All the text inside a tag.
+pub fn Wood.text(t: Wood, i: u32) -> str {
+    let o = ""
+    t.gather(i, mut o)
+    o
+}
+priv fn Wood.gather(t: Wood, i: u32, mut o: str) {
+    if t.n[i.to_u64()].name == "" { o.push(t.n[i.to_u64()].text) }
+    for k in t.n[i.to_u64()].kids { t.gather(k, mut o) }
+}
+
+/// Copies tag `j` of another tree, with all inside it, to be put under `up`; not yet among its kids.
+pub fn Wood.graft(mut t: Wood, o: Wood, j: u32, up: u32) -> u32 {
+    let i = t.n.len().to_u32()
+    let q = o.n[j.to_u64()]
+    t.n.push(Twig { name: q.name.clone(), attrs: q.attrs.clone(), up, text: q.text.clone() })
+    for k in q.kids {
+        let made = t.graft(o, k, i)
+        t.n[i.to_u64()].kids.push(made)
+    }
+    i
+}
+
+/// Adds XML, a single tag, inside `i` before its kid number `at` (or last), and returns the tag.
+pub fn Wood.put(mut t: Wood, i: u32, at: u64, xml: str) -> u32 {
+    let made = t.graft(Wood.from(xml), 0, i)
+    let k = i.to_u64()
+    let _ = splice<u32>(mut t.n[k].kids, std.num.min(at, t.n[k].kids.len()), 0, [made])
+    made
+}
+pub fn Wood.add(mut t: Wood, i: u32, xml: str) -> u32 { t.put(i, 1000000000, xml) }
+
+/// The place of a tag among its neighbours.
+pub fn Wood.place(t: Wood, i: u32) -> u64 {
+    let up = t.n[i.to_u64()].up.to_u64()
+    for k in 0..t.n[up].kids.len() { if t.n[up].kids[k] == i { return k } }
+    0
+}
+
+/// Takes a tag out.
+pub fn Wood.cut(mut t: Wood, i: u32) {
+    let up = t.n[i.to_u64()].up.to_u64()
+    let l: Vec<u32> = []
+    for k in t.n[up].kids { if k != i { l.push(k) } }
+    t.n[up].kids = move l
+}
+pub fn Wood.cut_all(mut t: Wood, i: u32, names: [str]) {
+    for n in names { while t.kid(i, n) is .Some(k) { t.cut(k) } }
+}
+
+/// The tag `name` inside `i`, made when it is missing, in its place in `order`, the names in the
+/// order the format wants them.
+pub fn Wood.need(mut t: Wood, i: u32, name: str, order: [str], prefix: str) -> u32 {
+    if t.kid(i, name) is .Some(k) { return k }
+    t.put(i, t.spot(i, name, order), "<$prefix$name/>")
+}
+/// Where among the kids of `i` a new tag `name` goes.
+pub fn Wood.spot(t: Wood, i: u32, name: str, order: [str]) -> u64 {
+    let mine = rank_in(order, name)
+    let kids = t.n[i.to_u64()].kids
+    let at = kids.len()
+    while at > 0 {
+        let k = kids[at - 1]
+        if t.n[k.to_u64()].name != "" && rank_in(order, t.name(k)) <= mine { break }
+        at -= 1
+    }
+    at
+}
+pub fn rank_in(l: [str], s: str) -> u64 {
+    for i in 0..l.len() { if l[i] == s { return i } }
+    // Names not known go last.
+    100000
+}
+
+/// The tag and all inside it as XML.
+pub fn Wood.xml(t: Wood, i: u32) -> str {
+    let o = ""
+    t.write(i, mut o)
+    o
+}
+pub fn Wood.write(t: Wood, i: u32, mut o: str) {
+    let q = t.n[i.to_u64()]
+    if q.name == "" {
+        put_xml(mut o, q.text)
+        return
+    }
+    o.push("<")
+    o.push(q.name)
+    for a in q.attrs {
+        o.push(" ")
+        o.push(a.0)
+        o.push("=\"")
+        // Line ends and tabs in attributes would turn into spaces.
+        if a.1.contains("\n") || a.1.contains("\t") || a.1.contains("\r") {
+            let s = ""
+            put_xml(mut s, a.1.replace("\r", ""))
+            o.push(s.replace("\n", "&#10;").replace("\t", "&#9;"))
+        } else { put_xml(mut o, a.1) }
+        o.push("\"")
+    }
+    if q.kids.len() == 0 {
+        o.push("/>")
+        return
+    }
+    o.push(">")
+    for k in q.kids { t.write(k, mut o) }
+    o.push("</")
+    o.push(q.name)
+    o.push(">")
+}
+/// The whole file.
+pub fn Wood.file(t: Wood) -> Vec<u8> {
+    let o = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    t.write(0, mut o)
+    let b: Vec<u8> = []
+    b.push_str(o)
+    b
+}

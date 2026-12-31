@@ -1,0 +1,771 @@
+/// The outlines of shapes on slides: the ready-made ones by name, and those a file draws itself.
+namespace writer
+
+/// One part of a shape's outline.
+pub struct Facet { p: Path, filled: bool = true, lined: bool = true, tone: i32 = 0 }
+
+/// A shape being drawn in a box of `w` by `h`; `m` takes the box to where it is shown.
+priv struct Maker { m: Shift, l: Vec<Facet>, w: f64, h: f64, adj: Vec<(str, f64)> }
+
+priv const DEG: f64 = 0.017453292519943295
+
+/// Part of an oval from where the path is, angles in degrees, clockwise from the right.
+pub fn Path.arc(mut p: Path, m: Shift, rx: f64, ry: f64, from: f64, sweep: f64) {
+    if rx == 0.0 && ry == 0.0 { return }
+    let a = oval_angle(from, rx, ry)
+    let b = oval_angle(from + sweep, rx, ry)
+    if std.f64.abs(sweep) >= 359.99 { b = a + (if sweep > 0.0 { 360.0 } else { -360.0 }) * DEG }
+    let c = (p.at.0 - rx * a.cos(), p.at.1 - ry * a.sin())
+    let n = std.num.max((std.f64.abs(b - a) / 0.8).to_i32() + 1, 1)
+    let step = (b - a) / n.to_f64()
+    let k = 4.0 / 3.0 * (step / 4.0).tan()
+    for i in 0..n {
+        let u = a + step * i.to_f64()
+        let v = u + step
+        let (x0, y0, x1, y1) = (u.cos(), u.sin(), v.cos(), v.sin())
+        p.bend(m, c.0 + rx * (x0 - k * y0), c.1 + ry * (y0 + k * x0), c.0 + rx * (x1 + k * y1), c.1 + ry * (y1 - k * x1), c.0 + rx * x1, c.1 + ry * y1)
+    }
+}
+/// The angle an oval is drawn at so that it looks like `d` degrees, in radians and without jumps.
+priv fn oval_angle(d: f64, rx: f64, ry: f64) -> f64 {
+    let turns = std.f64.floor(d / 360.0)
+    let a = (d - turns * 360.0) * DEG
+    let t = (rx * a.sin()).atan2(ry * a.cos())
+    if t < -0.0000001 { t += 6.283185307179586 }
+    if a > 6.0 && t < 1.0 { t += 6.283185307179586 }
+    t + turns * 6.283185307179586
+}
+
+priv fn Maker.a(g: Maker, name: str, other: f64) -> f64 {
+    for q in g.adj { if q.0 == name || (name == "adj" && q.0 == "adj1") { return q.1 / 100000.0 } }
+    other
+}
+priv fn Maker.push(mut g: Maker, move p: Path) { g.l.push(Facet { p: move p }) }
+priv fn Maker.poly(mut g: Maker, l: [(f64, f64)]) {
+    let p = Path.new()
+    for i in 0..l.len() { if i == 0 { p.go(g.m, l[0].0, l[0].1) } else { p.line(g.m, l[i].0, l[i].1) } }
+    p.close()
+    g.push(move p)
+}
+/// Points given as parts of the box.
+priv fn Maker.part(mut g: Maker, l: [(f64, f64)]) {
+    let q: Vec<(f64, f64)> = []
+    for v in l { q.push((v.0 * g.w, v.1 * g.h)) }
+    g.poly(q)
+}
+priv fn Maker.open(mut g: Maker, l: [(f64, f64)]) {
+    let p = Path.new()
+    for i in 0..l.len() { if i == 0 { p.go(g.m, l[0].0, l[0].1) } else { p.line(g.m, l[i].0, l[i].1) } }
+    g.l.push(Facet { p: move p, filled: false })
+}
+priv fn Maker.oval(mut g: Maker, l: f64, t: f64, r: f64, b: f64) {
+    let p = Path.new()
+    p.go(g.m, r, (t + b) / 2.0)
+    p.arc(g.m, (r - l) / 2.0, (b - t) / 2.0, 0.0, 360.0)
+    p.close()
+    g.push(move p)
+}
+/// A box whose corners, from the top left clockwise, are round (size above 0) or cut (below 0).
+priv fn Maker.corners(mut g: Maker, c: [f64; 4]) {
+    let p = Path.new()
+    let (w, h, m) = (g.w, g.h, g.m)
+    p.go(m, std.f64.abs(c[0]), 0.0)
+    p.line(m, w - std.f64.abs(c[1]), 0.0)
+    if c[1] > 0.0 { p.arc(m, c[1], c[1], 270.0, 90.0) } else { p.line(m, w, -c[1]) }
+    p.line(m, w, h - std.f64.abs(c[2]))
+    if c[2] > 0.0 { p.arc(m, c[2], c[2], 0.0, 90.0) } else { p.line(m, w + c[2], h) }
+    p.line(m, std.f64.abs(c[3]), h)
+    if c[3] > 0.0 { p.arc(m, c[3], c[3], 90.0, 90.0) } else { p.line(m, 0.0, h + c[3]) }
+    p.line(m, 0.0, std.f64.abs(c[0]))
+    if c[0] > 0.0 { p.arc(m, c[0], c[0], 180.0, 90.0) } else { p.line(m, -c[0], 0.0) }
+    p.close()
+    g.push(move p)
+}
+/// A star or, with `inner` near 1, a shape of many sides.
+priv fn Maker.star(mut g: Maker, n: i32, inner: f64) {
+    let l: Vec<(f64, f64)> = []
+    for i in 0..n * 2 {
+        let a = (i.to_f64() / n.to_f64() * 180.0 - 90.0) * DEG
+        let r = if i % 2 == 0 { 0.5 } else { inner }
+        l.push((0.5 + r * a.cos(), 0.5 + r * a.sin()))
+    }
+    // The shape reaches to all sides of its box.
+    let (x0, x1, y0, y1) = (1.0f64, 0.0f64, 1.0f64, 0.0f64)
+    for q in l {
+        x0 = std.f64.min(x0, q.0)
+        x1 = std.f64.max(x1, q.0)
+        y0 = std.f64.min(y0, q.1)
+        y1 = std.f64.max(y1, q.1)
+    }
+    for i in 0..l.len() { l[i] = ((l[i].0 - x0) / (x1 - x0), (l[i].1 - y0) / (y1 - y0)) }
+    g.part(l)
+}
+/// An arrow to the right in a box of `w` by `h`, which `to` puts in place.
+priv fn arrow_points(w: f64, h: f64, thick: f64, head: f64) -> Vec<(f64, f64)> {
+    let (t, x) = (h * (1.0 - thick) / 2.0, std.f64.max(w - head, 0.0))
+    [(0.0, t), (x, t), (x, 0.0), (w, h / 2.0), (x, h), (x, h - t), (0.0, h - t)]
+}
+priv fn Maker.pointed(mut g: Maker, dir: u32) {
+    let up = dir >= 2
+    let (w, h) = if up { (g.h, g.w) } else { (g.w, g.h) }
+    let l = arrow_points(w, h, std.f64.clamp(g.a("adj1", 0.5), 0.0, 1.0), std.f64.min(w, h) * g.a("adj2", 0.5))
+    let o: Vec<(f64, f64)> = []
+    for q in l { o.push(match dir { 0 => (q.0, q.1), 1 => (g.w - q.0, q.1), 2 => (q.1, g.h - q.0), _ => (q.1, q.0) }) }
+    g.poly(o)
+}
+priv fn Maker.two_way(mut g: Maker, up: bool) {
+    let (w, h) = if up { (g.h, g.w) } else { (g.w, g.h) }
+    let x = std.f64.min(std.f64.min(w, h) * g.a("adj2", 0.5), w / 2.0)
+    let t = h * (1.0 - std.f64.clamp(g.a("adj1", 0.5), 0.0, 1.0)) / 2.0
+    let l: Vec<(f64, f64)> = [(0.0, h / 2.0), (x, 0.0), (x, t), (w - x, t), (w - x, 0.0), (w, h / 2.0), (w - x, h), (w - x, h - t), (x, h - t), (x, h)]
+    let o: Vec<(f64, f64)> = []
+    for q in l { o.push(if up { (q.1, q.0) } else { q }) }
+    g.poly(o)
+}
+/// A speech bubble's tail: the tip, and where on the outline it starts and ends.
+priv fn Maker.bubble(mut g: Maker, kind: u32) {
+    let (w, h) = (g.w, g.h)
+    let tip = (w * (0.5 + g.a("adj1", -0.20833)), h * (0.5 + g.a("adj2", 0.625)))
+    if kind == 2 {
+        // An oval with a tail.
+        let a = ((tip.1 - h / 2.0) / h).atan2((tip.0 - w / 2.0) / w) / DEG
+        let p = Path.new()
+        p.go(g.m, tip.0, tip.1)
+        let s = (a + 11.0) * DEG
+        p.line(g.m, w / 2.0 + w / 2.0 * s.cos(), h / 2.0 + h / 2.0 * s.sin())
+        let e = s + 338.0 * DEG
+        let n = 60i32
+        for i in 1..n + 1 {
+            let t = s + (e - s) * i.to_f64() / n.to_f64()
+            p.line(g.m, w / 2.0 + w / 2.0 * t.cos(), h / 2.0 + h / 2.0 * t.sin())
+        }
+        p.close()
+        g.push(move p)
+        return
+    }
+    let r = if kind == 1 { std.f64.min(w, h) * g.a("adj3", 0.16667) } else { 0.0 }
+    let (dx, dy) = (tip.0 - w / 2.0, tip.1 - h / 2.0)
+    let side: u32 = if std.f64.abs(dy) * w > std.f64.abs(dx) * h { if dy > 0.0 { 2 } else { 0 } } else if dx > 0.0 { 1 } else { 3 }
+    let (x0, x1) = if dx > 0.0 { (w * 7.0 / 12.0, w * 10.0 / 12.0) } else { (w * 2.0 / 12.0, w * 5.0 / 12.0) }
+    let (y0, y1) = if dy > 0.0 { (h * 7.0 / 12.0, h * 10.0 / 12.0) } else { (h * 2.0 / 12.0, h * 5.0 / 12.0) }
+    let p = Path.new()
+    let m = g.m
+    p.go(m, r, 0.0)
+    if side == 0 {
+        p.line(m, x0, 0.0)
+        p.line(m, tip.0, tip.1)
+        p.line(m, x1, 0.0)
+    }
+    p.line(m, w - r, 0.0)
+    p.arc(m, r, r, 270.0, 90.0)
+    if side == 1 {
+        p.line(m, w, y0)
+        p.line(m, tip.0, tip.1)
+        p.line(m, w, y1)
+    }
+    p.line(m, w, h - r)
+    p.arc(m, r, r, 0.0, 90.0)
+    if side == 2 {
+        p.line(m, x1, h)
+        p.line(m, tip.0, tip.1)
+        p.line(m, x0, h)
+    }
+    p.line(m, r, h)
+    p.arc(m, r, r, 90.0, 90.0)
+    if side == 3 {
+        p.line(m, 0.0, y1)
+        p.line(m, tip.0, tip.1)
+        p.line(m, 0.0, y0)
+    }
+    p.line(m, 0.0, r)
+    p.arc(m, r, r, 180.0, 90.0)
+    p.close()
+    g.push(move p)
+}
+/// Curves given as parts of the box: a start, then groups of three points.
+priv fn Maker.bends(mut g: Maker, l: [(f64, f64)], shut: bool) {
+    let p = Path.new()
+    let (w, h) = (g.w, g.h)
+    p.go(g.m, l[0].0 * w, l[0].1 * h)
+    let i: u64 = 1
+    while i + 2 < l.len() {
+        p.bend(g.m, l[i].0 * w, l[i].1 * h, l[i + 1].0 * w, l[i + 1].1 * h, l[i + 2].0 * w, l[i + 2].1 * h)
+        i += 3
+    }
+    if shut { p.close() }
+    g.l.push(Facet { p: move p, filled: shut })
+}
+priv fn Maker.brace(mut g: Maker, right: bool, curly: bool, l: f64, r: f64) {
+    let h = g.h
+    let k = std.f64.min(std.f64.min(g.w, h) * g.a("adj1", 0.08333), h / 4.0)
+    let mid = h * g.a("adj2", 0.5)
+    let m = if right { Shift { a: -1.0, b: 0.0, c: 0.0, d: 1.0, x: l + r, y: 0.0 }.then(g.m) } else { g.m }
+    let p = Path.new()
+    let x = if curly { (l + r) / 2.0 } else { l }
+    p.go(m, r, 0.0)
+    p.arc(m, r - x, k, 270.0, -90.0)
+    if curly {
+        p.line(m, x, mid - k)
+        p.arc(m, x - l, k, 0.0, 90.0)
+        p.arc(m, x - l, k, 270.0, 90.0)
+    }
+    p.line(m, x, h - k)
+    p.arc(m, r - x, k, 180.0, -90.0)
+    g.l.push(Facet { p: move p, filled: false })
+}
+
+/// Shapes offered in the Insert panel, with the names people know them by.
+pub const READY: [(str, str); 40] = [
+    ("rect", "Box"), ("roundRect", "Rounded box"), ("ellipse", "Oval"), ("triangle", "Triangle"), ("rtTriangle", "Right triangle"), ("diamond", "Diamond"), ("parallelogram", "Slanted box"), ("trapezoid", "Trapezoid"),
+    ("pentagon", "Pentagon"), ("hexagon", "Hexagon"), ("octagon", "Octagon"), ("plus", "Plus"), ("rightArrow", "Arrow right"), ("leftArrow", "Arrow left"), ("upArrow", "Arrow up"), ("downArrow", "Arrow down"),
+    ("leftRightArrow", "Two-way arrow"), ("homePlate", "Pointed box"), ("chevron", "Chevron"), ("star4", "Star, 4 points"), ("star5", "Star, 5 points"), ("star6", "Star, 6 points"), ("star8", "Star, 8 points"), ("star16", "Star, 16 points"),
+    ("wedgeRectCallout", "Speech box"), ("wedgeRoundRectCallout", "Round speech box"), ("wedgeEllipseCallout", "Speech oval"), ("cloud", "Cloud"), ("heart", "Heart"), ("sun", "Sun"), ("moon", "Moon"), ("lightningBolt", "Lightning"),
+    ("donut", "Ring"), ("pie", "Pie"), ("frame", "Frame"), ("can", "Cylinder"), ("cube", "Cube"), ("smileyFace", "Smile"), ("leftBrace", "Left brace"), ("rightBrace", "Right brace"),
+]
+
+/// The outline of a ready-made shape in a box of `w` by `h`.
+pub fn ready_shape(name: str, move adj: Vec<(str, f64)>, w: f64, h: f64, m: Shift) -> Vec<Facet> {
+    let g = Maker { m, l: [], w, h, adj: move adj }
+    let s = std.f64.min(w, h)
+    match name {
+        "roundRect" | "flowChartAlternateProcess" | "actionButtonBlank" => {
+            let r = s * std.f64.clamp(g.a("adj", 0.16667), 0.0, 0.5)
+            g.corners([r, r, r, r])
+        }
+        "ellipse" | "flowChartConnector" | "flowChartMagneticTape" => g.oval(0.0, 0.0, w, h)
+        "triangle" | "flowChartExtract" => {
+            let x = g.a("adj", 0.5)
+            g.part([(x, 0.0), (1.0, 1.0), (0.0, 1.0)])
+        }
+        "flowChartMerge" => g.part([(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)])
+        "rtTriangle" => g.part([(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+        "diamond" | "flowChartDecision" => g.part([(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)])
+        "parallelogram" | "flowChartInputOutput" => {
+            let x = if name == "parallelogram" { s * g.a("adj", 0.25) } else { w * 0.2 }
+            g.poly([(x, 0.0), (w, 0.0), (w - x, h), (0.0, h)])
+        }
+        "trapezoid" => {
+            let x = std.f64.min(s * g.a("adj", 0.25), w / 2.0)
+            g.poly([(x, 0.0), (w - x, 0.0), (w, h), (0.0, h)])
+        }
+        "flowChartManualOperation" => g.part([(0.0, 0.0), (1.0, 0.0), (0.8, 1.0), (0.2, 1.0)])
+        "flowChartManualInput" => g.part([(0.0, 0.2), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+        "hexagon" | "flowChartPreparation" => {
+            let x = std.f64.min(if name == "hexagon" { s * g.a("adj", 0.25) } else { w * 0.2 }, w / 2.0)
+            g.poly([(x, 0.0), (w - x, 0.0), (w, h / 2.0), (w - x, h), (x, h), (0.0, h / 2.0)])
+        }
+        "octagon" => {
+            let x = s * std.f64.clamp(g.a("adj", 0.29289), 0.0, 0.5)
+            g.corners([-x, -x, -x, -x])
+        }
+        "pentagon" => g.part([(0.5, 0.0), (1.0, 0.382), (0.809, 1.0), (0.191, 1.0), (0.0, 0.382)])
+        "heptagon" => g.part([(0.5, 0.0), (0.901, 0.198), (1.0, 0.643), (0.723, 1.0), (0.277, 1.0), (0.0, 0.643), (0.099, 0.198)])
+        "decagon" => g.part([(0.345, 0.0), (0.655, 0.0), (0.905, 0.191), (1.0, 0.5), (0.905, 0.809), (0.655, 1.0), (0.345, 1.0), (0.095, 0.809), (0.0, 0.5), (0.095, 0.191)])
+        "dodecagon" => g.part([(0.366, 0.0), (0.634, 0.0), (0.866, 0.134), (1.0, 0.366), (1.0, 0.634), (0.866, 0.866), (0.634, 1.0), (0.366, 1.0), (0.134, 0.866), (0.0, 0.634), (0.0, 0.366), (0.134, 0.134)])
+        "homePlate" => {
+            let x = std.f64.min(s * g.a("adj", 0.5), w)
+            g.poly([(0.0, 0.0), (w - x, 0.0), (w, h / 2.0), (w - x, h), (0.0, h)])
+        }
+        "chevron" => {
+            let x = std.f64.min(s * g.a("adj", 0.5), w)
+            g.poly([(0.0, 0.0), (w - x, 0.0), (w, h / 2.0), (w - x, h), (0.0, h), (x, h / 2.0)])
+        }
+        "plus" | "mathPlus" => {
+            let x = if name == "plus" { s * std.f64.clamp(g.a("adj", 0.25), 0.0, 0.5) } else { 0.0 }
+            if name == "plus" { g.poly([(x, 0.0), (w - x, 0.0), (w - x, x), (w, x), (w, h - x), (w - x, h - x), (w - x, h), (x, h), (x, h - x), (0.0, h - x), (0.0, x), (x, x)]) } else {
+                let t = s * 0.2352 / 2.0
+                let (a, b, u, v) = (w * 0.1326, h * 0.1326, w / 2.0, h / 2.0)
+                g.poly([(u - t, b), (u + t, b), (u + t, v - t), (w - a, v - t), (w - a, v + t), (u + t, v + t), (u + t, h - b), (u - t, h - b), (u - t, v + t), (a, v + t), (a, v - t), (u - t, v - t)])
+            }
+        }
+        "mathMinus" => g.part([(0.1326, 0.3824), (0.8674, 0.3824), (0.8674, 0.6176), (0.1326, 0.6176)])
+        "mathEqual" => {
+            g.part([(0.1326, 0.2059), (0.8674, 0.2059), (0.8674, 0.4412), (0.1326, 0.4412)])
+            g.part([(0.1326, 0.5588), (0.8674, 0.5588), (0.8674, 0.7941), (0.1326, 0.7941)])
+        }
+        "mathMultiply" => {
+            let (u, v, k, t) = (w / 2.0, h / 2.0, s * 0.33, s * 0.083)
+            g.poly([(u - k, v - k + 2.0 * t), (u - k + 2.0 * t, v - k), (u, v - 2.0 * t), (u + k - 2.0 * t, v - k), (u + k, v - k + 2.0 * t), (u + 2.0 * t, v), (u + k, v + k - 2.0 * t), (u + k - 2.0 * t, v + k), (u, v + 2.0 * t), (u - k + 2.0 * t, v + k), (u - k, v + k - 2.0 * t), (u - 2.0 * t, v)])
+        }
+        "mathDivide" => {
+            let r = s * 0.1176
+            g.part([(0.1326, 0.3824), (0.8674, 0.3824), (0.8674, 0.6176), (0.1326, 0.6176)])
+            g.oval(w / 2.0 - r, h * 0.18 - r + s * 0.03, w / 2.0 + r, h * 0.18 + r + s * 0.03)
+            g.oval(w / 2.0 - r, h * 0.82 - r - s * 0.03, w / 2.0 + r, h * 0.82 + r - s * 0.03)
+        }
+        "star4" => g.star(4, g.a("adj", 0.125))
+        "star5" => g.star(5, g.a("adj", 0.19098))
+        "star6" => g.star(6, g.a("adj", 0.28868))
+        "star7" => g.star(7, g.a("adj", 0.34601))
+        "star8" => g.star(8, g.a("adj", 0.375))
+        "star10" => g.star(10, g.a("adj", 0.42533))
+        "star12" => g.star(12, g.a("adj", 0.375))
+        "star16" => g.star(16, g.a("adj", 0.375))
+        "star24" => g.star(24, g.a("adj", 0.375))
+        "star32" => g.star(32, g.a("adj", 0.375))
+        "irregularSeal1" => g.star(12, 0.3)
+        "irregularSeal2" => g.star(14, 0.32)
+        "gear6" => g.star(6, 0.38)
+        "gear9" => g.star(9, 0.4)
+        "rightArrow" => g.pointed(0)
+        "leftArrow" => g.pointed(1)
+        "upArrow" => g.pointed(2)
+        "downArrow" => g.pointed(3)
+        "leftRightArrow" => g.two_way(false)
+        "upDownArrow" => g.two_way(true)
+        "notchedRightArrow" => {
+            let l = arrow_points(w, h, g.a("adj1", 0.5), s * g.a("adj2", 0.5))
+            l.push((s * g.a("adj2", 0.5) * g.a("adj1", 0.5), h / 2.0))
+            g.poly(l)
+        }
+        "stripedRightArrow" => {
+            let t = h * (1.0 - g.a("adj1", 0.5)) / 2.0
+            let u = s / 32.0
+            g.poly([(0.0, t), (u, t), (u, h - t), (0.0, h - t)])
+            g.poly([(u * 2.0, t), (u * 4.0, t), (u * 4.0, h - t), (u * 2.0, h - t)])
+            let l = arrow_points(w, h, g.a("adj1", 0.5), s * g.a("adj2", 0.5))
+            l[0] = (u * 5.0, t)
+            l[6] = (u * 5.0, h - t)
+            g.poly(l)
+        }
+        "quadArrow" | "leftRightUpArrow" => {
+            let (t, a, b) = (s * 0.1125, s * 0.225, s * 0.225)
+            let (u, v) = (w / 2.0, h / 2.0)
+            g.poly([(u, 0.0), (u + a, b), (u + t, b), (u + t, v - t), (w - b, v - t), (w - b, v - a), (w, v), (w - b, v + a), (w - b, v + t), (u + t, v + t), (u + t, h - b), (u + a, h - b), (u, h), (u - a, h - b), (u - t, h - b), (u - t, v + t), (b, v + t), (b, v + a), (0.0, v), (b, v - a), (b, v - t), (u - t, v - t), (u - t, b), (u - a, b)])
+        }
+        "bentArrow" | "bentUpArrow" | "curvedRightArrow" | "curvedLeftArrow" | "curvedUpArrow" | "curvedDownArrow" | "uturnArrow" | "circularArrow" | "leftUpArrow" => {
+            let (t, a) = (s * 0.25, s * 0.25)
+            let l: Vec<(f64, f64)> = if name == "bentUpArrow" || name == "curvedUpArrow" { [(0.0, h - t), (w - a - t / 2.0, h - t), (w - a - t / 2.0, a), (w - 2.0 * a, a), (w - a, 0.0), (w, a), (w - a + t / 2.0, a), (w - a + t / 2.0, h), (0.0, h)] } else if name == "uturnArrow" || name == "curvedDownArrow" { [(0.0, h), (0.0, 0.0), (w - a + t / 2.0, 0.0), (w - a + t / 2.0, h - a), (w, h - a), (w - a, h), (w - 2.0 * a, h - a), (w - a - t / 2.0, h - a), (w - a - t / 2.0, t), (t, t), (t, h)] } else { [(0.0, h), (0.0, a - t / 2.0), (w - a, a - t / 2.0), (w - a, 0.0), (w, a), (w - a, 2.0 * a), (w - a, a + t / 2.0), (t, a + t / 2.0), (t, h)] }
+            if name == "curvedLeftArrow" { for i in 0..l.len() { l[i] = (w - l[i].0, l[i].1) } }
+            g.poly(l)
+        }
+        "line" | "straightConnector1" => g.open([(0.0, 0.0), (w, h)])
+        "bentConnector2" => g.open([(0.0, 0.0), (w, 0.0), (w, h)])
+        "bentConnector3" | "bentConnector4" | "bentConnector5" => {
+            let x = w * g.a("adj1", 0.5)
+            if name == "bentConnector3" { g.open([(0.0, 0.0), (x, 0.0), (x, h), (w, h)]) } else {
+                let y = h * g.a("adj2", 0.5)
+                if name == "bentConnector4" { g.open([(0.0, 0.0), (x, 0.0), (x, y), (w, y), (w, h)]) } else {
+                    let z = w * g.a("adj3", 0.5)
+                    g.open([(0.0, 0.0), (x, 0.0), (x, y), (z, y), (z, h), (w, h)])
+                }
+            }
+        }
+        "curvedConnector2" => g.bends([(0.0, 0.0), (0.5, 0.0), (1.0, 0.5), (1.0, 1.0)], false)
+        "curvedConnector3" | "curvedConnector4" | "curvedConnector5" => {
+            let x = g.a("adj1", 0.5)
+            g.bends([(0.0, 0.0), (x / 2.0, 0.0), (x, 0.25), (x, 0.5), (x, 0.75), ((1.0 + x) / 2.0, 1.0), (1.0, 1.0)], false)
+        }
+        "arc" | "pie" | "chord" | "flowChartOr" | "flowChartSummingJunction" | "pieWedge" | "teardrop" => {
+            let a1 = g.a("adj1", if name == "arc" { 162.0 } else if name == "chord" { 27.0 } else { 0.0 }) * 100000.0 / 60000.0
+            let a2 = g.a("adj2", if name == "arc" { 0.0 } else { 162.0 }) * 100000.0 / 60000.0
+            if name == "pieWedge" {
+                let p = Path.new()
+                p.go(m, 0.0, h)
+                p.arc(m, w, h, 180.0, 90.0)
+                p.line(m, w, h)
+                p.close()
+                g.push(move p)
+            } else if name == "teardrop" {
+                let p = Path.new()
+                p.go(m, w, h / 2.0)
+                p.arc(m, w / 2.0, h / 2.0, 0.0, 270.0)
+                p.bend(m, w * 0.7, 0.0, w * 0.9, 0.0, w, 0.0)
+                p.bend(m, w, h * 0.1, w, h * 0.3, w, h / 2.0)
+                p.close()
+                g.push(move p)
+            } else if name == "arc" || name == "pie" || name == "chord" {
+                let sweep = a2 - a1
+                if sweep <= 0.0 { sweep += 360.0 }
+                let t = oval_angle(a1, w / 2.0, h / 2.0)
+                let start = (w / 2.0 + w / 2.0 * t.cos(), h / 2.0 + h / 2.0 * t.sin())
+                let p = Path.new()
+                p.go(m, start.0, start.1)
+                p.arc(m, w / 2.0, h / 2.0, a1, sweep)
+                if name == "pie" { p.line(m, w / 2.0, h / 2.0) }
+                if name != "arc" { p.close() }
+                if name == "arc" {
+                    // The part to the middle is filled, but only the curve has a line.
+                    let q = Path.new()
+                    q.go(m, start.0, start.1)
+                    q.arc(m, w / 2.0, h / 2.0, a1, sweep)
+                    q.line(m, w / 2.0, h / 2.0)
+                    q.close()
+                    g.l.push(Facet { p: move q, lined: false })
+                    g.l.push(Facet { p: move p, filled: false })
+                } else { g.push(move p) }
+            } else {
+                g.oval(0.0, 0.0, w, h)
+                let k = if name == "flowChartOr" { 0.5 } else { 0.35355 }
+                if name == "flowChartOr" {
+                    g.open([(w / 2.0, 0.0), (w / 2.0, h)])
+                    g.open([(0.0, h / 2.0), (w, h / 2.0)])
+                } else {
+                    g.open([(w * (0.5 - k), h * (0.5 - k)), (w * (0.5 + k), h * (0.5 + k))])
+                    g.open([(w * (0.5 + k), h * (0.5 - k)), (w * (0.5 - k), h * (0.5 + k))])
+                }
+            }
+        }
+        "donut" | "noSmoking" => {
+            let k = s * std.f64.clamp(g.a("adj", if name == "donut" { 0.25 } else { 0.1875 }), 0.0, 0.5)
+            let p = Path.new()
+            p.go(m, w, h / 2.0)
+            p.arc(m, w / 2.0, h / 2.0, 0.0, 360.0)
+            p.close()
+            p.go(m, w - k, h / 2.0)
+            p.arc(m, w / 2.0 - k, h / 2.0 - k, 0.0, -360.0)
+            p.close()
+            g.push(move p)
+            if name == "noSmoking" {
+                let d = 0.35355
+                g.l[0].lined = true
+                g.poly([(w * (0.5 - d), h * (0.5 - d) + k * 0.7), (w * (0.5 - d) + k * 0.7, h * (0.5 - d)), (w * (0.5 + d), h * (0.5 + d) - k * 0.7), (w * (0.5 + d) - k * 0.7, h * (0.5 + d))])
+            }
+        }
+        "blockArc" => {
+            let a1 = g.a("adj1", 108.0) * 100000.0 / 60000.0
+            let a2 = g.a("adj2", 0.0) * 100000.0 / 60000.0
+            let k = s * std.f64.clamp(g.a("adj3", 0.25), 0.0, 0.5)
+            let sweep = a2 - a1
+            if sweep <= 0.0 { sweep += 360.0 }
+            let t = oval_angle(a1, w / 2.0, h / 2.0)
+            let p = Path.new()
+            p.go(m, w / 2.0 + w / 2.0 * t.cos(), h / 2.0 + h / 2.0 * t.sin())
+            p.arc(m, w / 2.0, h / 2.0, a1, sweep)
+            let e = oval_angle(a1 + sweep, w / 2.0 - k, h / 2.0 - k)
+            p.line(m, w / 2.0 + (w / 2.0 - k) * e.cos(), h / 2.0 + (h / 2.0 - k) * e.sin())
+            p.arc(m, w / 2.0 - k, h / 2.0 - k, a1 + sweep, -sweep)
+            p.close()
+            g.push(move p)
+        }
+        "frame" | "bevel" => {
+            let k = s * std.f64.clamp(g.a("adj", if name == "frame" { 0.125 } else { 0.125 }), 0.0, 0.5)
+            if name == "frame" {
+                let p = Path.new()
+                p.go(m, 0.0, 0.0)
+                p.line(m, w, 0.0)
+                p.line(m, w, h)
+                p.line(m, 0.0, h)
+                p.close()
+                p.go(m, k, k)
+                p.line(m, k, h - k)
+                p.line(m, w - k, h - k)
+                p.line(m, w - k, k)
+                p.close()
+                g.push(move p)
+            } else {
+                g.poly([(k, k), (w - k, k), (w - k, h - k), (k, h - k)])
+                g.poly([(0.0, 0.0), (w, 0.0), (w - k, k), (k, k)])
+                g.poly([(w, 0.0), (w, h), (w - k, h - k), (w - k, k)])
+                g.poly([(w, h), (0.0, h), (k, h - k), (w - k, h - k)])
+                g.poly([(0.0, h), (0.0, 0.0), (k, k), (k, h - k)])
+                g.l[1].tone = 20
+                g.l[2].tone = -40
+                g.l[3].tone = -20
+                g.l[4].tone = 40
+            }
+        }
+        "halfFrame" => {
+            let k = s * 0.3333
+            g.poly([(0.0, 0.0), (w, 0.0), (w - k * w / h, k), (k, k), (k, h - k * h / w), (0.0, h)])
+        }
+        "corner" => {
+            let k = s * 0.5
+            g.poly([(0.0, 0.0), (k, 0.0), (k, h - k), (w, h - k), (w, h), (0.0, h)])
+        }
+        "diagStripe" => g.part([(0.5, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 0.5)])
+        "round1Rect" => g.corners([0.0, s * g.a("adj", 0.16667), 0.0, 0.0])
+        "round2SameRect" => {
+            let (r, b) = (s * g.a("adj1", 0.16667), s * g.a("adj2", 0.0))
+            g.corners([r, r, b, b])
+        }
+        "round2DiagRect" => {
+            let (r, b) = (s * g.a("adj1", 0.16667), s * g.a("adj2", 0.0))
+            g.corners([r, b, r, b])
+        }
+        "snip1Rect" => g.corners([0.0, -s * g.a("adj", 0.16667), 0.0, 0.0])
+        "snip2SameRect" => {
+            let (r, b) = (-s * g.a("adj1", 0.16667), -s * g.a("adj2", 0.0))
+            g.corners([r, r, b, b])
+        }
+        "snip2DiagRect" => {
+            let (r, b) = (-s * g.a("adj1", 0.0), -s * g.a("adj2", 0.16667))
+            g.corners([r, b, r, b])
+        }
+        "snipRoundRect" => g.corners([s * g.a("adj1", 0.16667), -s * g.a("adj2", 0.16667), 0.0, 0.0])
+        "flowChartPunchedCard" => g.part([(0.2, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.2)])
+        "flowChartOffpageConnector" => g.part([(0.0, 0.0), (1.0, 0.0), (1.0, 0.8), (0.5, 1.0), (0.0, 0.8)])
+        "flowChartTerminator" => {
+            let r = s / 2.0
+            g.corners([r, r, r, r])
+        }
+        "flowChartDelay" => {
+            let p = Path.new()
+            p.go(m, 0.0, 0.0)
+            p.line(m, w / 2.0, 0.0)
+            p.arc(m, w / 2.0, h / 2.0, 270.0, 180.0)
+            p.line(m, 0.0, h)
+            p.close()
+            g.push(move p)
+        }
+        "flowChartDisplay" => g.bends([(0.0, 0.5), (0.05, 0.35), (0.15, 0.05), (0.167, 0.0), (0.4, 0.0), (0.7, 0.0), (0.833, 0.0), (1.05, 0.15), (1.05, 0.85), (0.833, 1.0), (0.7, 1.0), (0.4, 1.0), (0.167, 1.0), (0.15, 0.95), (0.05, 0.65), (0.0, 0.5)], true)
+        "flowChartCollate" => {
+            g.part([(0.0, 0.0), (1.0, 0.0), (0.5, 0.5)])
+            g.part([(0.5, 0.5), (1.0, 1.0), (0.0, 1.0)])
+        }
+        "flowChartSort" => {
+            g.part([(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)])
+            g.open([(0.0, h / 2.0), (w, h / 2.0)])
+        }
+        "flowChartPredefinedProcess" | "flowChartInternalStorage" => {
+            g.part([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+            g.open([(w / 8.0, 0.0), (w / 8.0, h)])
+            if name == "flowChartPredefinedProcess" { g.open([(w * 7.0 / 8.0, 0.0), (w * 7.0 / 8.0, h)]) } else { g.open([(0.0, h / 8.0), (w, h / 8.0)]) }
+        }
+        "flowChartDocument" => g.bends([(0.0, 0.0), (0.3, 0.0), (0.7, 0.0), (1.0, 0.0), (1.0, 0.3), (1.0, 0.6), (1.0, 0.802), (0.5, 0.802), (0.5, 1.12), (0.0, 0.934), (0.0, 0.6), (0.0, 0.3), (0.0, 0.0)], true)
+        "flowChartMultidocument" => {
+            g.part([(0.14, 0.0), (1.0, 0.0), (1.0, 0.78), (0.14, 0.78)])
+            g.part([(0.07, 0.08), (0.93, 0.08), (0.93, 0.86), (0.07, 0.86)])
+            g.bends([(0.0, 0.17), (0.3, 0.17), (0.6, 0.17), (0.86, 0.17), (0.86, 0.4), (0.86, 0.6), (0.86, 0.85), (0.43, 0.85), (0.43, 1.08), (0.0, 0.95), (0.0, 0.7), (0.0, 0.4), (0.0, 0.17)], true)
+        }
+        "flowChartOnlineStorage" => g.bends([(0.167, 0.0), (0.5, 0.0), (0.8, 0.0), (1.0, 0.0), (0.78, 0.2), (0.78, 0.8), (1.0, 1.0), (0.8, 1.0), (0.5, 1.0), (0.167, 1.0), (-0.055, 0.8), (-0.055, 0.2), (0.167, 0.0)], true)
+        "wave" | "flowChartPunchedTape" => g.bends([(0.0, 0.125), (0.333, -0.29), (0.667, 0.54), (1.0, 0.125), (1.0, 0.4), (1.0, 0.6), (1.0, 0.875), (0.667, 1.29), (0.333, 0.46), (0.0, 0.875), (0.0, 0.6), (0.0, 0.4), (0.0, 0.125)], true)
+        "doubleWave" => g.bends([(0.0, 0.0625), (0.167, -0.146), (0.333, 0.27), (0.5, 0.0625), (0.667, -0.146), (0.833, 0.27), (1.0, 0.0625), (1.0, 0.4), (1.0, 0.6), (1.0, 0.9375), (0.833, 1.146), (0.667, 0.73), (0.5, 0.9375), (0.333, 1.146), (0.167, 0.73), (0.0, 0.9375), (0.0, 0.6), (0.0, 0.4), (0.0, 0.0625)], true)
+        "ribbon" | "ribbon2" | "ellipseRibbon" | "ellipseRibbon2" | "leftRightRibbon" => {
+            let d: f64 = if name.contains("2") { 0.0 } else { 0.167 }
+            let e = 0.167 - d
+            g.part([(0.0, e), (0.375, e), (0.375, e + 0.833), (0.0, e + 0.833), (0.125, e + 0.4165)])
+            g.part([(1.0, e), (0.625, e), (0.625, e + 0.833), (1.0, e + 0.833), (0.875, e + 0.4165)])
+            g.part([(0.25, d), (0.75, d), (0.75, d + 0.833), (0.25, d + 0.833)])
+            g.l[0].tone = -20
+            g.l[1].tone = -20
+        }
+        "heart" => g.bends([(0.5, 0.25), (0.708, -0.333), (1.521, 0.25), (0.5, 1.0), (-0.521, 0.25), (0.292, -0.333), (0.5, 0.25)], true)
+        "lightningBolt" => g.part([(0.392, 0.0), (0.592, 0.281), (0.513, 0.3), (0.763, 0.553), (0.7, 0.58), (1.0, 1.0), (0.462, 0.688), (0.535, 0.651), (0.232, 0.458), (0.35, 0.4), (0.0, 0.18)])
+        "sun" => {
+            for i in 0..8i32 {
+                let a = i.to_f64() * 45.0 * DEG
+                let (b, c) = (a - 0.2, a + 0.2)
+                g.part([(0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()), (0.5 + 0.35 * b.cos(), 0.5 + 0.35 * b.sin()), (0.5 + 0.35 * c.cos(), 0.5 + 0.35 * c.sin())])
+            }
+            g.oval(w * 0.25, h * 0.25, w * 0.75, h * 0.75)
+        }
+        "moon" => g.bends([(1.0, 0.0), (0.4, 0.0), (0.0, 0.25), (0.0, 0.5), (0.0, 0.75), (0.4, 1.0), (1.0, 1.0), (0.65, 0.85), (0.5, 0.7), (0.5, 0.5), (0.5, 0.3), (0.65, 0.15), (1.0, 0.0)], true)
+        "cloud" | "cloudCallout" => {
+            g.bends([(0.09, 0.35), (0.07, 0.18), (0.21, 0.04), (0.325, 0.12), (0.37, 0.02), (0.48, 0.0), (0.52, 0.09), (0.56, -0.01), (0.67, -0.02), (0.7, 0.06), (0.78, -0.03), (0.9, 0.02), (0.89, 0.18), (1.0, 0.24), (1.02, 0.4), (0.97, 0.48), (1.03, 0.62), (0.96, 0.75), (0.86, 0.75), (0.86, 0.88), (0.74, 0.95), (0.655, 0.87), (0.62, 1.02), (0.45, 1.04), (0.38, 0.9), (0.28, 0.99), (0.16, 0.93), (0.13, 0.81), (0.03, 0.82), (-0.01, 0.68), (0.045, 0.59), (-0.02, 0.5), (0.0, 0.36), (0.09, 0.35)], true)
+            if name == "cloudCallout" {
+                let tip = (w * (0.5 + g.a("adj1", -0.20833)), h * (0.5 + g.a("adj2", 0.625)))
+                for k in [(0.0f64, 0.028f64), (0.33, 0.045), (0.62, 0.06)] {
+                    let (x, y, r) = (tip.0 + (w / 2.0 - tip.0) * k.0, tip.1 + (h / 2.0 - tip.1) * k.0, s * k.1)
+                    if k.0 < 0.5 { g.oval(x - r, y - r, x + r, y + r) }
+                }
+            }
+        }
+        "smileyFace" => {
+            g.oval(0.0, 0.0, w, h)
+            g.oval(w * 0.28, h * 0.3, w * 0.38, h * 0.4)
+            g.oval(w * 0.62, h * 0.3, w * 0.72, h * 0.4)
+            g.l[1].tone = -40
+            g.l[2].tone = -40
+            g.bends([(0.23, 0.72), (0.35, 0.87), (0.65, 0.87), (0.77, 0.72)], false)
+        }
+        "foldedCorner" => {
+            let k = s * g.a("adj", 0.16667)
+            g.poly([(0.0, 0.0), (w, 0.0), (w, h - k), (w - k, h), (0.0, h)])
+            g.poly([(w - k, h), (w - k * 0.8, h - k * 0.8), (w, h - k)])
+            g.l[1].tone = -20
+        }
+        "can" | "flowChartMagneticDisk" => {
+            let k = std.f64.min(if name == "can" { s * g.a("adj", 0.25) } else { h / 3.0 }, h) / 2.0
+            let p = Path.new()
+            p.go(m, 0.0, k)
+            p.arc(m, w / 2.0, k, 180.0, -180.0)
+            p.line(m, w, h - k)
+            p.arc(m, w / 2.0, k, 0.0, 180.0)
+            p.close()
+            g.push(move p)
+            g.oval(0.0, 0.0, w, k * 2.0)
+            g.l[1].tone = 40
+        }
+        "flowChartMagneticDrum" => {
+            let p = Path.new()
+            p.go(m, w / 6.0, 0.0)
+            p.line(m, w * 5.0 / 6.0, 0.0)
+            p.arc(m, w / 6.0, h / 2.0, 270.0, 180.0)
+            p.line(m, w / 6.0, h)
+            p.arc(m, w / 6.0, h / 2.0, 90.0, 180.0)
+            p.close()
+            g.push(move p)
+            g.bends([(0.833, 0.0), (0.61, 0.0), (0.61, 1.0), (0.833, 1.0)], false)
+        }
+        "cube" => {
+            let k = s * g.a("adj", 0.25)
+            g.poly([(0.0, k), (w - k, k), (w - k, h), (0.0, h)])
+            g.poly([(0.0, k), (k, 0.0), (w, 0.0), (w - k, k)])
+            g.poly([(w - k, k), (w, 0.0), (w, h - k), (w - k, h)])
+            g.l[1].tone = 20
+            g.l[2].tone = -20
+        }
+        "plaque" => {
+            let k = s * g.a("adj", 0.16667)
+            let p = Path.new()
+            p.go(m, 0.0, k)
+            p.arc(m, k, k, 90.0, -90.0)
+            p.line(m, w - k, 0.0)
+            p.arc(m, k, k, 180.0, -90.0)
+            p.line(m, w, h - k)
+            p.arc(m, k, k, 270.0, -90.0)
+            p.line(m, k, h)
+            p.arc(m, k, k, 0.0, -90.0)
+            p.close()
+            g.push(move p)
+        }
+        "wedgeRectCallout" => g.bubble(0)
+        "wedgeRoundRectCallout" => g.bubble(1)
+        "wedgeEllipseCallout" => g.bubble(2)
+        "borderCallout1" | "callout1" | "accentCallout1" | "accentBorderCallout1" | "borderCallout2" | "borderCallout3" => {
+            g.part([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+            g.open([(w * g.a("adj2", -0.08333), h * g.a("adj1", 0.1875)), (w * g.a("adj4", -0.38333), h * g.a("adj3", 1.125))])
+        }
+        "leftBrace" => g.brace(false, true, 0.0, w)
+        "rightBrace" => g.brace(true, true, 0.0, w)
+        "leftBracket" => g.brace(false, false, 0.0, w)
+        "rightBracket" => g.brace(true, false, 0.0, w)
+        "bracketPair" | "bracePair" => {
+            let k = std.f64.min(s * 0.16667, w / 2.0)
+            g.brace(false, name == "bracePair", 0.0, k)
+            g.brace(true, name == "bracePair", w - k, w)
+        }
+        _ => g.part([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    }
+    g.l
+}
+
+/// Where text goes in a shape: what stays free at each side, as parts of the box.
+pub fn text_room(name: str, w: f64, h: f64) -> Rect4 {
+    let s = std.f64.min(w, h)
+    match name {
+        "ellipse" | "flowChartConnector" | "wedgeEllipseCallout" | "donut" | "smileyFace" | "noSmoking" | "teardrop" => Rect4 { l: 0.1464, t: 0.1464, r: 0.1464, b: 0.1464 }
+        "triangle" | "flowChartExtract" => Rect4 { l: 0.25, t: 0.5, r: 0.25, b: 0.0 }
+        "rtTriangle" => Rect4 { l: 0.0833, t: 0.5833, r: 0.4167, b: 0.0833 }
+        "diamond" | "flowChartDecision" => Rect4 { l: 0.25, t: 0.25, r: 0.25, b: 0.25 }
+        "parallelogram" | "hexagon" | "octagon" | "pentagon" | "trapezoid" | "flowChartInputOutput" | "flowChartPreparation" => Rect4 { l: 0.12, t: 0.12, r: 0.12, b: 0.12 }
+        "rightArrow" => Rect4 { l: 0.0, t: 0.25, r: s * 0.25 / w, b: 0.25 }
+        "leftArrow" => Rect4 { l: s * 0.25 / w, t: 0.25, r: 0.0, b: 0.25 }
+        "upArrow" => Rect4 { l: 0.25, t: s * 0.25 / h, r: 0.25, b: 0.0 }
+        "downArrow" => Rect4 { l: 0.25, t: 0.0, r: 0.25, b: s * 0.25 / h }
+        "leftRightArrow" => Rect4 { l: s * 0.25 / w, t: 0.25, r: s * 0.25 / w, b: 0.25 }
+        "homePlate" => Rect4 { r: s * 0.25 / w }
+        "chevron" => Rect4 { l: std.f64.min(s * 0.5 / w, 0.4), r: std.f64.min(s * 0.5 / w, 0.4) }
+        "star4" | "star5" | "star6" | "star7" | "star8" | "star10" | "star12" | "star16" | "star24" | "star32" | "sun" => Rect4 { l: 0.28, t: 0.3, r: 0.28, b: 0.25 }
+        "cloud" | "cloudCallout" => Rect4 { l: 0.1, t: 0.15, r: 0.18, b: 0.18 }
+        "heart" => Rect4 { l: 0.17, t: 0.2, r: 0.17, b: 0.33 }
+        "roundRect" | "wedgeRoundRectCallout" | "flowChartAlternateProcess" => {
+            let k = s * 0.0488
+            Rect4 { l: k / w, t: k / h, r: k / w, b: k / h }
+        }
+        "can" => Rect4 { t: s * 0.25 / h, b: 0.0 }
+        "cube" => Rect4 { t: s * 0.25 / h, r: s * 0.25 / w }
+        "plus" => Rect4 { t: 0.25, b: 0.25 }
+        _ => Rect4 {}
+    }
+}
+
+// ---- Shapes the file draws itself ------------------------------------------------------------
+
+priv fn guide(l: [(str, f64)], s: str) -> f64 {
+    let i = l.len()
+    while i > 0 {
+        i -= 1
+        if l[i].0 == s { return l[i].1 }
+    }
+    (whole_of(s) ?? 0).to_f64()
+}
+
+/// Works out one of the small sums shapes are described with.
+priv fn work_guide(l: [(str, f64)], f: str) -> f64 {
+    let p: Vec<str> = []
+    for q in pieces(f, ' ') { if q != "" { p.push(q.clone()) } }
+    if p.len() < 2 { return 0.0 }
+    let x = guide(l, p[1])
+    let y = if p.len() > 2 { guide(l, p[2]) } else { 0.0 }
+    let z = if p.len() > 3 { guide(l, p[3]) } else { 0.0 }
+    let turn = DEG / 60000.0
+    match p[0] {
+        "val" => x
+        "*/" => if z == 0.0 { 0.0 } else { x * y / z }
+        "+-" => x + y - z
+        "+/" => if z == 0.0 { 0.0 } else { (x + y) / z }
+        "?:" => if x > 0.0 { y } else { z }
+        "abs" => std.f64.abs(x)
+        "max" => std.f64.max(x, y)
+        "min" => std.f64.min(x, y)
+        "pin" => if y < x { x } else if y > z { z } else { y }
+        "mod" => std.f64.sqrt(x * x + y * y + z * z)
+        "sqrt" => std.f64.sqrt(std.f64.max(x, 0.0))
+        "sin" => x * (y * turn).sin()
+        "cos" => x * (y * turn).cos()
+        "tan" => x * (y * turn).tan()
+        "at2" => y.atan2(x) / turn
+        "cat2" => x * z.atan2(y).cos()
+        "sat2" => x * z.atan2(y).sin()
+        _ => 0.0
+    }
+}
+
+/// The outline drawn by a `custGeom` tag.
+priv fn own_shape(t: Wood, i: u32, w: f64, h: f64, m: Shift) -> Vec<Facet> {
+    let (ew, eh) = (w * EMU, h * EMU)
+    let s = std.f64.min(ew, eh)
+    let l: Vec<(str, f64)> = [("w", ew), ("h", eh), ("l", 0.0), ("t", 0.0), ("r", ew), ("b", eh), ("hc", ew / 2.0), ("vc", eh / 2.0), ("ss", s), ("ls", std.f64.max(ew, eh)), ("cd2", 10800000.0), ("cd4", 5400000.0), ("cd8", 2700000.0), ("3cd4", 16200000.0), ("3cd8", 8100000.0), ("5cd8", 13500000.0), ("7cd8", 18900000.0)]
+    for k in [2u32, 3, 4, 5, 6, 8, 10, 12, 16, 32] {
+        l.push(("wd$k", ew / k.to_f64()))
+        l.push(("hd$k", eh / k.to_f64()))
+        l.push(("ssd$k", s / k.to_f64()))
+    }
+    for n in ["avLst", "gdLst"] { if t.kid(i, n) is .Some(g) { for k in t.tags(g) {
+        let v = work_guide(l, t.attr(k, "fmla"))
+        l.push((t.attr(k, "name"), v))
+    } } }
+    let o: Vec<Facet> = []
+    let .Some(list) = t.kid(i, "pathLst") else { return o }
+    for p in t.tags(list) {
+        let (pw, ph) = (t.num(p, "w", 0).to_f64(), t.num(p, "h", 0).to_f64())
+        let to = Shift { a: if pw > 0.0 { w / pw } else { 1.0 / EMU }, b: 0.0, c: 0.0, d: if ph > 0.0 { h / ph } else { 1.0 / EMU }, x: 0.0, y: 0.0 }.then(m)
+        let q = Path.new()
+        for c in t.tags(p) {
+            let v: Vec<(f64, f64)> = []
+            for k in t.tags(c) { v.push((guide(l, t.attr(k, "x")), guide(l, t.attr(k, "y")))) }
+            match t.name(c) {
+                "moveTo" => { if v.len() > 0 { q.go(to, v[0].0, v[0].1) } }
+                "lnTo" => { if v.len() > 0 { q.line(to, v[0].0, v[0].1) } }
+                "cubicBezTo" => { if v.len() > 2 { q.bend(to, v[0].0, v[0].1, v[1].0, v[1].1, v[2].0, v[2].1) } }
+                "quadBezTo" => { if v.len() > 1 {
+                    let a = q.at
+                    q.bend(to, a.0 + (v[0].0 - a.0) * 2.0 / 3.0, a.1 + (v[0].1 - a.1) * 2.0 / 3.0, v[1].0 + (v[0].0 - v[1].0) * 2.0 / 3.0, v[1].1 + (v[0].1 - v[1].1) * 2.0 / 3.0, v[1].0, v[1].1)
+                } }
+                "arcTo" => q.arc(to, guide(l, t.attr(c, "wR")), guide(l, t.attr(c, "hR")), guide(l, t.attr(c, "stAng")) / 60000.0, guide(l, t.attr(c, "swAng")) / 60000.0)
+                "close" => q.close()
+                _ => {}
+            }
+        }
+        let tone = match t.attr(p, "fill") { "lighten" => 40, "lightenLess" => 20, "darken" => -40, "darkenLess" => -20, _ => 0 }
+        if q.parts.len() > 0 { o.push(Facet { p: move q, filled: t.attr(p, "fill") != "none", lined: t.flag(p, "stroke", true), tone }) }
+    }
+    o
+}
+
+/// The outline a shape's settings give it, and the name of a ready-made one.
+pub fn Wood.outline(t: Wood, sp: u32, w: f64, h: f64, m: Shift) -> (Vec<Facet>, str) {
+    if t.kid(sp, "custGeom") is .Some(k) { return (own_shape(t, k, w, h, m), "") }
+    let name = "rect"
+    let adj: Vec<(str, f64)> = []
+    if t.kid(sp, "prstGeom") is .Some(k) {
+        name = t.attr(k, "prst")
+        if t.kid(k, "avLst") is .Some(a) { for g in t.tags(a) {
+            let f = t.attr(g, "fmla")
+            if f.starts_with("val ") { adj.push((t.attr(g, "name"), (whole_of(f[4..]) ?? 0).to_f64())) }
+        } }
+    }
+    (ready_shape(name, move adj, w, h, m), name)
+}

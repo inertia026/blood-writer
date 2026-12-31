@@ -338,8 +338,11 @@ priv fn add_shape(mut o: Vec<(f64, f64, f64, f64)>, q: [(f64, f64)]) {
         let (a, b) = (q[i], q[if i + 1 < q.len() { i + 1 } else { 0 }])
         area += a.0 * b.1 - b.0 * a.1
     }
-    for i in 0..q.len() {
-        let (a, b) = (q[i], q[if i + 1 < q.len() { i + 1 } else { 0 }])
+    // Each line starts where the one before it ends.
+    let n = q.len()
+    for i in 0..n {
+        let k = if area < 0.0 { n - 1 - i } else { i }
+        let (a, b) = (q[k], q[if k + 1 < n { k + 1 } else { 0 }])
         o.push(if area < 0.0 { (b.0, b.1, a.0, a.1) } else { (a.0, a.1, b.0, b.1) })
     }
 }
@@ -553,7 +556,8 @@ pub fn Easel.pattern_at(a: Easel, p: Paint, x: f64, y: f64) -> u32 {
         }
         _ => return 0xFF000000 | p.colour
     }
-    0xFF000000 | p.list[(std.f64.clamp(t, 0.0, 1.0) * 255.0 + 0.5).to_u64()]
+    // The top byte of the list says how much is seen through.
+    p.list[(std.f64.clamp(t, 0.0, 1.0) * 255.0 + 0.5).to_u64()] ^ 0xFF000000
 }
 
 pub fn Easel.paint(mut a: Easel, cq: Rect, cm: [u8], p: Paint, alpha: f64, g: Brush) {

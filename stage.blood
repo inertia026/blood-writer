@@ -1,0 +1,1034 @@
+/// Draws slides: on a board of dots for the window, printing and pictures, or as a page of a PDF.
+namespace writer
+
+/// Where a slide is drawn. `to` takes points of the slide to dots, or to points of the page.
+pub struct Stage {
+    e: Easel
+    p: Pdf
+    pdf: bool = false
+    to: Shift
+    /// Whether empty places say what goes there.
+    hints: bool = false
+    /// A shape whose text is left out, as it is being changed: its tag.
+    hush: u32 = 0
+    /// The number of the slide.
+    no: u64 = 1
+    fonts_grey: bool = false
+}
+
+pub fn Stage.board(w: i32, h: i32, to: Shift) -> Stage {
+    let e = Easel.new()
+    e.w = w
+    e.h = h
+    e.px = Vec.filled((w * h).to_u64(), 0xFFFFFF)
+    Stage { e: move e, p: Pdf.new(1.0, 1.0), to }
+}
+
+/// A shape's box: size, and the shift from it to the slide.
+@derive(Copy)
+pub struct Seat1 { w: f64, h: f64, m: Shift, x: f64 = 0.0, y: f64 = 0.0, rot: f64 = 0.0, fh: bool = false, fv: bool = false }
+
+pub fn turn_shift(d: f64) -> Shift {
+    let a = d * 0.017453292519943295
+    // Quarter turns stay exact.
+    let (s, c) = (a.sin(), a.cos())
+    if std.f64.abs(s) < 0.0000001 { s = 0.0 }
+    if std.f64.abs(c) < 0.0000001 { c = 0.0 }
+    Shift { a: c, b: s, c: -s, d: c, x: 0.0, y: 0.0 }
+}
+
+/// Reads an `xfrm` tag.
+pub fn Wood.seat(t: Wood, k: u32) -> Option<Seat1> {
+    let .Some(o) = t.kid(k, "off") else { return .None }
+    let .Some(e) = t.kid(k, "ext") else { return .None }
+    let s = Seat1 { w: std.f64.max(t.num(e, "cx", 0).to_f64() / EMU, 0.0), h: std.f64.max(t.num(e, "cy", 0).to_f64() / EMU, 0.0), m: Shift.none(), x: t.num(o, "x", 0).to_f64() / EMU, y: t.num(o, "y", 0).to_f64() / EMU, rot: t.num(k, "rot", 0).to_f64() / 60000.0, fh: t.flag(k, "flipH", false), fv: t.flag(k, "flipV", false) }
+    .Some(s.ready())
+}
+pub fn Seat1.ready(s: Seat1) -> Seat1 {
+    let (cx, cy) = (s.w / 2.0, s.h / 2.0)
+    let m = Shift { a: if s.fh { -1.0 } else { 1.0 }, b: 0.0, c: 0.0, d: if s.fv { -1.0 } else { 1.0 }, x: if s.fh { cx } else { -cx }, y: if s.fv { cy } else { -cy } }
+    Seat1 { m: m.then(turn_shift(s.rot)).then(Shift { x: s.x + cx, y: s.y + cy, ..Shift.none() }), ..s }
+}
+
+/// The tag with a thing's settings of place and look.
+pub fn Wood.looks_of(t: Wood, k: u32) -> Option<u32> {
+    if t.is(k, "grpSp") { t.kid(k, "grpSpPr") } else { t.kid(k, "spPr") }
+}
+
+/// What a placeholder takes after: the same one on the layout and then on the master.
+pub fn Deck.elders(d: Deck, c: u64, k: u32) -> Vec<(u64, u32)> {
+    let o: Vec<(u64, u32)> = []
+    let .Some(h) = d.cards[c].t.holder(k) else { return o }
+    let (kind, idx) = (h.0.clone(), h.1.clone())
+    let l = c
+    if d.cards[c].t.is(0, "sld") {
+        l = d.cards[c].on
+        if l == c { return o }
+        let t = d.cards[l].t
+        let best: Option<u32> = .None
+        let score: u32 = 0
+        for q in t.tags(d.cards[l].shapes()) {
+            let .Some(g) = t.holder(q) else { continue }
+            let same = g.0 == kind || (is_title(g.0) && is_title(kind))
+            let v: u32 = if idx != "" && g.1 == idx { if same { 4 } else { 3 } } else if same && idx == "" { 2 } else if same && is_title(kind) { 2 } else if same && is_foot(kind) { 2 } else { 0 }
+            if v > score {
+                score = v
+                best = .Some(q)
+            }
+        }
+        if best is .Some(q) {
+            o.push((l, q))
+            let g = t.holder(q) ?? ("", "")
+            kind = g.0.clone()
+        }
+    }
+    let m = d.cards[l].on
+    if m == l || !d.cards[m].t.is(0, "sldMaster") { return o }
+    let want = if is_title(kind) { "title" } else if is_foot(kind) { kind.clone() } else { "body" }
+    let t = d.cards[m].t
+    for q in t.tags(d.cards[m].shapes()) { if t.holder(q) is .Some(g) && g.0 == want {
+        o.push((m, q))
+        break
+    } }
+    o
+}
+pub fn is_title(s: str) -> bool { s == "title" || s == "ctrTitle" }
+
+/// The box of a thing on a slide, its own or its elders'.
+pub fn Deck.seat_of(d: Deck, c: u64, k: u32) -> Option<Seat1> {
+    let t = d.cards[c].t
+    if t.kid(k, "xfrm") is .Some(x) { return t.seat(x) }
+    if t.looks_of(k) is .Some(s) { if t.kid(s, "xfrm") is .Some(x) { if t.seat(x) is .Some(q) { return .Some(q) } } }
+    for e in d.elders(c, k) { if d.cards[e.0].t.at(e.1, "spPr/xfrm") is .Some(x) { if d.cards[e.0].t.seat(x) is .Some(q) { return .Some(q) } } }
+    .None
+}
+
+/// The shift from the inside of a group to where it stands.
+pub fn Wood.group_shift(t: Wood, k: u32) -> Shift {
+    let .Some(x) = t.at(k, "grpSpPr/xfrm") else { return Shift.none() }
+    let .Some(s) = t.seat(x) else { return Shift.none() }
+    let (cx, cy) = (t.num_at(x, "chOff", "x", 0).to_f64() / EMU, t.num_at(x, "chOff", "y", 0).to_f64() / EMU)
+    let (cw, ch) = (t.num_at(x, "chExt", "cx", 0).to_f64() / EMU, t.num_at(x, "chExt", "cy", 0).to_f64() / EMU)
+    let (kx, ky) = (if cw > 0.0 { s.w / cw } else { 1.0 }, if ch > 0.0 { s.h / ch } else { 1.0 })
+    Shift { a: kx, b: 0.0, c: 0.0, d: ky, x: -cx * kx, y: -cy * ky }.then(s.m)
+}
+
+// ---- Painting --------------------------------------------------------------------------------
+
+/// Fills lines given in dots. `m` takes the shape's box of `w` by `h` to dots.
+pub fn Stage.paint(mut s: Stage, mut d: Deck, l: [(f64, f64, f64, f64)], o: Dye, m: Shift, w: f64, h: f64, tone: i32) {
+    if o.kind == 0 || l.len() == 0 { return }
+    if o.kind == 4 {
+        s.image(mut d, o, m, w, h, l)
+        return
+    }
+    let c = toned(o.colour, tone)
+    if o.kind == 1 || o.stops.len() == 0 {
+        if s.pdf { s.p.region(l, c, o.alpha) } else {
+            let v = cover(l, false, false, Rect { l: 0, t: 0, r: s.e.w, b: s.e.h })
+            s.e.paint(v.q, v.m, Paint.plain(c), o.alpha, s.brush())
+        }
+        return
+    }
+    let v: Vec<f64> = []
+    if o.kind == 2 {
+        // The line of colours reaches from corner to corner.
+        let a = o.angle * 0.017453292519943295
+        let (dx, dy) = (a.cos(), a.sin())
+        let half = (std.f64.abs(dx) * w + std.f64.abs(dy) * h) / 2.0
+        v = [w / 2.0 - dx * half, h / 2.0 - dy * half, w / 2.0 + dx * half, h / 2.0 + dy * half]
+    } else { v = [w / 2.0, h / 2.0, 0.0, w / 2.0, h / 2.0, std.f64.hypot(w, h) / 2.0] }
+    if s.pdf {
+        let (a, b) = (m.at(v[0], v[1]), if v.len() == 4 { m.at(v[2], v[3]) } else { m.at(v[3], v[4]) })
+        let at: Vec<f64> = [a.0, a.1]
+        if v.len() != 4 { at.push(0.0) }
+        at.push(b.0)
+        at.push(b.1)
+        if v.len() != 4 { at.push(v[5] * m.size()) }
+        s.p.glow(l, o.stops, at)
+        return
+    }
+    let p = Paint { kind: if o.kind == 2 { 1 } else { 2 }, to: m.back(), v: move v, on0: true, on1: true, list: o.steps(), tile: Picture { px: [] }, sum: [] }
+    let q = cover(l, false, false, Rect { l: 0, t: 0, r: s.e.w, b: s.e.h })
+    s.e.paint(q.q, q.m, p, 1.0, s.brush())
+}
+priv fn Stage.brush(s: Stage) -> Brush { Brush { m: s.to, clip: Rect { l: 0, t: 0, r: s.e.w, b: s.e.h } } }
+
+/// Lighter for `tone` above 0, darker below, in hundredths.
+priv fn toned(c: u32, tone: i32) -> u32 { if tone == 0 { c } else if tone > 0 { mix(c, 0xFFFFFF, tone.to_u32() * 256 / 100) } else { mix(c, 0, (-tone).to_u32() * 256 / 100) } }
+
+/// The number of an opened picture of the file.
+pub fn Deck.opened(mut d: Deck, name: str) -> Option<u64> {
+    for i in 0..d.pics.len() { if d.pics[i].0 == name { return if d.pics[i].1.w > 0 { .Some(i) } else { .None } } }
+    let p = Picture { px: [] }
+    if d.part(name) is .Some(b) { if read_picture(b) is .Some(q) { p = Picture { w: q.w, h: q.h, px: q.px.clone() } } }
+    let ok = p.w > 0
+    d.pics.push((name.clone(), move p))
+    if ok { .Some(d.pics.len() - 1) } else { .None }
+}
+
+/// Puts a picture in a box, inside the given lines.
+priv fn Stage.image(mut s: Stage, mut d: Deck, o: Dye, m: Shift, w: f64, h: f64, l: [(f64, f64, f64, f64)]) {
+    let .Some(i) = d.opened(o.part) else {
+        // What cannot be shown leaves a pale box.
+        s.paint(mut d, l, Dye { kind: 1, colour: 0xE4E7EC }, m, w, h, 0)
+        return
+    }
+    let c = o.crop
+    let (pw, ph) = (d.pics[i].1.w.to_f64(), d.pics[i].1.h.to_f64())
+    let (cw, ch) = (std.f64.max(1.0 - c.l - c.r, 0.001), std.f64.max(1.0 - c.t - c.b, 0.001))
+    if s.pdf {
+        let data = d.part(o.part) ?? []
+        let kind: u32 = if data.len() > 2 && data[0] == 0xFF && data[1] == 0xD8 { 2 } else { 1 }
+        let id = s.p.picture_object(5000000 + i, kind, data, d.pics[i].1)
+        let q = Shift { a: w / cw, b: 0.0, c: 0.0, d: h / ch, x: -c.l * w / cw, y: -c.t * h / ch }
+        s.p.picture_in(id, q.then(m), l, o.alpha)
+        return
+    }
+    let g = s.brush()
+    // Shapes other than a straight box cut the picture.
+    if l.len() != 4 || std.f64.abs(m.b) > 0.0001 || std.f64.abs(m.c) > 0.0001 { s.e.clip(mut g, l, .None, false) }
+    g.ink_a = o.alpha
+    let part = Shift { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: 0.0, y: 1.0 }
+    if o.tile {
+        // Repeated at its own size, 96 dots an inch.
+        let (tw, th) = (pw * 0.75, ph * 0.75)
+        let y = 0.0f64
+        let n: u32 = 0
+        while y < h && n < 4000 {
+            let x = 0.0f64
+            while x < w && n < 4000 {
+                s.e.put_picture(d.pics[i].1, Brush { m: part.then(Shift { a: tw, b: 0.0, c: 0.0, d: th, x, y }).then(m), ..g })
+                x += tw
+                n += 1
+            }
+            y += th
+        }
+        s.e.masks.truncate(1)
+        return
+    }
+    // The part shown is kept in the size it is needed in.
+    let (dw, dh) = (std.f64.hypot(m.a, m.b) * w, std.f64.hypot(m.c, m.d) * h)
+    let (iw, ih) = (std.num.max(near(std.f64.min(dw, pw * cw)), 1), std.num.max(near(std.f64.min(dh, ph * ch)), 1))
+    let key = "${o.part}|$iw|$ih|${near(c.l * 10000.0)}|${near(c.t * 10000.0)}|${near(c.r * 10000.0)}|${near(c.b * 10000.0)}"
+    let at: Option<u64> = .None
+    for k in 0..d.fitted.len() { if d.fitted[k].0 == key { at = .Some(k) } }
+    if at is .None {
+        let sum: i64 = 0
+        for q in d.fitted { sum += q.1.w.to_i64() * q.1.h.to_i64() }
+        if sum > 30000000 { d.fitted = [] }
+        let made = if c == (Rect4 {}) { d.pics[i].1.sized(iw, ih) } else { d.pics[i].1.cropped(c).sized(iw, ih) }
+        d.fitted.push((key, move made))
+        at = .Some(d.fitted.len() - 1)
+    }
+    g.m = part.then(Shift { a: w, b: 0.0, c: 0.0, d: h, x: 0.0, y: 0.0 }).then(m)
+    s.e.put_picture(d.fitted[at ?? 0].1, g)
+    s.e.masks.truncate(1)
+}
+/// The picture without its cut-off edges; edges below 0 add clear space.
+pub fn Picture.cropped(p: Picture, c: Rect4) -> Picture {
+    let (fw, fh) = (p.w.to_f64(), p.h.to_f64())
+    let (l, t) = (near(c.l * fw), near(c.t * fh))
+    let (w, h) = (std.num.clamp(near((1.0 - c.r) * fw) - l, 1, 20000), std.num.clamp(near((1.0 - c.b) * fh) - t, 1, 20000))
+    let o: Vec<u32> = Vec.with_capacity((w * h).to_u64())
+    for y in t..t + h { for x in l..l + w { o.push(if x >= 0 && x < p.w && y >= 0 && y < p.h { p.px[(y * p.w + x).to_u64()] } else { 0 }) } }
+    Picture { w, h, px: move o }
+}
+
+/// How wide and long the end of a line is, in line widths.
+@derive(Copy)
+pub struct Tip1 { w: f64 = 3.0, l: f64 = 3.0 }
+
+/// The line around a shape.
+pub struct Rim { w: f64 = 0.0, dye: Dye = Dye {}, dash: Vec<f64> = [], cap: u32 = 0, join: u32 = 1, head: str = "", tail: str = "", head_size: Tip1 = Tip1 {}, tail_size: Tip1 = Tip1 {} }
+
+priv fn end_size(s: str) -> f64 { match s { "sm" => 2.0, "lg" => 5.0, _ => 3.0 } }
+
+/// Reads an `ln` tag; what it leaves open comes from `was`.
+pub fn Deck.rim(d: Deck, c: u64, k: u32, q: Tints, ph: u32, was: Rim) -> Rim {
+    let t = d.cards[c].t
+    let o = Rim { w: was.w, dye: was.dye.clone(), dash: was.dash.clone(), cap: was.cap, join: was.join, head: was.head.clone(), tail: was.tail.clone(), head_size: was.head_size, tail_size: was.tail_size }
+    o.w = t.num(k, "w", near(was.w * EMU).to_i64()).to_f64() / EMU
+    if d.dye(c, k, q, ph) is .Some(v) { o.dye = v.clone() }
+    match t.attr(k, "cap") { "rnd" => { o.cap = 1 }, "sq" => { o.cap = 2 }, "flat" => { o.cap = 0 }, _ => {} }
+    if t.kid(k, "miter") is .Some(_) { o.join = 0 }
+    if t.kid(k, "bevel") is .Some(_) { o.join = 2 }
+    if t.kid(k, "prstDash") is .Some(e) {
+        o.dash = match t.attr(e, "val") { "dash" => [4.0, 3.0], "dot" => [1.0, 3.0], "sysDot" => [1.0, 1.0], "sysDash" => [3.0, 1.0], "lgDash" => [8.0, 3.0], "dashDot" => [4.0, 3.0, 1.0, 3.0], "lgDashDot" => [8.0, 3.0, 1.0, 3.0], "lgDashDotDot" => [8.0, 3.0, 1.0, 3.0, 1.0, 3.0], "sysDashDot" => [3.0, 1.0, 1.0, 1.0], "sysDashDotDot" => [3.0, 1.0, 1.0, 1.0, 1.0, 1.0], _ => [] }
+    }
+    if t.kid(k, "headEnd") is .Some(e) {
+        o.head = t.attr(e, "type")
+        o.head_size = Tip1 { w: end_size(t.attr(e, "w")), l: end_size(t.attr(e, "len")) }
+    }
+    if t.kid(k, "tailEnd") is .Some(e) {
+        o.tail = t.attr(e, "type")
+        o.tail_size = Tip1 { w: end_size(t.attr(e, "w")), l: end_size(t.attr(e, "len")) }
+    }
+    o
+}
+
+/// Draws the line around the parts of a shape. `m` takes the box to dots.
+priv fn Stage.trace(mut s: Stage, mut d: Deck, f: [Facet], r: Rim, m: Shift, w: f64, h: f64) {
+    if r.dye.kind == 0 { return }
+    let wide = std.f64.max(r.w, 0.25)
+    let k = s.to.size()
+    // Lines are drawn round in the measure of the slide.
+    let g = Brush { m: Shift { a: k, b: 0.0, c: 0.0, d: k, x: 0.0, y: 0.0 }, clip: Rect {}, wide, cap: r.cap, join: r.join, miter: 8.0 }
+    let dash: Vec<f64> = []
+    for v in r.dash { dash.push(v * wide) }
+    let all: Vec<(f64, f64, f64, f64)> = []
+    for q in f {
+        if !q.lined { continue }
+        let p = Path { parts: q.p.parts.clone(), shut: q.p.shut.clone(), at: q.p.at, open: q.p.open, box: false }
+        for n in 0..p.parts.len() {
+            if p.shut[n] || p.parts[n].len() < 2 { continue }
+            for end in 0..2u32 {
+                let (kind, size) = if end == 0 { (r.head.clone(), r.head_size) } else { (r.tail.clone(), r.tail_size) }
+                if kind == "" || kind == "none" { continue }
+                if end == 1 { p.parts[n].reverse() }
+                let pts = p.parts[n].clone()
+                let unit = std.f64.max(wide, 2.0) * k
+                let (hw, hl) = (size.w * unit / 2.0, size.l * unit)
+                let tip = pts[0]
+                // The way the end points: from a place as far back as the head is long.
+                let j: u64 = 1
+                while j + 1 < pts.len() && std.f64.hypot(pts[j].0 - tip.0, pts[j].1 - tip.1) < hl * 0.7 { j += 1 }
+                let long = std.f64.hypot(tip.0 - pts[j].0, tip.1 - pts[j].1)
+                if long > 0.0001 {
+                    let (dx, dy) = ((tip.0 - pts[j].0) / long, (tip.1 - pts[j].1) / long)
+                    let at = Shift { a: dx, b: dy, c: -dy, d: dx, x: tip.0, y: tip.1 }
+                    let z = Path.new()
+                    let back = 0.0f64
+                    match kind {
+                        "oval" => {
+                            z.go(at, hl / 2.0, 0.0)
+                            z.arc(at, hl / 2.0, hw, 0.0, 360.0)
+                            z.close()
+                        }
+                        "diamond" => {
+                            for q in [(hl / 2.0, 0.0f64), (0.0, hw), (-hl / 2.0, 0.0), (0.0, -hw)] { z.line(at, q.0, q.1) }
+                            z.close()
+                        }
+                        "arrow" => {
+                            z.go(at, -hl, hw)
+                            z.line(at, 0.0, 0.0)
+                            z.line(at, -hl, -hw)
+                        }
+                        _ => {
+                            z.go(at, 0.0, 0.0)
+                            z.line(at, -hl, hw)
+                            if kind == "stealth" { z.line(at, -hl * 0.6, 0.0) }
+                            z.line(at, -hl, -hw)
+                            z.close()
+                            back = hl * 0.55
+                        }
+                    }
+                    if kind == "arrow" { for v in z.stroked(Brush { cap: 1, ..g }, []) { all.push(v) } } else { for v in one_way(z) { all.push(v) } }
+                    if back > 0.0 {
+                        // The line stops inside the head.
+                        while p.parts[n].len() > 2 && std.f64.hypot(p.parts[n][1].0 - tip.0, p.parts[n][1].1 - tip.1) < back { let _ = splice<(f64, f64)>(mut p.parts[n], 1, 1, []) }
+                        p.parts[n][0] = (tip.0 - dx * std.f64.min(back, long), tip.1 - dy * std.f64.min(back, long))
+                    }
+                }
+                if end == 1 { p.parts[n].reverse() }
+            }
+        }
+        for v in p.stroked(g, dash) { all.push(v) }
+    }
+    s.paint(mut d, all, r.dye, m, w, h, 0)
+}
+/// The lines of a path, turning the way strokes do, so that they add up.
+priv fn one_way(p: Path) -> Vec<(f64, f64, f64, f64)> {
+    let area = 0.0f64
+    let l = p.lines()
+    for v in l { area += v.0 * v.3 - v.2 * v.1 }
+    if area >= 0.0 { return l }
+    let o: Vec<(f64, f64, f64, f64)> = []
+    let i = l.len()
+    while i > 0 {
+        i -= 1
+        o.push((l[i].2, l[i].3, l[i].0, l[i].1))
+    }
+    o
+}
+
+/// The soft shade a shape throws.
+priv fn Stage.shade(mut s: Stage, l: [(f64, f64, f64, f64)], dx: f64, dy: f64, blur: f64, colour: u32, alpha: f64) {
+    let o: Vec<(f64, f64, f64, f64)> = []
+    for v in l { o.push((v.0 + dx, v.1 + dy, v.2 + dx, v.3 + dy)) }
+    if s.pdf {
+        s.p.region(o, colour, alpha * 0.5)
+        return
+    }
+    let all = Rect { l: 0, t: 0, r: s.e.w, b: s.e.h }
+    let c = cover(o, false, false, all.pad(-near(blur) - 2))
+    let r = near(blur / 3.0)
+    if r < 1 {
+        s.e.paint(c.q, c.m, Paint.plain(colour), alpha, s.brush())
+        return
+    }
+    let q = c.q.pad(-r * 3)
+    let (w, h) = (q.w(), q.h())
+    if w > 8000 || h > 8000 || w < 1 || h < 1 { return }
+    let a: Vec<u32> = Vec.filled((w * h).to_u64(), 0)
+    for y in c.q.t..c.q.b { for x in c.q.l..c.q.r { a[((y - q.t) * w + x - q.l).to_u64()] = c.m[((y - c.q.t) * c.q.w() + x - c.q.l).to_u64()].to_u32() * 256 } }
+    // Three runs of an even blur each way look like a soft one.
+    let b = a.clone()
+    for turn in 0..6u32 {
+        let across = turn < 3
+        let (n, lines, step, next): (i32, i32, i32, i32) = if across { (w, h, 1, w) } else { (h, w, w, 1) }
+        for y in 0..lines {
+            let base = y * next
+            let sum: u32 = 0
+            for x in 0..std.num.min(r, n) { sum += a[(base + x * step).to_u64()] }
+            for x in 0..n {
+                if x + r < n { sum += a[(base + (x + r) * step).to_u64()] }
+                if x - r - 1 >= 0 { sum -= a[(base + (x - r - 1) * step).to_u64()] }
+                b[(base + x * step).to_u64()] = sum / (2 * r + 1).to_u32()
+            }
+        }
+        std.mem.swap(mut a, mut b)
+    }
+    let m: Vec<u8> = Vec.with_capacity_u8(a.len())
+    for v in a { m.push((v / 256).to_u8()) }
+    s.e.paint(q, m, Paint.plain(colour), alpha, s.brush())
+}
+
+// ---- Text ------------------------------------------------------------------------------------
+
+/// How text sits in its shape.
+@derive(Copy)
+pub struct Room { l: f64 = 7.2, t: f64 = 3.6, r: f64 = 7.2, b: f64 = 3.6, anchor: u8 = 0, wrap: bool = true, vert: u8 = 0, scale: f64 = 1.0, tight: f64 = 0.0, cols: u32 = 1, gap: f64 = 0.0, auto: u8 = 0, rot: f64 = 0.0 }
+
+/// Reads the text settings of a shape from its elders up to itself.
+pub fn Deck.room(d: Deck, c: u64, k: u32) -> Room {
+    let l = d.elders(c, k)
+    l.reverse()
+    l.push((c, k))
+    let o = Room {}
+    for q in l {
+        let t = d.cards[q.0].t
+        let .Some(b) = t.at(q.1, "txBody/bodyPr") else { continue }
+        o.l = t.num(b, "lIns", near(o.l * EMU).to_i64()).to_f64() / EMU
+        o.t = t.num(b, "tIns", near(o.t * EMU).to_i64()).to_f64() / EMU
+        o.r = t.num(b, "rIns", near(o.r * EMU).to_i64()).to_f64() / EMU
+        o.b = t.num(b, "bIns", near(o.b * EMU).to_i64()).to_f64() / EMU
+        match t.attr(b, "anchor") { "t" => { o.anchor = 0 }, "ctr" => { o.anchor = 1 }, "b" => { o.anchor = 2 }, _ => {} }
+        match t.attr(b, "wrap") { "none" => { o.wrap = false }, "square" => { o.wrap = true }, _ => {} }
+        match t.attr(b, "vert") { "" => {}, "horz" => { o.vert = 0 }, "vert270" => { o.vert = 2 }, _ => { o.vert = 1 } }
+        o.cols = std.num.clamp(t.num(b, "numCol", o.cols.to_i64()), 1, 16).to_u32()
+        o.gap = t.num(b, "spcCol", near(o.gap * EMU).to_i64()).to_f64() / EMU
+        o.rot = t.num(b, "rot", 0).to_f64() / 60000.0
+        if t.kid(b, "noAutofit") is .Some(_) { o.auto = 0 }
+        if t.kid(b, "spAutoFit") is .Some(_) { o.auto = 2 }
+        if t.kid(b, "normAutofit") is .Some(e) {
+            o.auto = 1
+            o.scale = std.f64.clamp(t.num(e, "fontScale", 100000).to_f64() / 100000.0, 0.1, 1.0)
+            o.tight = t.num(e, "lnSpcReduction", 0).to_f64() / 100000.0
+        }
+    }
+    o
+}
+
+/// Where the looks of a shape's text come from.
+pub fn Deck.style_of(d: Deck, c: u64, k: u32, q: Tints) -> Style1 {
+    let s = Style1 { from: [] }
+    let t = d.cards[c].t
+    if t.at(k, "txBody/lstStyle") is .Some(l) { s.from.push((c, l)) }
+    let e = d.elders(c, k)
+    for z in e { if d.cards[z.0].t.at(z.1, "txBody/lstStyle") is .Some(l) { s.from.push((z.0, l)) } }
+    if t.holder(k) is .Some(h) {
+        let m = d.master_of(c)
+        // What a layout calls a title or body counts, not what the slide says.
+        let kind = h.0.clone()
+        for z in e { if d.cards[z.0].t.holder(z.1) is .Some(g) { kind = g.0.clone() } }
+        if d.cards[m].t.at(0, if is_title(kind) { "txStyles/titleStyle" } else if is_foot(kind) { "txStyles/otherStyle" } else { "txStyles/bodyStyle" }) is .Some(l) { s.from.push((m, l)) }
+    }
+    if t.at(k, "style/fontRef") is .Some(f) {
+        if t.colour_in(f, q, 0) is .Some(v) { s.ink = .Some(v.0) }
+    }
+    if d.cards[d.main].t.kid(0, "defaultTextStyle") is .Some(l) { s.from.push((d.main, l)) }
+    s
+}
+pub fn Deck.master_of(d: Deck, c: u64) -> u64 {
+    let l = if d.cards[c].t.is(0, "sld") { d.cards[c].on } else { c }
+    if d.cards[l].t.is(0, "sldLayout") { d.cards[l].on } else { l }
+}
+
+/// Text laid out in its shape: the lines, and the shift from them to the shape's box.
+pub struct Set1 { f: Flowed, m: Shift, w: f64, h: f64, k: f64 = 1.0 }
+
+/// Lays out the text of a shape of `w` by `h`. `name` is its ready-made outline.
+pub fn Deck.set_text(d: Deck, mut fonts: Fonts, q: Prose, s: Style1, tints: Tints, room: Room, name: str, w: f64, h: f64, no: u64) -> Set1 needs { Measure } {
+    let z = text_room(name, std.f64.max(w, 0.1), std.f64.max(h, 0.1))
+    let (l, t) = (z.l * w + room.l, z.t * h + room.t)
+    let (tw, th) = (std.f64.max(w - l - z.r * w - room.r, 1.0), h - t - z.b * h - room.b)
+    let (iw, ih) = if room.vert == 0 { (tw, th) } else { (std.f64.max(th, 1.0), tw) }
+    let n = std.num.max(room.cols, 1).to_f64()
+    let cw = if room.cols > 1 { std.f64.max((iw - (n - 1.0) * room.gap) / n, 1.0) } else { iw }
+    let k = room.scale
+    let tight = room.tight
+    let f = d.flow(mut fonts, q, s, tints, if room.wrap { cw } else { 100000.0 }, k, tight, no)
+    // Text that must fit gets smaller until it does.
+    let tries: u32 = 0
+    while room.auto == 1 && f.high > ih * n + 1.0 && ih > 5.0 && k > 0.25 && tries < 24 {
+        k = std.f64.max(k * std.f64.clamp(std.f64.sqrt(ih * n / f.high), 0.8, 0.975), 0.25)
+        if tight < 0.1 { tight = 0.1 }
+        f = d.flow(mut fonts, q, s, tints, if room.wrap { cw } else { 100000.0 }, k, tight, no)
+        tries += 1
+    }
+    if !room.wrap {
+        // Lines were set in endless room, so each goes back to the box.
+        let by = 100000.0 - iw
+        for r in 0..f.rows.len() {
+            let st = d.stand(q.p[f.rows[r].p].set, d.levels(s, q.p[f.rows[r].p].set))
+            let dx = if st.align == 1 { by / 2.0 } else if st.align == 2 { by } else { 0.0 }
+            if dx == 0.0 { continue }
+            for i in 0..f.rows[r].xs.len() { f.rows[r].xs[i] = f.rows[r].xs[i] - dx }
+            for i in 0..f.marks.len() { if f.marks[i].1 == f.rows[r].foot { f.marks[i].0 = f.marks[i].0 - dx } }
+        }
+    }
+    let high = f.high
+    if room.cols > 1 && f.high > ih {
+        // Lines past the foot go on in the next column.
+        let (col, top) = (0u32, 0.0f64)
+        high = ih
+        for r in 0..f.rows.len() {
+            if f.rows[r].top + f.rows[r].high - top > ih + 0.5 && col + 1 < room.cols && f.rows[r].top > top {
+                col += 1
+                top = f.rows[r].top
+            }
+            let dx = col.to_f64() * (cw + room.gap)
+            let foot = f.rows[r].foot
+            for i in 0..f.rows[r].xs.len() { f.rows[r].xs[i] = f.rows[r].xs[i] + dx }
+            for i in 0..f.marks.len() { if f.marks[i].1 == foot && f.rows[r].from == 0 { f.marks[i] = (f.marks[i].0 + dx, foot - top, f.marks[i].2.clone(), f.marks[i].3) } }
+            f.rows[r].top = f.rows[r].top - top
+            f.rows[r].foot = foot - top
+        }
+    }
+    let free = ih - high
+    let y = if room.anchor == 1 { free / 2.0 } else if room.anchor == 2 { free } else { 0.0 }
+    if free < 0.0 && room.anchor != 2 && room.anchor != 1 { y = 0.0 }
+    let m = match room.vert {
+        1 => Shift { a: 0.0, b: 1.0, c: -1.0, d: 0.0, x: l + tw - y, y: t }
+        2 => Shift { a: 0.0, b: -1.0, c: 1.0, d: 0.0, x: l + y, y: t + std.f64.max(th, 1.0) }
+        _ => Shift { x: l, y: t + y, ..Shift.none() }
+    }
+    if room.rot != 0.0 { m = m.then(Shift { x: -w / 2.0, y: -h / 2.0, ..Shift.none() }).then(turn_shift(room.rot)).then(Shift { x: w / 2.0, y: h / 2.0, ..Shift.none() }) }
+    Set1 { f: move f, m, w: iw, h: ih, k }
+}
+pub fn Deck.levels(d: Deck, s: Style1, set: Wood) -> Vec<(u64, u32)> { d.level(s, std.num.clamp(set.num(0, "lvl", 0), 0, 8)) }
+
+/// The shift for text in a shape: never mirrored, and upside down only when flipped so.
+pub fn Seat1.for_text(s: Seat1) -> Shift {
+    let (cx, cy) = (s.w / 2.0, s.h / 2.0)
+    Shift { x: -cx, y: -cy, ..Shift.none() }.then(turn_shift(s.rot + (if s.fv { 180.0 } else { 0.0 }))).then(Shift { x: s.x + cx, y: s.y + cy, ..Shift.none() })
+}
+
+/// Draws laid out text; `m` takes its measure to dots.
+pub fn Stage.write(mut s: Stage, mut fonts: Fonts, f: Flowed, q: Prose, m: Shift) needs { Measure } {
+    let cv = Canvas { w: s.e.w, h: s.e.h, px: std.mem.replace(mut s.e.px, []), clip: Rect { l: 0, t: 0, r: s.e.w, b: s.e.h } }
+    for k in f.marks {
+        let t = f.tones[k.3.to_u64()]
+        let x = k.0
+        for c in scalars(k.2) {
+            s.letter(mut cv, mut fonts, t, c, t.size, x, k.1, m)
+            x += fonts.advance(t.face, c) * t.size
+        }
+    }
+    for r in f.rows {
+        let v = q.p[r.p]
+        let lvl = std.num.clamp(v.set.num(0, "lvl", 0), 0, 8)
+        // Colours behind the letters come first.
+        for i in r.from..r.to {
+            let t = f.tones[f.tone_no(v.l[i].1, lvl)]
+            if t.hi == NO_COLOR { continue }
+            s.strip(mut cv, r.xs[i - r.from], r.top, r.xs[i - r.from + 1], r.top + r.high, t.hi, 1.0, m)
+        }
+        let last = (0xFFFFFFFFu32, 0u64)
+        for i in r.from..r.to {
+            let (c, look) = v.l[i]
+            if last.0 != look { last = (look, f.tone_no(look, lvl)) }
+            let t = f.tones[last.1]
+            let (x, e) = (r.xs[i - r.from], r.xs[i - r.from + 1])
+            let small = if t.base != 0.0 { 0.66 } else { 1.0 }
+            let foot = r.foot - t.base * t.size
+            if c >= FIELD0 {
+                let at = x
+                for u in scalars(q.field_text(c, s.no)) {
+                    s.letter(mut cv, mut fonts, t, u, t.size * small, at, foot, m)
+                    at += fonts.advance(t.face, u) * t.size * small
+                }
+            } else if c > 32 {
+                let (u, z) = shown_as(c, t.caps)
+                s.letter(mut cv, mut fonts, t, u, t.size * z * small, x, foot, m)
+            }
+            if t.under && c != SOFT { s.strip(mut cv, x, foot + t.size * 0.1, e, foot + t.size * 0.1 + std.f64.max(t.size * 0.055, 0.5), t.colour, t.alpha, m) }
+            if t.strike && c != SOFT { s.strip(mut cv, x, foot - t.size * 0.28, e, foot - t.size * 0.28 + std.f64.max(t.size * 0.055, 0.5), t.colour, t.alpha, m) }
+        }
+    }
+    s.e.px = std.mem.replace(mut cv.px, [])
+}
+
+/// A bar along the text.
+priv fn Stage.strip(mut s: Stage, mut cv: Canvas, l: f64, t: f64, r: f64, b: f64, colour: u32, alpha: f64, m: Shift) {
+    let (p, q, u, v) = (m.at(l, t), m.at(r, t), m.at(r, b), m.at(l, b))
+    let lines: Vec<(f64, f64, f64, f64)> = [(p.0, p.1, q.0, q.1), (q.0, q.1, u.0, u.1), (u.0, u.1, v.0, v.1), (v.0, v.1, p.0, p.1)]
+    if s.pdf {
+        s.p.region(lines, colour, alpha)
+        return
+    }
+    if std.f64.abs(m.b) < 0.0001 && std.f64.abs(m.c) < 0.0001 && alpha > 0.99 {
+        let y = near(std.f64.min(p.1, v.1))
+        cv.fill(Rect { l: near(p.0), t: y, r: near(q.0), b: std.num.max(near(std.f64.max(p.1, v.1)), y + 1) }, colour)
+        return
+    }
+    let c = cover(lines, false, false, cv.clip)
+    std.mem.swap(mut s.e.px, mut cv.px)
+    s.e.paint(c.q, c.m, Paint.plain(colour), alpha, s.brush())
+    std.mem.swap(mut s.e.px, mut cv.px)
+}
+
+priv fn Stage.letter(mut s: Stage, mut cv: Canvas, mut fonts: Fonts, t: Tone, c: u32, size: f64, x: f64, foot: f64, m: Shift) needs { Measure } {
+    if c <= 32 || c == 160 { return }
+    let p = m.at(x, foot)
+    if s.pdf {
+        let (i, g) = fonts.pick(t.face, c)
+        if !fonts.files[i].fixed { s.p.letter(fonts.files, i, g, c, Shift { a: m.a * size, b: m.b * size, c: m.c * size, d: m.d * size, x: p.0, y: p.1 }, fonts.faces[t.face].fake, t.colour, t.alpha) }
+        return
+    }
+    let px = size * m.d
+    if std.f64.abs(m.b) < 0.0001 && std.f64.abs(m.c) < 0.0001 && std.f64.abs(m.a - m.d) < 0.001 && m.d > 0.0 && t.alpha > 0.99 && px < 1500.0 {
+        if p.0 > -4000.0 && p.0 < 20000.0 && p.1 > -4000.0 && p.1 < 20000.0 { fonts.put(mut cv, t.face, c, std.f64.max(px, 1.0), p.0, near(p.1), t.colour, true) }
+        return
+    }
+    let (i, g) = fonts.pick(t.face, c)
+    if fonts.files[i].fixed { return }
+    let k = size / fonts.files[i].em
+    let fake = fonts.faces[t.face].fake
+    let to = Shift { a: k, b: 0.0, c: if fake & ITALIC != 0 { 0.2 * k } else { 0.0 }, d: -k, x: 0.0, y: 0.0 }.then(Shift { x: p.0, y: p.1, ..m })
+    let note = Area.notes()
+    fonts.files[i].trace(g, to, mut note, 0)
+    if fake & BOLD != 0 { fonts.files[i].trace(g, Shift { x: to.x + m.a * size * 0.03, y: to.y + m.b * size * 0.03, ..to }, mut note, 0) }
+    let v = cover(note.lines, false, fake & BOLD == 0, cv.clip)
+    std.mem.swap(mut s.e.px, mut cv.px)
+    s.e.paint(v.q, v.m, Paint.plain(t.colour), t.alpha, s.brush())
+    std.mem.swap(mut s.e.px, mut cv.px)
+}
+
+// ---- Things on a slide -----------------------------------------------------------------------
+
+/// Draws a slide, layout or master with all that shows through it.
+pub fn Stage.slide(mut s: Stage, mut d: Deck, mut fonts: Fonts, i: u64) needs { Measure } {
+    let q = d.tints(i)
+    s.background(mut d, i, q)
+    let was = std.mem.replace(mut fonts.grey, s.fonts_grey)
+    let l = d.cards[i].on
+    if d.cards[i].t.is(0, "sld") {
+        let m = d.master_of(i)
+        if d.cards[i].t.flag(0, "showMasterSp", true) && l != i {
+            if d.cards[l].t.flag(0, "showMasterSp", true) && m != l { s.tree(mut d, mut fonts, m, d.cards[m].shapes(), Shift.none(), q, false, 0) }
+            s.tree(mut d, mut fonts, l, d.cards[l].shapes(), Shift.none(), q, false, 0)
+        }
+    } else if d.cards[i].t.is(0, "sldLayout") && l != i && d.cards[i].t.flag(0, "showMasterSp", true) { s.tree(mut d, mut fonts, l, d.cards[l].shapes(), Shift.none(), q, false, 0) }
+    s.tree(mut d, mut fonts, i, d.cards[i].shapes(), Shift.none(), q, true, 0)
+    fonts.grey = was
+}
+
+/// The leaf and tag of the background a slide shows.
+pub fn Deck.ground(d: Deck, i: u64) -> Option<(u64, u32)> {
+    let c = i
+    for _ in 0..3u32 {
+        if d.cards[c].t.at(0, "cSld/bg") is .Some(b) { return .Some((c, b)) }
+        if d.cards[c].on == c || d.cards[c].t.is(0, "sldMaster") { break }
+        c = d.cards[c].on
+    }
+    .None
+}
+/// The plain colour nearest to the background, for things that need one.
+pub fn Deck.ground_colour(d: Deck, i: u64, q: Tints) -> u32 { if d.ground_dye(i, q) is .Some(o) && o.kind > 0 { if o.kind == 4 { 0x808080 } else { o.colour } } else { 0xFFFFFF } }
+priv fn Deck.ground_dye(d: Deck, i: u64, q: Tints) -> Option<Dye> {
+    let .Some(g) = d.ground(i) else { return .None }
+    let t = d.cards[g.0].t
+    if t.kid(g.1, "bgPr") is .Some(p) { return d.dye(g.0, p, q, 0) }
+    if t.kid(g.1, "bgRef") is .Some(r) {
+        let ph = t.colour_in(r, q, 0) ?? (0xFFFFFFu32, 1.0f64)
+        return d.theme_dye(q, t.num(r, "idx", 1001), ph.0)
+    }
+    .None
+}
+priv fn Stage.background(mut s: Stage, mut d: Deck, i: u64, q: Tints) {
+    let l = box_lines(d.w, d.h, s.to)
+    let (w, h) = (d.w, d.h)
+    let o = d.ground_dye(i, q)
+    let m = s.to
+    if s.pdf { s.p.region(l, 0xFFFFFF, 1.0) } else { s.paint(mut d, l, Dye { kind: 1, colour: 0xFFFFFF }, m, w, h, 0) }
+    if o is .Some(v) { s.paint(mut d, l, v, m, w, h, 0) }
+}
+pub fn box_lines(w: f64, h: f64, m: Shift) -> Vec<(f64, f64, f64, f64)> {
+    let (a, b, c, e) = (m.at(0.0, 0.0), m.at(w, 0.0), m.at(w, h), m.at(0.0, h))
+    [(a.0, a.1, b.0, b.1), (b.0, b.1, c.0, c.1), (c.0, c.1, e.0, e.1), (e.0, e.1, a.0, a.1)]
+}
+
+/// Draws what a tag holds. `own` also shows placeholders, which only count on the slide itself.
+priv fn Stage.tree(mut s: Stage, mut d: Deck, mut fonts: Fonts, c: u64, at: u32, m: Shift, q: Tints, own: bool, deep: u32) needs { Measure } {
+    if deep > 12 { return }
+    for k in d.cards[c].t.tags(at) {
+        let name = d.cards[c].t.name(k)
+        if name == "AlternateContent" {
+            if d.cards[c].t.chosen(k) is .Some(f) { s.tree(mut d, mut fonts, c, f, m, q, own, deep + 1) }
+            continue
+        }
+        if !own && d.cards[c].t.holder(k) is .Some(_) { continue }
+        if d.cards[c].t.hidden(k) { continue }
+        match name {
+            "sp" | "cxnSp" | "pic" => s.shape(mut d, mut fonts, c, k, m, q)
+            "grpSp" => {
+                let inner = d.cards[c].t.group_shift(k)
+                s.tree(mut d, mut fonts, c, k, inner.then(m), q, own, deep + 1)
+            }
+            "graphicFrame" => s.frame(mut d, mut fonts, c, k, m, q, deep)
+            _ => {}
+        }
+    }
+}
+/// The part of an either-or that this program can show.
+pub fn Wood.chosen(t: Wood, k: u32) -> Option<u32> {
+    if t.kid(k, "Fallback") is .Some(f) { if t.tags(f).len() > 0 { return .Some(f) } }
+    t.kid(k, "Choice")
+}
+/// The tag with a thing's name and number.
+pub fn Wood.label(t: Wood, k: u32) -> Option<u32> {
+    for n in t.tags(k) { if t.name(n).starts_with("nv") { return t.kid(n, "cNvPr") } }
+    .None
+}
+pub fn Wood.hidden(t: Wood, k: u32) -> bool { if t.label(k) is .Some(c) { t.flag(c, "hidden", false) } else { false } }
+
+/// The fill and line of a shape, from itself, its elders and its style.
+pub fn Deck.fill_of(d: Deck, c: u64, k: u32, q: Tints) -> Dye {
+    let t = d.cards[c].t
+    if t.kid(k, "spPr") is .Some(p) { if d.dye(c, p, q, 0) is .Some(o) { return o } }
+    for e in d.elders(c, k) { if d.cards[e.0].t.kid(e.1, "spPr") is .Some(p) { if d.dye(e.0, p, q, 0) is .Some(o) { return o } } }
+    if t.at(k, "style/fillRef") is .Some(r) {
+        let ph = t.colour_in(r, q, 0) ?? (0u32, 1.0f64)
+        if d.theme_dye(q, t.num(r, "idx", 0), ph.0) is .Some(o) { return o }
+    }
+    Dye {}
+}
+pub fn Deck.rim_of(d: Deck, c: u64, k: u32, q: Tints) -> Rim {
+    let t = d.cards[c].t
+    let o = Rim { w: 0.75 }
+    if t.at(k, "style/lnRef") is .Some(r) {
+        let n = t.num(r, "idx", 0)
+        let ph = t.colour_in(r, q, 0) ?? (0u32, 1.0f64)
+        if n > 0 { if d.cards[q.theme].t.at(0, "themeElements/fmtScheme/lnStyleLst") is .Some(l) {
+            let z = d.cards[q.theme].t.tags(l)
+            if n.to_u64() <= z.len() { o = d.rim(q.theme, z[n.to_u64() - 1], q, ph.0, o) }
+        } else { o.dye = Dye { kind: 1, colour: ph.0 } } }
+    }
+    let e = d.elders(c, k)
+    e.reverse()
+    for z in e { if d.cards[z.0].t.at(z.1, "spPr/ln") is .Some(l) { o = d.rim(z.0, l, q, 0, o) } }
+    if t.at(k, "spPr/ln") is .Some(l) { o = d.rim(c, l, q, 0, o) }
+    o
+}
+
+priv fn Stage.shape(mut s: Stage, mut d: Deck, mut fonts: Fonts, c: u64, k: u32, m: Shift, q: Tints) needs { Measure } {
+    let .Some(b) = d.seat_of(c, k) else { return }
+    let to = b.m.then(m).then(s.to)
+    let sp = d.cards[c].t.kid(k, "spPr") ?? 0
+    // Curves are drawn from where they end up, for PDF files in finer steps.
+    let (f, name) = if sp == 0 { (ready_shape("rect", [], b.w, b.h, to), "rect") } else if s.pdf {
+        let (big, n) = d.cards[c].t.outline(sp, b.w, b.h, to.then(Shift { a: 8.0, d: 8.0, ..Shift.none() }))
+        for i in 0..big.len() { for p in 0..big[i].p.parts.len() { for z in 0..big[i].p.parts[p].len() { big[i].p.parts[p][z] = (big[i].p.parts[p][z].0 / 8.0, big[i].p.parts[p][z].1 / 8.0) } } }
+        (move big, n)
+    } else { d.cards[c].t.outline(sp, b.w, b.h, to) }
+    if name == "rect" && sp != 0 && d.cards[c].t.kid(sp, "prstGeom") is .None && d.cards[c].t.kid(sp, "custGeom") is .None {
+        // The outline of the placeholder it takes after.
+        for e in d.elders(c, k) { if d.cards[e.0].t.kid(e.1, "spPr") is .Some(p) { if d.cards[e.0].t.kid(p, "prstGeom") is .Some(_) {
+            let (g, n) = d.cards[e.0].t.outline(p, b.w, b.h, to)
+            f = move g
+            name = move n
+            break
+        } } }
+    }
+    let o = d.fill_of(c, k, q)
+    let r = d.rim_of(c, k, q)
+    let picture = d.cards[c].t.is(k, "pic")
+    if picture { if d.cards[c].t.kid(k, "blipFill") is .Some(e) { if d.dye_of(c, e, q, 0) is .Some(v) { o = v.clone() } } }
+    // The shade.
+    if d.shade_of(c, k, q) is .Some(z) { if o.kind != 0 {
+        let (sx, a) = (s.to.size(), z.1 * 0.017453292519943295)
+        for v in f { if v.filled { s.shade(v.p.lines(), z.0 * sx * a.cos(), z.0 * sx * a.sin(), z.2 * sx, z.3, z.4) } }
+    } }
+    for v in f { if v.filled { s.paint(mut d, v.p.lines(), o, to, b.w, b.h, v.tone) } }
+    s.trace(mut d, f, r, to, b.w, b.h)
+    if picture || s.hush == k { return }
+    let .Some(body) = d.cards[c].t.kid(k, "txBody") else { return }
+    let p = read_prose(d.cards[c].t, body)
+    let hint = false
+    if p.empty() {
+        if !s.hints || d.cards[c].t.holder(k) is .None { return }
+        p = d.hint_of(c, k)
+        hint = true
+    }
+    let z = d.set_text(mut fonts, p, d.style_of(c, k, q), q, d.room(c, k), name, b.w, b.h, s.no)
+    if hint { for i in 0..z.f.tones.len() { z.f.tones[i].colour = mix(z.f.tones[i].colour, d.ground_colour(c, q), 120) } }
+    let to = z.m.then(b.for_text()).then(m).then(s.to)
+    s.write(mut fonts, z.f, p, to)
+}
+
+/// What an empty placeholder asks for.
+pub fn Deck.hint_of(d: Deck, c: u64, k: u32) -> Prose {
+    let kind = if d.cards[c].t.holder(k) is .Some(h) { h.0.clone() } else { "" }
+    let s = if is_title(kind) { "Click to add a title" } else if kind == "subTitle" { "Click to add a subtitle" } else if kind == "pic" { "Picture" } else { "Click to add text" }
+    let p = Prose { p: [Verse { set: Wood.from("<a:pPr/>"), l: [], end: 0 }], looks: [Wood.from("<a:rPr/>")], fields: [] }
+    let _ = p.type_in(Mark1 {}, scalars(s), 0)
+    p
+}
+
+/// How far, which way, how soft, in what colour a shape throws its shade.
+priv fn Deck.shade_of(d: Deck, c: u64, k: u32, q: Tints) -> Option<(f64, f64, f64, u32, f64)> {
+    let t = d.cards[c].t
+    let (n, at, ph) = (c, 0u32, 0u32)
+    if t.at(k, "spPr/effectLst") is .Some(e) { at = t.kid(e, "outerShdw") ?? 0 } else if t.at(k, "style/effectRef") is .Some(r) {
+        let i = t.num(r, "idx", 0)
+        ph = (t.colour_in(r, q, 0) ?? (0u32, 1.0f64)).0
+        if i > 0 { if d.cards[q.theme].t.at(0, "themeElements/fmtScheme/effectStyleLst") is .Some(l) {
+            let z = d.cards[q.theme].t.tags(l)
+            if i.to_u64() <= z.len() { if d.cards[q.theme].t.at(z[i.to_u64() - 1], "effectLst/outerShdw") is .Some(e) {
+                n = q.theme
+                at = e
+            } }
+        } }
+    }
+    if at == 0 { return .None }
+    let t = d.cards[n].t
+    let v = t.colour_in(at, q, ph) ?? (0u32, 0.4f64)
+    .Some((t.num(at, "dist", 0).to_f64() / EMU, t.num(at, "dir", 0).to_f64() / 60000.0, t.num(at, "blurRad", 0).to_f64() / EMU, v.0, v.1))
+}
+
+/// Tables, charts and other framed things.
+priv fn Stage.frame(mut s: Stage, mut d: Deck, mut fonts: Fonts, c: u64, k: u32, m: Shift, q: Tints, deep: u32) needs { Measure } {
+    let .Some(b) = d.seat_of(c, k) else { return }
+    let .Some(g) = d.cards[c].t.at(k, "graphic/graphicData") else { return }
+    let to = b.m.then(m).then(s.to)
+    if d.cards[c].t.kid(g, "tbl") is .Some(t) {
+        s.table(mut d, mut fonts, c, k, t, b.m.then(m), q)
+        return
+    }
+    let l = box_lines(b.w, b.h, to)
+    if d.cards[c].t.kid(g, "chart") is .Some(e) {
+        let id = ""
+        for a in d.cards[c].t.n[e.to_u64()].attrs { if a.0.ends_with(":id") { id = a.1.clone() } }
+        let name = d.cards[c].to(id) ?? ""
+        // Charts are drawn beforehand, in about this size.
+        let key = "chart:$name"
+        let made = false
+        for p in d.pics { if p.0 == key { made = true } }
+        if made {
+            let o = Dye { kind: 4, part: key }
+            s.image(mut d, o, to, b.w, b.h, l)
+        } else { s.paint(mut d, l, Dye { kind: 1, colour: 0xE4E7EC }, to, b.w, b.h, 0) }
+        return
+    }
+    if d.cards[c].t.at(k, "graphic/graphicData/relIds") is .Some(_) {
+        // The file keeps a drawing of these diagrams.
+        if d.diagram(c, k) is .Some(n) {
+            let tree = d.cards[n].t.kid(0, "spTree") ?? 0
+            s.tree(mut d, mut fonts, n, tree, b.m.then(m), q, true, deep + 1)
+            return
+        }
+    }
+    if d.cards[c].t.kid(g, "AlternateContent") is .Some(a) { if d.cards[c].t.chosen(a) is .Some(f) { if d.cards[c].t.kid(f, "oleObj") is .Some(o) { if d.cards[c].t.kid(o, "pic") is .Some(p) {
+        s.shape(mut d, mut fonts, c, p, m, q)
+        return
+    } } } }
+    if d.cards[c].t.at(g, "oleObj/pic") is .Some(p) {
+        s.shape(mut d, mut fonts, c, p, m, q)
+        return
+    }
+    s.paint(mut d, l, Dye { kind: 1, colour: 0xE4E7EC }, to, b.w, b.h, 0)
+}
+
+/// The kept drawing of a diagram, opened as a leaf.
+priv fn Deck.diagram(mut d: Deck, c: u64, k: u32) -> Option<u64> {
+    let t = d.cards[c].t
+    let .Some(r) = t.at(k, "graphic/graphicData/relIds") else { return .None }
+    let data = d.cards[c].to(t.attr(r, "dm")) ?? ""
+    // The data names the drawing by a tie of the slide.
+    let id = ""
+    if d.part(data) is .Some(b) { if Wood.of(b.clone()) is .Some(w) { for i in 0..w.n.len() { if w.is(i.to_u32(), "dataModelExt") { id = w.attr(i.to_u32(), "relId") } } } }
+    let .Some(name) = d.cards[c].to(id) else { return .None }
+    d.load(name)
+}
+
+// ---- Tables ----------------------------------------------------------------------------------
+
+/// A cell: its tag, its place, and how many columns and rows it covers.
+@derive(Copy)
+pub struct Cell1 { tag: u32, r: u64, c: u64, w: u64, h: u64 }
+/// A table: where its columns and rows begin, one more of each for the end.
+pub struct Grid1 { xs: Vec<f64>, ys: Vec<f64>, cells: Vec<Cell1>, rows: Vec<u32>, cols: Vec<u32> }
+
+pub fn Deck.cell_room(d: Deck, c: u64, tc: u32) -> Room {
+    let t = d.cards[c].t
+    let o = Room { auto: 0 }
+    if t.kid(tc, "tcPr") is .Some(p) {
+        o.l = t.num(p, "marL", 91440).to_f64() / EMU
+        o.r = t.num(p, "marR", 91440).to_f64() / EMU
+        o.t = t.num(p, "marT", 45720).to_f64() / EMU
+        o.b = t.num(p, "marB", 45720).to_f64() / EMU
+        o.anchor = match t.attr(p, "anchor") { "ctr" => 1, "b" => 2, _ => 0 }
+        o.vert = match t.attr(p, "vert") { "vert" | "eaVert" => 1, "vert270" => 2, _ => 0 }
+    }
+    o
+}
+
+/// What the look of a table says for one cell, the strongest part first.
+priv fn parts_for(t: Wood, tbl: u32, x: Cell1, rows: u64, cols: u64) -> Vec<str> {
+    let o: Vec<str> = []
+    let .Some(p) = t.kid(tbl, "tblPr") else { return ["wholeTbl"] }
+    let (first, last, fc, lc) = (t.flag(p, "firstRow", false), t.flag(p, "lastRow", false), t.flag(p, "firstCol", false), t.flag(p, "lastCol", false))
+    if first && x.r == 0 { o.push("firstRow") }
+    if last && x.r + x.h == rows { o.push("lastRow") }
+    if fc && x.c == 0 { o.push("firstCol") }
+    if lc && x.c + x.w == cols { o.push("lastCol") }
+    if o.len() == 0 {
+        let r = x.r - (if first { 1 } else { 0 })
+        if t.flag(p, "bandRow", false) { o.push(if r % 2 == 0 { "band1H" } else { "band2H" }) }
+        let c = x.c - (if fc { 1 } else { 0 })
+        if t.flag(p, "bandCol", false) { o.push(if c % 2 == 0 { "band1V" } else { "band2V" }) }
+    }
+    o.push("wholeTbl")
+    o
+}
+
+/// Looks every presentation program knows without the file saying them.
+priv fn known_table(id: str) -> str {
+    let list: [str; 7] = ["{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}", "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}", "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}", "{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}", "{00A15C55-8517-42AA-B614-E9B94910E393}", "{7DF18680-E054-41AD-8BC1-D1AEF772440D}", "{93296810-A885-4BE3-A3E7-6D5BEEA58F35}"]
+    let line = "<a:ln w=\"12700\"><a:solidFill><a:schemeClr val=\"X\"/></a:solidFill></a:ln>"
+    let edges = ""
+    for n in ["left", "right", "top", "bottom", "insideH", "insideV"] { edges.push("<a:$n>$line</a:$n>") }
+    if id == "{5940675A-B579-460E-94D1-54222C63F5DA}" { return "<a:tblStyle><a:wholeTbl><a:tcTxStyle/><a:tcStyle><a:tcBdr>${edges.replace("\"X\"", "\"tx1\"")}</a:tcBdr></a:tcStyle></a:wholeTbl></a:tblStyle>" }
+    for i in 0..7u64 { if list[i] == id {
+        let c = if i == 0 { "dk1" } else { "accent$i" }
+        let white = edges.replace("\"X\"", "\"lt1\"")
+        let strong = "<a:tcTxStyle b=\"on\"><a:schemeClr val=\"lt1\"/></a:tcTxStyle><a:tcStyle><a:tcBdr/><a:fill><a:solidFill><a:schemeClr val=\"$c\"/></a:solidFill></a:fill></a:tcStyle>"
+        let band = "<a:tcStyle><a:tcBdr/><a:fill><a:solidFill><a:schemeClr val=\"$c\"><a:tint val=\"40000\"/></a:schemeClr></a:solidFill></a:fill></a:tcStyle>"
+        return "<a:tblStyle><a:wholeTbl><a:tcTxStyle><a:schemeClr val=\"dk1\"/></a:tcTxStyle><a:tcStyle><a:tcBdr>$white</a:tcBdr><a:fill><a:solidFill><a:schemeClr val=\"$c\"><a:tint val=\"20000\"/></a:schemeClr></a:solidFill></a:fill></a:tcStyle></a:wholeTbl><a:band1H>$band</a:band1H><a:band1V>$band</a:band1V><a:lastCol>$strong</a:lastCol><a:firstCol>$strong</a:firstCol><a:lastRow>$strong</a:lastRow><a:firstRow>$strong</a:firstRow></a:tblStyle>"
+    } }
+    ""
+}
+
+/// The look a table names, in a leaf of its own so that fills can be read from it.
+priv fn Deck.table_look(mut d: Deck, c: u64, tbl: u32) -> Option<(u64, u32)> {
+    let id = ""
+    if d.cards[c].t.at(tbl, "tblPr/tableStyleId") is .Some(k) { id = d.cards[c].t.text(k) }
+    if id == "" { return .None }
+    let name = "look:$id"
+    for i in 0..d.cards.len() { if d.cards[i].name == name { return if d.cards[i].t.is(0, "tblStyle") { .Some((i, 0)) } else { .None } } }
+    let w = Wood.from("<none/>")
+    if d.looks is .Some(l) { for k in l.tags(0) { if l.attr(k, "styleId") == id {
+        w = Wood { n: [] }
+        let _ = w.graft(l, k, 0)
+    } } }
+    if w.is(0, "none") && known_table(id) != "" { w = Wood.from(known_table(id)) }
+    let ok = w.is(0, "tblStyle")
+    d.cards.push(Card { name, t: move w, ties: [], on: d.cards.len() })
+    if ok { .Some((d.cards.len() - 1, 0)) } else { .None }
+}
+
+/// Where a cell's text gets its look.
+pub fn Deck.cell_style(mut d: Deck, c: u64, tbl: u32, x: Cell1, rows: u64, cols: u64, q: Tints) -> Style1 {
+    let s = Style1 { from: [] }
+    if d.cards[c].t.at(x.tag, "txBody/lstStyle") is .Some(l) { s.from.push((c, l)) }
+    if d.cards[d.main].t.kid(0, "defaultTextStyle") is .Some(l) { s.from.push((d.main, l)) }
+    if d.table_look(c, tbl) is .Some(z) {
+        let t = d.cards[z.0].t
+        for p in parts_for(d.cards[c].t, tbl, x, rows, cols) { if t.at(z.1, "$p/tcTxStyle") is .Some(e) {
+            if t.attr(e, "b") == "on" { s.strong = true }
+            if s.ink is .None { if t.colour_in(e, q, 0) is .Some(v) { s.ink = .Some(v.0) } }
+        } }
+    }
+    s
+}
+
+/// Works out where the cells of a table are; rows grow with their text.
+pub fn Deck.grid(mut d: Deck, mut fonts: Fonts, c: u64, tbl: u32, q: Tints, no: u64) -> Grid1 needs { Measure } {
+    let g = Grid1 { xs: [0.0], ys: [0.0], cells: [], rows: [], cols: [] }
+    if d.cards[c].t.kid(tbl, "tblGrid") is .Some(e) { for k in d.cards[c].t.tags(e) { if d.cards[c].t.is(k, "gridCol") {
+        g.cols.push(k)
+        g.xs.push(g.xs[g.xs.len() - 1] + d.cards[c].t.num(k, "w", 0).to_f64() / EMU)
+    } } }
+    let highs: Vec<f64> = []
+    for r in d.cards[c].t.tags(tbl) {
+        if !d.cards[c].t.is(r, "tr") { continue }
+        let n: u64 = 0
+        for k in d.cards[c].t.tags(r) {
+            if !d.cards[c].t.is(k, "tc") { continue }
+            let t = d.cards[c].t
+            if !t.flag(k, "hMerge", false) && !t.flag(k, "vMerge", false) && n < g.cols.len() {
+                g.cells.push(Cell1 { tag: k, r: g.rows.len(), c: n, w: std.num.clamp(t.num(k, "gridSpan", 1), 1, (g.cols.len() - n).to_i64()).to_u64(), h: std.num.clamp(t.num(k, "rowSpan", 1), 1, 10000).to_u64() })
+            }
+            n += 1
+        }
+        g.rows.push(r)
+        highs.push(d.cards[c].t.num(r, "h", 0).to_f64() / EMU)
+    }
+    for i in 0..g.cells.len() { g.cells[i].h = std.num.min(g.cells[i].h, g.rows.len() - g.cells[i].r) }
+    for x in g.cells {
+        let .Some(b) = d.cards[c].t.kid(x.tag, "txBody") else { continue }
+        let room = d.cell_room(c, x.tag)
+        if room.vert != 0 { continue }
+        let p = read_prose(d.cards[c].t, b)
+        let s = d.cell_style(c, tbl, x, g.rows.len(), g.cols.len(), q)
+        let f = d.flow(mut fonts, p, s, q, std.f64.max(g.xs[x.c + x.w] - g.xs[x.c] - room.l - room.r, 1.0), 1.0, 0.0, no)
+        let need = f.high + room.t + room.b
+        for r in x.r..x.r + x.h - 1 { need -= highs[r] }
+        let last = x.r + x.h - 1
+        highs[last] = std.f64.max(highs[last], need)
+    }
+    for h in highs { g.ys.push(g.ys[g.ys.len() - 1] + h) }
+    g
+}
+
+priv fn Stage.table(mut s: Stage, mut d: Deck, mut fonts: Fonts, c: u64, k: u32, tbl: u32, m: Shift, q: Tints) needs { Measure } {
+    let g = d.grid(mut fonts, c, tbl, q, s.no)
+    let (rows, cols) = (g.rows.len(), g.cols.len())
+    let look = d.table_look(c, tbl)
+    let to = m.then(s.to)
+    // All fills first, then lines, then text, so that nothing covers its neighbour.
+    for pass in 0..3u32 { for x in g.cells {
+        let (l, t, r, b) = (g.xs[x.c], g.ys[x.r], g.xs[x.c + x.w], g.ys[x.r + x.h])
+        let at = Shift { x: l, y: t, ..Shift.none() }.then(to)
+        let pr = d.cards[c].t.kid(x.tag, "tcPr")
+        let parts = parts_for(d.cards[c].t, tbl, x, rows, cols)
+        if pass == 0 {
+            let o: Option<Dye> = .None
+            if pr is .Some(p) { o = d.dye(c, p, q, 0) }
+            if look is .Some(z) { for p in parts { if o is .None { if d.cards[z.0].t.at(z.1, "$p/tcStyle/fill") is .Some(e) { o = d.dye(z.0, e, q, 0) } } } }
+            if o is .Some(v) { s.paint(mut d, box_lines(r - l, b - t, at), v, at, r - l, b - t, 0) }
+        } else if pass == 1 {
+            let sides: [(str, str, str, bool, f64, f64, f64, f64); 4] = [("lnL", "left", "insideV", x.c == 0, l, t, l, b), ("lnR", "right", "insideV", x.c + x.w == cols, r, t, r, b), ("lnT", "top", "insideH", x.r == 0, l, t, r, t), ("lnB", "bottom", "insideH", x.r + x.h == rows, l, b, r, b)]
+            for e in sides {
+                let rim = Rim { w: 0.0 }
+                if look is .Some(z) { for p in parts { if rim.dye.kind == 0 && rim.w == 0.0 { if d.cards[z.0].t.at(z.1, "$p/tcStyle/tcBdr/${if e.3 { e.1.clone() } else { e.2.clone() }}/ln") is .Some(n) { rim = d.rim(z.0, n, q, 0, rim) } } } }
+                if pr is .Some(p) { if d.cards[c].t.kid(p, e.0) is .Some(n) { rim = d.rim(c, n, q, 0, Rim { w: 1.0 }) } }
+                if rim.w <= 0.0 || rim.dye.kind == 0 { continue }
+                let p = Path.new()
+                p.go(to, e.4, e.5)
+                p.line(to, e.6, e.7)
+                rim.cap = 2
+                s.trace(mut d, [Facet { p: move p, filled: false }], rim, to, r - l, b - t)
+            }
+        } else if x.tag != s.hush {
+            let .Some(e) = d.cards[c].t.kid(x.tag, "txBody") else { continue }
+            let p = read_prose(d.cards[c].t, e)
+            if p.empty() { continue }
+            let st = d.cell_style(c, tbl, x, rows, cols, q)
+            let z = d.set_text(mut fonts, p, st, q, d.cell_room(c, x.tag), "", r - l, b - t, s.no)
+            s.write(mut fonts, z.f, p, z.m.then(at))
+        }
+    } }
+}

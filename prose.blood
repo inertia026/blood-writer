@@ -1,0 +1,679 @@
+/// The text in a shape of a slide: read from the file, changed, laid out in lines and written back.
+namespace writer
+
+/// A place in the text of a shape: a paragraph and a letter in it.
+@derive(Copy, Eq)
+pub struct Mark1 { p: u64 = 0, i: u64 = 0 }
+pub fn Mark1.before(a: Mark1, b: Mark1) -> bool { a.p < b.p || (a.p == b.p && a.i < b.i) }
+
+/// A paragraph: its settings, its letters each with the number of its look, and the look of what is
+/// typed when it has none.
+pub struct Verse { set: Wood, l: Vec<(u32, u32)>, end: u32 }
+
+/// Letters from here on stand for fields, such as the slide's number.
+pub const FIELD0: u32 = 0xF0000
+/// A line end inside a paragraph.
+pub const SOFT: u32 = 11
+
+pub struct Prose {
+    p: Vec<Verse>
+    /// The looks letters have, as the file writes them.
+    looks: Vec<Wood>
+    fields: Vec<Wood>
+}
+
+pub const RUN_ORDER: [str; 21] = ["ln", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "effectLst", "effectDag", "highlight", "uLnTx", "uLn", "uFillTx", "uFill", "latin", "ea", "cs", "sym", "hlinkClick", "hlinkMouseOver", "extLst"]
+pub const PARA_ORDER: [str; 17] = ["lnSpc", "spcBef", "spcAft", "buClrTx", "buClr", "buSzTx", "buSzPct", "buSzPts", "buFontTx", "buFont", "buNone", "buAutoNum", "buChar", "buBlip", "tabLst", "defRPr", "extLst"]
+
+/// The number of a look in the list, added when new.
+pub fn Prose.look(mut q: Prose, move t: Wood) -> u32 {
+    let s = t.xml(0)
+    for i in 0..q.looks.len() { if q.looks[i].xml(0) == s { return i.to_u32() } }
+    q.looks.push(move t)
+    q.looks.len().to_u32() - 1
+}
+priv fn lone(t: Wood, i: u32, name: str) -> Wood {
+    let o = Wood { n: [] }
+    let _ = o.graft(t, i, 0)
+    o.n[0].name = name.clone()
+    o
+}
+
+/// Reads the text held by a `txBody` tag.
+pub fn read_prose(t: Wood, body: u32) -> Prose {
+    let q = Prose { p: [], looks: [Wood.from("<a:rPr/>")], fields: [] }
+    // Looks are often the same from run to run, and comparing them all is slow.
+    let known: std.Map<str, u32> = std.Map.new()
+    for p in t.tags(body) {
+        if !t.is(p, "p") { continue }
+        let v = Verse { set: Wood.from("<a:pPr/>"), l: [], end: 0 }
+        for r in t.tags(p) {
+            let name = t.name(r)
+            if name == "pPr" {
+                v.set = lone(t, r, "a:pPr")
+                continue
+            }
+            if name == "endParaRPr" {
+                v.end = q.look(lone(t, r, "a:rPr"))
+                continue
+            }
+            if name != "r" && name != "br" && name != "fld" { continue }
+            let look: u32 = 0
+            if t.kid(r, "rPr") is .Some(k) {
+                let s = t.xml(k)
+                look = known.get(s) ?? 0xFFFFFFFF
+                if look == 0xFFFFFFFF {
+                    look = q.look(lone(t, k, "a:rPr"))
+                    known.insert(move s, look)
+                }
+            }
+            if name == "br" { v.l.push((SOFT, look)) } else if name == "fld" {
+                q.fields.push(lone(t, r, "a:fld"))
+                v.l.push((FIELD0 + q.fields.len().to_u32() - 1, look))
+            } else if t.kid(r, "t") is .Some(k) { for c in scalars(t.text(k)) { if c != 13 { v.l.push((if c == 10 { SOFT } else { c }, look)) } } }
+            v.end = if v.l.len() > 0 { look } else { v.end }
+        }
+        q.p.push(move v)
+    }
+    if q.p.len() == 0 { q.p.push(Verse { set: Wood.from("<a:pPr/>"), l: [], end: 0 }) }
+    q
+}
+
+/// Writes the text back into its `txBody` tag.
+pub fn Prose.write(q: Prose, mut t: Wood, body: u32) {
+    t.cut_all(body, ["p"])
+    for v in q.p {
+        let p = t.add(body, "<a:p/>")
+        if v.set.n[0].attrs.len() > 0 || v.set.n[0].kids.len() > 0 {
+            let k = t.graft(v.set, 0, p)
+            t.n[p.to_u64()].kids.push(k)
+        }
+        let i: u64 = 0
+        while i < v.l.len() {
+            let (c, look) = v.l[i]
+            let r: u32 = 0
+            if c == SOFT { r = t.add(p, "<a:br/>") } else if c >= FIELD0 && (c - FIELD0).to_u64() < q.fields.len() {
+                r = t.graft(q.fields[(c - FIELD0).to_u64()], 0, p)
+                t.cut_all(r, ["rPr"])
+                t.n[p.to_u64()].kids.push(r)
+            } else { r = t.add(p, "<a:r/>") }
+            let k = t.graft(q.looks[look.to_u64()], 0, r)
+            let _ = splice<u32>(mut t.n[r.to_u64()].kids, 0, 0, [k])
+            i += 1
+            if c == SOFT || c >= FIELD0 { continue }
+            let u: Vec<u16> = []
+            push_scalar16(mut u, c)
+            while i < v.l.len() && v.l[i].1 == look && v.l[i].0 != SOFT && v.l[i].0 < FIELD0 {
+                push_scalar16(mut u, v.l[i].0)
+                i += 1
+            }
+            let e = t.add(r, "<a:t/>")
+            let n = t.n.len().to_u32()
+            t.n.push(Twig { text: from16(u), up: e })
+            t.n[e.to_u64()].kids.push(n)
+        }
+        let e = t.graft(q.looks[v.end.to_u64()], 0, p)
+        t.n[e.to_u64()].name = "a:endParaRPr"
+        // Links belong to letters only.
+        t.cut_all(e, ["hlinkClick", "hlinkMouseOver"])
+        t.n[p.to_u64()].kids.push(e)
+    }
+}
+
+/// Plain text, a line for each paragraph.
+pub fn Prose.plain(q: Prose, a: Mark1, b: Mark1) -> str {
+    let u: Vec<u16> = []
+    for p in a.p..std.num.min(b.p + 1, q.p.len()) {
+        if p > a.p {
+            u.push(13)
+            u.push(10)
+        }
+        let n = q.p[p].l.len()
+        for i in (if p == a.p { std.num.min(a.i, n) } else { 0 })..(if p == b.p { std.num.min(b.i, n) } else { n }) {
+            let c = q.p[p].l[i].0
+            if c >= FIELD0 {
+                let f = q.fields[(c - FIELD0).to_u64()]
+                if f.kid(0, "t") is .Some(k) { for w in to16(f.text(k)) { u.push(w) } }
+            } else if c == SOFT { u.push(10) } else { push_scalar16(mut u, c) }
+        }
+    }
+    from16(u)
+}
+pub fn Prose.last(q: Prose) -> Mark1 { Mark1 { p: q.p.len() - 1, i: q.p[q.p.len() - 1].l.len() } }
+pub fn Prose.empty(q: Prose) -> bool {
+    for v in q.p { if v.l.len() > 0 { return false } }
+    true
+}
+/// A place that is there.
+pub fn Prose.held(q: Prose, s: Mark1) -> Mark1 {
+    let p = std.num.min(s.p, q.p.len() - 1)
+    Mark1 { p, i: std.num.min(s.i, q.p[p].l.len()) }
+}
+
+// ---- Changing --------------------------------------------------------------------------------
+
+/// Takes out what is between two places and returns the first.
+pub fn Prose.erase(mut q: Prose, a: Mark1, b: Mark1) -> Mark1 {
+    let (a, b) = if b.before(a) { (q.held(b), q.held(a)) } else { (q.held(a), q.held(b)) }
+    if a == b { return a }
+    if a.p == b.p {
+        if a.i == 0 && b.i == q.p[a.p].l.len() { q.p[a.p].end = q.p[a.p].l[0].1 }
+        let _ = splice<(u32, u32)>(mut q.p[a.p].l, a.i, b.i - a.i, [])
+        return a
+    }
+    let rest = q.p[b.p].l.view_of()[b.i..].to_vec()
+    if a.i == 0 && q.p[a.p].l.len() > 0 { q.p[a.p].end = q.p[a.p].l[0].1 }
+    q.p[a.p].l.truncate(a.i)
+    q.p[a.p].l.append_move(move rest)
+    let _ = splice<Verse>(mut q.p, a.p + 1, b.p - a.p, [])
+    a
+}
+/// The look typing takes on at a place.
+pub fn Prose.look_at(q: Prose, s: Mark1) -> u32 {
+    let v = q.p[s.p]
+    if v.l.len() == 0 { v.end } else if s.i > 0 { v.l[s.i - 1].1 } else { v.l[0].1 }
+}
+pub fn Prose.type_in(mut q: Prose, s: Mark1, text: [u32], look: u32) -> Mark1 {
+    let at = q.held(s)
+    let run: Vec<(u32, u32)> = []
+    for i in 0..text.len() + 1 {
+        if i == text.len() || text[i] == 10 {
+            let n = run.len()
+            let _ = splice<(u32, u32)>(mut q.p[at.p].l, at.i, 0, std.mem.replace(mut run, []))
+            at.i += n
+            if n > 0 { q.p[at.p].end = look }
+            if i < text.len() { at = q.split(at) }
+        } else if text[i] != 13 && (text[i] >= 32 || text[i] == 9 || text[i] == SOFT) && text[i] < FIELD0 { run.push((text[i], look)) }
+    }
+    at
+}
+pub fn Prose.split(mut q: Prose, s: Mark1) -> Mark1 {
+    let rest = q.p[s.p].l.view_of()[s.i..].to_vec()
+    let look = q.look_at(s)
+    q.p[s.p].l.truncate(s.i)
+    let set = q.p[s.p].set.clone()
+    let end = q.p[s.p].end
+    q.p[s.p].end = look
+    let _ = splice<Verse>(mut q.p, s.p + 1, 0, [Verse { set: move set, l: move rest, end: if s.i > 0 { look } else { end } }])
+    Mark1 { p: s.p + 1, i: 0 }
+}
+
+/// A change to how letters look.
+pub enum Dress { Attr { name: str, v: str }, Ink(u32), Hi(Option<u32>), Font(str), Link(str), Plain }
+
+priv fn Wood.dressed(t: Wood, how: Dress) -> Wood {
+    let o = t.clone()
+    match how {
+        .Attr { name, v } => { if v == "" { o.unset(0, name) } else { o.set(0, name, v) } }
+        .Ink(c) => {
+            o.cut_all(0, DYES)
+            let _ = o.put(0, o.spot(0, "solidFill", RUN_ORDER), "<a:solidFill><a:srgbClr val=\"${colour_hex(c)}\"/></a:solidFill>")
+        }
+        .Hi(c) => {
+            o.cut_all(0, ["highlight"])
+            if c is .Some(v) { let _ = o.put(0, o.spot(0, "highlight", RUN_ORDER), "<a:highlight><a:srgbClr val=\"${colour_hex(v)}\"/></a:highlight>") }
+        }
+        .Font(f) => {
+            o.cut_all(0, ["latin", "ea", "cs"])
+            let safe = ""
+            put_xml(mut safe, f)
+            let _ = o.put(0, o.spot(0, "latin", RUN_ORDER), "<a:latin typeface=\"$safe\"/>")
+            let _ = o.put(0, o.spot(0, "cs", RUN_ORDER), "<a:cs typeface=\"$safe\"/>")
+        }
+        .Link(id) => {
+            o.cut_all(0, ["hlinkClick"])
+            if id != "" { let _ = o.put(0, o.spot(0, "hlinkClick", RUN_ORDER), "<a:hlinkClick xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"$id\"/>") }
+        }
+        .Plain => {
+            let keep = if o.kid(0, "hlinkClick") is .Some(k) { o.xml(k) } else { "" }
+            let lang = o.attr(0, "lang")
+            o = Wood.from("<a:rPr/>")
+            if lang != "" { o.set(0, "lang", lang) }
+            if keep != "" { let _ = o.add(0, keep) }
+        }
+    }
+    o
+}
+
+/// Changes how the letters between two places look, and paragraphs that are wholly inside.
+pub fn Prose.dress(mut q: Prose, a: Mark1, b: Mark1, how: Dress) {
+    let (a, b) = if b.before(a) { (b, a) } else { (a, b) }
+    let map: Vec<(u32, u32)> = []
+    for p in a.p..b.p + 1 {
+        let n = q.p[p].l.len()
+        let (from, to) = (if p == a.p { a.i } else { 0 }, if p == b.p { b.i } else { n })
+        for i in from..to + 1 {
+            if i == to && !(to == n && from == 0) { break }
+            let was = if i == to { q.p[p].end } else { q.p[p].l[i].1 }
+            let now: u32 = 0xFFFFFFFF
+            for m in map { if m.0 == was { now = m.1 } }
+            if now == 0xFFFFFFFF {
+                let t = q.looks[was.to_u64()].dressed(how)
+                now = q.look(move t)
+                map.push((was, now))
+            }
+            if i == to { q.p[p].end = now } else { q.p[p].l[i] = (q.p[p].l[i].0, now) }
+        }
+    }
+}
+
+/// The look `n` changed, for what is typed next.
+pub fn Prose.look_with(mut q: Prose, n: u32, how: Dress) -> u32 {
+    let t = q.looks[n.to_u64()].dressed(how)
+    q.look(move t)
+}
+
+// ---- How it looks ----------------------------------------------------------------------------
+
+/// How letters look, worked out.
+@derive(Copy)
+pub struct Tone { face: u64 = 0, size: f64 = 18.0, colour: u32 = 0, alpha: f64 = 1.0, under: bool = false, strike: bool = false, base: f64 = 0.0, caps: u8 = 0, gap: f64 = 0.0, hi: u32 = NO_COLOR, link: bool = false, bold: bool = false, italic: bool = false }
+
+/// Where the looks of a text come from, the strongest first: a leaf and its list of nine levels.
+pub struct Style1 { from: Vec<(u64, u32)>, ink: Option<u32> = .None, strong: bool = false, face: str = "" }
+
+/// The tag of a level in each source.
+pub fn Deck.level(d: Deck, s: Style1, lvl: i64) -> Vec<(u64, u32)> {
+    let n = std.num.clamp(lvl, 0, 8) + 1
+    let o: Vec<(u64, u32)> = []
+    for q in s.from { if d.cards[q.0].t.kid(q.1, "lvl${n}pPr") is .Some(k) { o.push((q.0, k)) } }
+    for q in s.from { if d.cards[q.0].t.kid(q.1, "defPPr") is .Some(k) { o.push((q.0, k)) } }
+    o
+}
+priv fn Deck.para_says(d: Deck, own: Wood, l: [(u64, u32)], name: str) -> str {
+    let s = own.attr(0, name)
+    if s != "" { return s }
+    for q in l {
+        let s = d.cards[q.0].t.attr(q.1, name)
+        if s != "" { return s }
+    }
+    ""
+}
+priv fn Deck.run_says(d: Deck, own: Wood, l: [(u64, u32)], name: str) -> str {
+    let s = own.attr(0, name)
+    if s != "" { return s }
+    for q in l {
+        let s = d.cards[q.0].t.attr_at(q.1, "defRPr", name)
+        if s != "" { return s }
+    }
+    ""
+}
+
+/// Works out a look on a level.
+pub fn Deck.tone(d: Deck, mut fonts: Fonts, own: Wood, l: [(u64, u32)], s: Style1, q: Tints) -> Tone needs { Measure } {
+    let t = Tone {}
+    let sz = d.run_says(own, l, "sz")
+    if sz != "" { t.size = std.f64.clamp((whole_of(sz) ?? 1800).to_f64() / 100.0, 1.0, 4000.0) }
+    let on = d.run_says(own, l, "b")
+    t.bold = on == "1" || on == "true" || (on == "" && s.strong)
+    let on = d.run_says(own, l, "i")
+    t.italic = on == "1" || on == "true"
+    let u = d.run_says(own, l, "u")
+    t.under = u != "" && u != "none"
+    let k = d.run_says(own, l, "strike")
+    t.strike = k != "" && k != "noStrike"
+    let b = d.run_says(own, l, "baseline")
+    if b != "" { t.base = (whole_of(b) ?? 0).to_f64() / 100000.0 }
+    t.caps = match d.run_says(own, l, "cap") { "all" => 1, "small" => 2, _ => 0 }
+    let g = d.run_says(own, l, "spc")
+    if g != "" { t.gap = (whole_of(g) ?? 0).to_f64() / 100.0 }
+    let name = ""
+    if own.kid(0, "latin") is .Some(k) { name = own.attr(k, "typeface") }
+    if name == "" { name = s.face.clone() }
+    for z in l { if name == "" { name = d.cards[z.0].t.attr_at(z.1, "defRPr/latin", "typeface") } }
+    t.face = fonts.face(q.font(name), (if t.bold { BOLD } else { 0 }) | (if t.italic { ITALIC } else { 0 }))
+    // The colour: its own, the shape's style, or the level's.
+    let got: Option<(u32, f64)> = .None
+    if own.kid(0, "solidFill") is .Some(k) { got = own.colour_in(k, q, 0) } else if own.kid(0, "gradFill") is .Some(k) { if own.kid(k, "gsLst") is .Some(e) { if own.tags(e).len() > 0 { got = own.colour_in(own.tags(e)[0], q, 0) } } }
+    if own.kid(0, "hlinkClick") is .Some(_) {
+        t.link = true
+        t.under = true
+        if got is .None { got = .Some((q.named("hlink"), 1.0)) }
+    }
+    if got is .None { if s.ink is .Some(c) { got = .Some((c, 1.0)) } }
+    for z in l { if got is .None { if d.cards[z.0].t.at(z.1, "defRPr/solidFill") is .Some(k) { got = d.cards[z.0].t.colour_in(k, q, 0) } } }
+    let (c, a) = got ?? (q.named("tx1"), 1.0f64)
+    t.colour = c
+    t.alpha = a
+    if own.kid(0, "highlight") is .Some(k) { if own.colour_in(k, q, 0) is .Some(v) { t.hi = v.0 } }
+    t
+}
+
+/// How a paragraph is set.
+@derive(Copy)
+pub struct Stand { align: u8 = 0, left: f64 = 0.0, right: f64 = 0.0, first: f64 = 0.0, line: f64 = 1.0, line_pt: f64 = 0.0, before: f64 = 0.0, before_pt: f64 = 0.0, after: f64 = 0.0, after_pt: f64 = 0.0, lvl: i64 = 0 }
+
+/// A share of a line or points, whichever the tag gives.
+priv fn Wood.space(t: Wood, k: u32) -> (f64, f64) {
+    if t.kid(k, "spcPct") is .Some(e) {
+        let s = t.attr(e, "val")
+        let v = (whole_of(s) ?? 100000).to_f64()
+        return (if s.ends_with("%") { v / 100.0 } else { v / 100000.0 }, 0.0)
+    }
+    if t.kid(k, "spcPts") is .Some(e) { return (0.0, t.num(e, "val", 0).to_f64() / 100.0) }
+    (0.0, 0.0)
+}
+priv fn Deck.para_space(d: Deck, own: Wood, l: [(u64, u32)], name: str) -> Option<(f64, f64)> {
+    if own.kid(0, name) is .Some(k) { return .Some(own.space(k)) }
+    for q in l { if d.cards[q.0].t.kid(q.1, name) is .Some(k) { return .Some(d.cards[q.0].t.space(k)) } }
+    .None
+}
+pub fn Deck.stand(d: Deck, own: Wood, l: [(u64, u32)]) -> Stand {
+    let s = Stand { lvl: own.num(0, "lvl", 0) }
+    s.align = match d.para_says(own, l, "algn") { "ctr" => 1, "r" => 2, "just" | "dist" | "justLow" => 3, _ => 0 }
+    s.left = (whole_of(d.para_says(own, l, "marL")) ?? 0).to_f64() / EMU
+    s.right = (whole_of(d.para_says(own, l, "marR")) ?? 0).to_f64() / EMU
+    s.first = (whole_of(d.para_says(own, l, "indent")) ?? 0).to_f64() / EMU
+    let v = d.para_space(own, l, "lnSpc") ?? (1.0f64, 0.0f64)
+    s.line = v.0
+    s.line_pt = v.1
+    let v = d.para_space(own, l, "spcBef") ?? (0.0f64, 0.0f64)
+    s.before = v.0
+    s.before_pt = v.1
+    let v = d.para_space(own, l, "spcAft") ?? (0.0f64, 0.0f64)
+    s.after = v.0
+    s.after_pt = v.1
+    s
+}
+
+/// The mark before a paragraph: its text and font, or numbers of a kind from a start.
+pub enum Dot { None, Mark { s: str, face: str }, Count { kind: str, from: i64 } }
+
+pub fn Deck.dot(d: Deck, own: Wood, l: [(u64, u32)]) -> Dot {
+    let face = ""
+    for i in 0..l.len() + 1 {
+        let t = if i == 0 { own } else { d.cards[l[i - 1].0].t }
+        let at = if i == 0 { 0u32 } else { l[i - 1].1 }
+        if face == "" { face = t.attr_at(at, "buFont", "typeface") }
+        if t.kid(at, "buNone") is .Some(_) { return .None }
+        if t.kid(at, "buChar") is .Some(k) { return .Mark { s: t.attr(k, "char"), face } }
+        if t.kid(at, "buAutoNum") is .Some(k) { return .Count { kind: t.attr(k, "type"), from: t.num(k, "startAt", 1) } }
+        if t.kid(at, "buBlip") is .Some(_) { return .Mark { s: "•", face: "Arial" } }
+    }
+    .None
+}
+/// The colour and size share of the mark, when set.
+priv fn Deck.dot_look(d: Deck, own: Wood, l: [(u64, u32)], q: Tints) -> (Option<u32>, f64) {
+    let (c, k): (Option<u32>, f64) = (.None, 1.0)
+    let sized = false
+    for i in 0..l.len() + 1 {
+        let t = if i == 0 { own } else { d.cards[l[i - 1].0].t }
+        let at = if i == 0 { 0u32 } else { l[i - 1].1 }
+        if c is .None { if t.kid(at, "buClr") is .Some(e) { if t.colour_in(e, q, 0) is .Some(v) { c = .Some(v.0) } } }
+        if !sized { if t.kid(at, "buSzPct") is .Some(e) {
+            k = t.num(e, "val", 100000).to_f64() / 100000.0
+            sized = true
+        } }
+    }
+    (c, k)
+}
+
+pub fn count_name(kind: str, n: i64) -> str {
+    let s = "$n"
+    if kind.starts_with("alpha") {
+        let k = std.num.max(n - 1, 0)
+        let c = (k % 26).to_u16() + (if kind.starts_with("alphaUc") { 65 } else { 97 })
+        let u: Vec<u16> = []
+        for _ in 0..std.num.min(k / 26 + 1, 20) { u.push(c) }
+        s = from16(u)
+    } else if kind.starts_with("roman") {
+        s = ""
+        let v = std.num.clamp(n, 0, 3999)
+        for r in [(1000i64, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] { while v >= r.0 {
+            s.push(r.1)
+            v -= r.0
+        } }
+        if kind.starts_with("romanUc") {
+            let u = to16(s)
+            for i in 0..u.len() { u[i] -= 32 }
+            s = from16(u)
+        }
+    }
+    if kind.ends_with("ParenBoth") { "($s)" } else if kind.ends_with("ParenR") { "$s)" } else if kind.ends_with("Period") { "$s." } else if kind.ends_with("Minus") { "- $s -" } else { s }
+}
+
+// ---- Laying out ------------------------------------------------------------------------------
+
+/// A line: its paragraph, letters, where each begins, and its height around the foot of the letters.
+pub struct Line1 { p: u64, from: u64, to: u64, xs: Vec<f64>, foot: f64, top: f64, high: f64, more: f64 = 0.0 }
+
+pub struct Flowed {
+    rows: Vec<Line1>
+    tones: Vec<Tone>
+    /// The place in `tones` for each look and level: `(look, level, tone)`.
+    of: Vec<(u32, i64, u32)>
+    /// Marks before paragraphs: place, text, tone.
+    marks: Vec<(f64, f64, str, u32)>
+    high: f64 = 0.0
+    wide: f64 = 0.0
+}
+
+pub fn Flowed.tone_no(f: Flowed, look: u32, lvl: i64) -> u64 {
+    for q in f.of { if q.0 == look && q.1 == lvl { return q.2.to_u64() } }
+    0
+}
+
+/// Letters that show in capitals, and how much smaller.
+pub fn shown_as(c: u32, caps: u8) -> (u32, f64) {
+    if caps == 0 { return (c, 1.0) }
+    let up = if c >= 'a' && c <= 'z' || (c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F) { c - 32 } else { c }
+    (up, if caps == 2 && up != c { 0.8 } else { 1.0 })
+}
+
+/// What a field shows; `no` is the number of the slide.
+pub fn Prose.field_text(q: Prose, c: u32, no: u64) -> str {
+    let f = q.fields[(c - FIELD0).to_u64()]
+    if f.attr(0, "type") == "slidenum" { return "$no" }
+    if f.kid(0, "t") is .Some(k) { f.text(k) } else { "" }
+}
+
+/// Lays text out in lines `wide` points long, letters `k` times their size and lines `tight` closer.
+pub fn Deck.flow(d: Deck, mut fonts: Fonts, q: Prose, s: Style1, tints: Tints, wide: f64, k: f64, tight: f64, no: u64) -> Flowed needs { Measure } {
+    let o = Flowed { rows: [], tones: [], of: [], marks: [] }
+    let y = 0.0f64
+    let counts: Vec<i64> = Vec.filled(9, 0)
+    let kinds: Vec<str> = ["", "", "", "", "", "", "", "", ""]
+    let gone = 0.0f64
+    for p in 0..q.p.len() {
+        let v = q.p[p]
+        let lvl = std.num.clamp(v.set.num(0, "lvl", 0), 0, 8)
+        let src = d.level(s, lvl)
+        let st = d.stand(v.set, src)
+        let mine: Vec<u32> = []
+        for i in 0..v.l.len() + 1 {
+            let look = if i < v.l.len() { v.l[i].1 } else if v.l.len() > 0 { v.l[v.l.len() - 1].1 } else { v.end }
+            if mine.len() > 0 && i < v.l.len() && v.l[i - 1].1 == look {
+                mine.push(mine[i - 1])
+                continue
+            }
+            let at: u32 = 0xFFFFFFFF
+            for z in o.of { if z.0 == look && z.1 == lvl { at = z.2 } }
+            if at == 0xFFFFFFFF {
+                let t = d.tone(mut fonts, q.looks[look.to_u64()], src, s, tints)
+                t.size *= k
+                o.tones.push(t)
+                at = o.tones.len().to_u32() - 1
+                o.of.push((look, lvl, at))
+            }
+            mine.push(at)
+        }
+        // The mark in front.
+        let first = o.tones[mine[0].to_u64()]
+        let size0 = first.size
+        let mark = ""
+        let mark_face = ""
+        let mut_kind = ""
+        if v.l.len() > 0 { match d.dot(v.set, src) {
+            .None => {}
+            .Mark { s, face } => {
+                mark = s.clone()
+                mark_face = face.clone()
+            }
+            .Count { kind, from } => {
+                let g = lvl.to_u64()
+                counts[g] = if kinds[g] == kind { counts[g] + 1 } else { from }
+                mut_kind = kind.clone()
+                mark = count_name(kind, counts[g])
+            }
+        } }
+        if v.l.len() > 0 || p + 1 == q.p.len() {
+            kinds[lvl.to_u64()] = move mut_kind
+            for g in lvl.to_u64() + 1..9 { kinds[g] = "" }
+        }
+        let shift = 0.0f64
+        if p > 0 { shift = std.f64.max(gone, st.before * size0 * 1.2 + st.before_pt * k) }
+        y += shift
+        gone = st.after * size0 * 1.2 + st.after_pt * k
+        // Lines.
+        let from: u64 = 0
+        let begin = true
+        loop {
+            let left = st.left + (if begin { if mark != "" { std.f64.max(st.first, -st.left) } else { st.first } } else { 0.0 })
+            let x = left
+            if begin && mark != "" {
+                let (ink, share) = d.dot_look(v.set, src, tints)
+                let t = first
+                t.size *= share
+                t.under = false
+                t.strike = false
+                t.base = 0.0
+                if ink is .Some(c) { t.colour = c }
+                let m = ""
+                if mark_face != "" && !mark_face.starts_with("+") {
+                    let f = low_case(mark_face)
+                    if f.contains("wingdings") || f == "symbol" || f.contains("webdings") {
+                        let u: Vec<u16> = []
+                        for c in scalars(mark) { push_scalar16(mut u, [0x2022u32, 0x25CB, 0x25AA, 0x2013, 0x2713, 0x27A4][bullet_mark(if c < 256 { c + 0xF000 } else { c }).to_u64()]) }
+                        m = from16(u)
+                        t.face = fonts.face("Arial", 0)
+                    } else { t.face = fonts.face(mark_face, 0) }
+                }
+                if m == "" { m = mark.clone() }
+                o.tones.push(t)
+                let w = fonts.wide(t.face, t.size, m)
+                o.marks.push((x, y, move m, o.tones.len().to_u32() - 1))
+                // Text starts at the indent, or after a mark that is too wide for it.
+                x = if st.left > x + w { st.left } else { x + w + size0 * 0.3 }
+            }
+            let room = std.f64.max(wide - st.right, 1.0)
+            let xs: Vec<f64> = [x]
+            let i = from
+            let good: Option<u64> = .None
+            let hard = false
+            while i < v.l.len() {
+                let c = v.l[i].0
+                let t = o.tones[mine[i].to_u64()]
+                if c == SOFT {
+                    i += 1
+                    xs.push(x)
+                    hard = true
+                    break
+                }
+                let w = 0.0f64
+                let small = if t.base != 0.0 { 0.66 } else { 1.0 }
+                if c == 9 {
+                    let next = (std.f64.floor(x / 72.0 + 0.001) + 1.0) * 72.0
+                    if v.set.kid(0, "tabLst") is .Some(e) { for z in v.set.tags(e) {
+                        let at = v.set.num(z, "pos", 0).to_f64() / EMU
+                        if at > x + 0.1 {
+                            next = at
+                            break
+                        }
+                    } }
+                    if x < st.left - 0.1 && st.first < 0.0 { next = std.f64.min(next, st.left) }
+                    w = next - x
+                } else if c >= FIELD0 { w = fonts.wide(t.face, t.size * small, q.field_text(c, no)) } else {
+                    let (u, z) = shown_as(c, t.caps)
+                    w = fonts.advance(t.face, u) * t.size * z * small + t.gap
+                }
+                if x + w > room + 0.01 && c != 32 && i > from {
+                    // The line breaks after the last space, or here when there is none.
+                    if good is .Some(g) {
+                        i = g
+                        xs.truncate(i - from + 1)
+                    }
+                    break
+                }
+                x += w
+                i += 1
+                xs.push(x)
+                if c == 32 || c == 9 || (c == '-' && i > from + 1) || c == 0x2013 || c == 0x2014 || (c >= 0x2E80 && c < 0xFE00) { good = .Some(i) }
+            }
+            // The tallest letters decide the height.
+            let (up, down) = (0.0f64, 0.0f64)
+            for j in from..std.num.max(i, from + 1) {
+                let t = o.tones[mine[j].to_u64()]
+                if j > from && mine[j] == mine[j - 1] { continue }
+                let (a, b) = fonts.vertical(t.face)
+                up = std.f64.max(up, a * t.size)
+                down = std.f64.max(down, b * t.size)
+            }
+            let full = up + down
+            let high = if st.line_pt > 0.0 { st.line_pt * k } else { full * std.f64.max(st.line - tight, 0.1) }
+            let foot = y + (if st.line_pt > 0.0 { high - down * high / std.f64.max(full, 0.1) } else { high - down * std.f64.min(st.line - tight, 1.0) })
+            for m in 0..o.marks.len() { if begin && m + 1 == o.marks.len() && mark != "" { o.marks[m].1 = foot } }
+            // Spaces at the end do not count for the place of the line.
+            let e = i
+            while e > from && (v.l[e - 1].0 == 32 || v.l[e - 1].0 == SOFT) { e -= 1 }
+            let free = room - xs[e - from]
+            let dx = 0.0f64
+            if st.align == 1 { dx = free / 2.0 } else if st.align == 2 { dx = free } else if st.align == 3 && i < v.l.len() && !hard && free > 0.0 {
+                let n: u64 = 0
+                for j in from..e { if v.l[j].0 == 32 { n += 1 } }
+                if n > 0 {
+                    let more = free / n.to_f64()
+                    let sum = 0.0f64
+                    for j in from..i {
+                        if j < e && v.l[j].0 == 32 { sum += more }
+                        xs[j - from + 1] = xs[j - from + 1] + sum
+                    }
+                }
+            }
+            if dx != 0.0 {
+                for j in 0..xs.len() { xs[j] = xs[j] + dx }
+                if begin && mark != "" { o.marks[o.marks.len() - 1].0 = o.marks[o.marks.len() - 1].0 + dx }
+            }
+            o.wide = std.f64.max(o.wide, xs[e - from] - dx + st.right)
+            o.rows.push(Line1 { p, from, to: i, xs: move xs, foot, top: y, high })
+            y += high
+            begin = false
+            from = i
+            if i >= v.l.len() && !hard { break }
+        }
+    }
+    o.high = y
+    o
+}
+
+/// The line a place is on, and where on it.
+pub fn Flowed.find(f: Flowed, s: Mark1) -> (u64, f64) {
+    for i in 0..f.rows.len() {
+        let r = f.rows[i]
+        if r.p == s.p && s.i >= r.from && (s.i < r.to || i + 1 == f.rows.len() || f.rows[i + 1].p != r.p) { return (i, r.xs[std.num.min(s.i - r.from, r.xs.len() - 1)]) }
+    }
+    (0, 0.0)
+}
+/// The place nearest to a point.
+pub fn Flowed.hit(f: Flowed, q: Prose, x: f64, y: f64) -> Mark1 {
+    let n = f.rows.len()
+    if n == 0 { return Mark1 {} }
+    let i: u64 = 0
+    while i + 1 < n && f.rows[i].top + f.rows[i].high <= y { i += 1 }
+    // With columns the nearest line may stand beside.
+    let best = 1000000000.0f64
+    for j in 0..n {
+        let r = f.rows[j]
+        if y < r.top - 0.01 || y >= r.top + r.high { continue }
+        let gap = std.f64.max(std.f64.max(r.xs[0] - x, x - r.xs[r.xs.len() - 1]), 0.0)
+        if gap < best {
+            best = gap
+            i = j
+        }
+    }
+    let r = f.rows[i]
+    let k: u64 = 0
+    while k + 1 < r.xs.len() && (r.xs[k] + r.xs[k + 1]) / 2.0 < x { k += 1 }
+    // Behind the last letter of a line that goes on is the start of the next one.
+    if r.from + k >= r.to && k > 0 && i + 1 < n && f.rows[i + 1].p == r.p { k -= 1 }
+    q.held(Mark1 { p: r.p, i: r.from + k })
+}

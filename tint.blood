@@ -1,0 +1,267 @@
+/// Colours, fills and fonts of presentations: the theme, and what shapes say in its terms.
+namespace writer
+
+/// The colours and fonts a slide's names stand for.
+pub struct Tints {
+    base: Vec<u32>
+    map: Vec<(str, str)>
+    major: str = "Calibri"
+    minor: str = "Calibri"
+    theme: u64 = 0
+}
+
+pub const TINT_NAMES: [str; 12] = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+
+/// How a shape is filled.
+pub struct Dye {
+    /// 0 nothing, 1 plain, 2 colours along a line, 3 colours from the middle out, 4 a picture
+    kind: u32 = 0
+    colour: u32 = 0
+    alpha: f64 = 1.0
+    stops: Vec<(f64, u32, f64)> = []
+    angle: f64 = 0.0
+    part: str = ""
+    tile: bool = false
+    crop: Rect4 = Rect4 {}
+}
+/// Parts cut off a picture, from 0 to 1.
+@derive(Copy, Eq)
+pub struct Rect4 { l: f64 = 0.0, t: f64 = 0.0, r: f64 = 0.0, b: f64 = 0.0 }
+
+/// Six hexadecimal digits.
+pub fn hex_colour(s: str) -> Option<u32> {
+    if s.len() != 6 { return .None }
+    let v = std.num.parse_u64_radix(s, 16) catch { _ => return .None }
+    .Some(v.to_u32())
+}
+pub fn colour_hex(c: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let o: Vec<u16> = []
+    for k in 0..6u32 { o.push(digits.byte(((c >> (20 - k * 4)) & 15).to_u64()).to_u16()) }
+    from16(o)
+}
+
+/// What the slide's own names for colours and fonts mean.
+pub fn Deck.tints(d: Deck, i: u64) -> Tints {
+    let q = Tints { base: [0, 0xFFFFFF, 0x44546A, 0xE7E6E6, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72], map: [] }
+    let l = if d.cards[i].t.is(0, "sld") { d.cards[i].on } else { i }
+    let m = if d.cards[l].t.is(0, "sldLayout") { d.cards[l].on } else { l }
+    let h = d.cards[m].on
+    if d.cards[h].t.is(0, "theme") {
+        q.theme = h
+        let t = d.cards[h].t
+        if t.at(0, "themeElements/clrScheme") is .Some(s) {
+            for k in 0..12u64 { if t.kid(s, TINT_NAMES[k]) is .Some(e) { if t.colour_in(e, q, 0) is .Some(c) { q.base[k] = c.0 } } }
+        }
+        let a = t.attr_at(0, "themeElements/fontScheme/majorFont/latin", "typeface")
+        let b = t.attr_at(0, "themeElements/fontScheme/minorFont/latin", "typeface")
+        if a != "" { q.major = move a }
+        if b != "" { q.minor = move b }
+    }
+    if d.cards[m].t.kid(0, "clrMap") is .Some(k) { for a in d.cards[m].t.n[k.to_u64()].attrs { q.map.push((a.0.clone(), a.1.clone())) } }
+    for j in [l, i] {
+        if d.cards[j].t.at(0, "clrMapOvr/overrideClrMapping") is .Some(k) {
+            q.map = []
+            for a in d.cards[j].t.n[k.to_u64()].attrs { q.map.push((a.0.clone(), a.1.clone())) }
+        }
+    }
+    q
+}
+
+pub fn Tints.named(q: Tints, name: str) -> u32 {
+    let s = name.clone()
+    for m in q.map { if m.0 == name {
+        s = m.1.clone()
+        break
+    } }
+    if s == "tx1" { s = "dk1" } else if s == "bg1" { s = "lt1" } else if s == "tx2" { s = "dk2" } else if s == "bg2" { s = "lt2" }
+    for k in 0..12u64 { if TINT_NAMES[k] == s { return q.base[k] } }
+    0
+}
+
+/// A font name, with the theme's own names worked out.
+pub fn Tints.font(q: Tints, s: str) -> str {
+    if s.starts_with("+mj") { return q.major.clone() }
+    if s.starts_with("+mn") || s == "" { return q.minor.clone() }
+    s.clone()
+}
+
+priv fn preset_colour(s: str) -> u32 {
+    match s {
+        "white" => 0xFFFFFF, "red" => 0xFF0000, "green" => 0x008000, "blue" => 0x0000FF, "yellow" => 0xFFFF00, "cyan" | "aqua" => 0x00FFFF, "magenta" | "fuchsia" => 0xFF00FF
+        "gray" | "grey" => 0x808080, "ltGray" | "lightGray" => 0xD3D3D3, "dkGray" | "darkGray" => 0xA9A9A9, "silver" => 0xC0C0C0, "orange" => 0xFFA500, "purple" => 0x800080, "navy" => 0x000080
+        "teal" => 0x008080, "maroon" => 0x800000, "olive" => 0x808000, "lime" => 0x00FF00, "brown" => 0xA52A2A, "pink" => 0xFFC0CB, "gold" => 0xFFD700, "beige" => 0xF5F5DC, "ivory" => 0xFFFFF0
+        "dkBlue" | "darkBlue" => 0x00008B, "dkRed" | "darkRed" => 0x8B0000, "dkGreen" | "darkGreen" => 0x006400, "ltBlue" | "lightBlue" => 0xADD8E6, "ltGreen" | "lightGreen" => 0x90EE90
+        "whiteSmoke" => 0xF5F5F5, "gainsboro" => 0xDCDCDC, "dimGray" => 0x696969, "tomato" => 0xFF6347, "coral" => 0xFF7F50, "salmon" => 0xFA8072, "steelBlue" => 0x4682B4, "royalBlue" => 0x4169E1, "skyBlue" => 0x87CEEB
+        _ => 0
+    }
+}
+
+pub fn to_hsl(c: u32) -> (f64, f64, f64) {
+    let (r, g, b) = ((c >> 16 & 255).to_f64() / 255.0, (c >> 8 & 255).to_f64() / 255.0, (c & 255).to_f64() / 255.0)
+    let (hi, lo) = (std.f64.max(r, std.f64.max(g, b)), std.f64.min(r, std.f64.min(g, b)))
+    let l = (hi + lo) / 2.0
+    let d = hi - lo
+    if d < 0.00001 { return (0.0, 0.0, l) }
+    let s = if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h = if hi == r { (g - b) / d + (if g < b { 6.0 } else { 0.0 }) } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    (h / 6.0, s, l)
+}
+pub fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
+    let (s, l) = (std.f64.clamp(s, 0.0, 1.0), std.f64.clamp(l, 0.0, 1.0))
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s }
+    let p = 2.0 * l - q
+    let o: u32 = 0
+    for k in [1.0f64 / 3.0, 0.0f64, -1.0f64 / 3.0] {
+        let t = h + k
+        t -= std.f64.floor(t)
+        let v = if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t } else if t < 0.5 { q } else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 } else { p }
+        o = o << 8 | (std.f64.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    }
+    o
+}
+/// Changes the three parts of a colour as light, not as numbers.
+priv fn in_light(c: u32, by: f64, add: f64) -> u32 {
+    let o: u32 = 0
+    for k in [16u32, 8, 0] {
+        let v = (c >> k & 255).to_f64() / 255.0
+        let l = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) }
+        l = std.f64.clamp(l * by + add, 0.0, 1.0)
+        let w = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.pow(1.0 / 2.4) - 0.055 }
+        o = o << 8 | (std.f64.clamp(w, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    }
+    o
+}
+
+/// The colour given inside a tag, and how much it covers. `ph` is what "phClr" stands for.
+pub fn Wood.colour_in(t: Wood, i: u32, q: Tints, ph: u32) -> Option<(u32, f64)> {
+    for k in t.tags(i) {
+        let c: u32 = 0
+        match t.name(k) {
+            "srgbClr" => { c = hex_colour(t.attr(k, "val")) ?? 0 }
+            "schemeClr" => {
+                let s = t.attr(k, "val")
+                c = if s == "phClr" { ph } else { q.named(s) }
+            }
+            "sysClr" => { c = hex_colour(t.attr(k, "lastClr")) ?? (if t.attr(k, "val") == "window" { 0xFFFFFF } else { 0 }) }
+            "prstClr" => { c = preset_colour(t.attr(k, "val")) }
+            "scrgbClr" => { for n in ["r", "g", "b"] { c = c << 8 | std.num.clamp(t.num(k, n, 0) * 255 / 100000, 0, 255).to_u32() }
+                c = in_light_back(c)
+            }
+            "hslClr" => { c = from_hsl(t.num(k, "hue", 0).to_f64() / 21600000.0, t.num(k, "sat", 0).to_f64() / 100000.0, t.num(k, "lum", 0).to_f64() / 100000.0) }
+            _ => continue
+        }
+        let alpha = 1.0f64
+        for m in t.tags(k) {
+            let v = t.num(m, "val", 100000).to_f64() / 100000.0
+            let (h, s, l) = to_hsl(c)
+            match t.name(m) {
+                "alpha" => { alpha = std.f64.clamp(v, 0.0, 1.0) }
+                "lumMod" => { c = from_hsl(h, s, l * v) }
+                "lumOff" => { c = from_hsl(h, s, l + v) }
+                "lum" => { c = from_hsl(h, s, v) }
+                "satMod" => { c = from_hsl(h, s * v, l) }
+                "satOff" => { c = from_hsl(h, s + v, l) }
+                "hueMod" => { c = from_hsl(h * v, s, l) }
+                "hueOff" => { c = from_hsl(h + t.num(m, "val", 0).to_f64() / 21600000.0, s, l) }
+                "tint" => { c = in_light(c, v, 1.0 - v) }
+                "shade" => { c = in_light(c, v, 0.0) }
+                "inv" => { c = 0xFFFFFF ^ c }
+                "gray" => {
+                    let g = ((c >> 16 & 255) * 30 + (c >> 8 & 255) * 59 + (c & 255) * 11) / 100
+                    c = g << 16 | g << 8 | g
+                }
+                _ => {}
+            }
+        }
+        return .Some((c, alpha))
+    }
+    .None
+}
+priv fn in_light_back(c: u32) -> u32 {
+    let o: u32 = 0
+    for k in [16u32, 8, 0] {
+        let l = (c >> k & 255).to_f64() / 255.0
+        o = o << 8 | (std.f64.clamp(if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.pow(1.0 / 2.4) - 0.055 }, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    }
+    o
+}
+
+pub const DYES: [str; 6] = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"]
+
+/// The fill given inside tag `i` of leaf `c`, or `None` when it says nothing about one.
+pub fn Deck.dye(d: Deck, c: u64, i: u32, q: Tints, ph: u32) -> Option<Dye> {
+    for k in d.cards[c].t.tags(i) { if d.dye_of(c, k, q, ph) is .Some(o) { return .Some(o) } }
+    .None
+}
+pub fn Deck.dye_of(d: Deck, c: u64, k: u32, q: Tints, ph: u32) -> Option<Dye> {
+    let t = d.cards[c].t
+    match t.name(k) {
+        "noFill" => .Some(Dye {})
+        "solidFill" => {
+            let (v, a) = t.colour_in(k, q, ph) ?? (0u32, 0.0f64)
+            .Some(Dye { kind: 1, colour: v, alpha: a })
+        }
+        "gradFill" => {
+            let o = Dye { kind: 2 }
+            if t.kid(k, "gsLst") is .Some(l) { for g in t.tags(l) {
+                let (v, a) = t.colour_in(g, q, ph) ?? (0u32, 1.0f64)
+                let at = std.f64.clamp(t.num(g, "pos", 0).to_f64() / 100000.0, 0.0, 1.0)
+                let n = o.stops.len()
+                while n > 0 && o.stops[n - 1].0 > at { n -= 1 }
+                let _ = splice<(f64, u32, f64)>(mut o.stops, n, 0, [(at, v, a)])
+            } }
+            if o.stops.len() == 0 { return .Some(Dye {}) }
+            if t.kid(k, "path") is .Some(_) { o.kind = 3 } else { o.angle = t.num_at(k, "lin", "ang", 0).to_f64() / 60000.0 }
+            o.colour = o.stops[0].1
+            .Some(move o)
+        }
+        "pattFill" => {
+            // Patterns are shown as the mix of their two colours.
+            let f = if t.kid(k, "fgClr") is .Some(e) { t.colour_in(e, q, ph) ?? (0u32, 1.0f64) } else { (0u32, 1.0f64) }
+            let b = if t.kid(k, "bgClr") is .Some(e) { t.colour_in(e, q, ph) ?? (0xFFFFFFu32, 1.0f64) } else { (0xFFFFFFu32, 1.0f64) }
+            let s = t.attr(k, "prst")
+            let part = if s.starts_with("pct") { std.num.clamp(whole_of(s[3..]) ?? 50, 0, 100).to_u32() * 256 / 100 } else if s.starts_with("lt") { 64 } else if s.starts_with("dk") { 170 } else { 110 }
+            .Some(Dye { kind: 1, colour: mix(b.0, f.0, part) })
+        }
+        "blipFill" => {
+            let o = Dye { kind: 4 }
+            if t.kid(k, "blip") is .Some(b) {
+                o.part = d.cards[c].to(t.attr(b, "embed")) ?? ""
+                if t.kid(b, "alphaModFix") is .Some(e) { o.alpha = t.num(e, "amt", 100000).to_f64() / 100000.0 }
+            }
+            if t.kid(k, "srcRect") is .Some(e) { o.crop = t.edges(e) }
+            if t.kid(k, "tile") is .Some(_) { o.tile = true }
+            .Some(move o)
+        }
+        _ => .None
+    }
+}
+pub fn Wood.edges(t: Wood, e: u32) -> Rect4 { Rect4 { l: t.num(e, "l", 0).to_f64() / 100000.0, t: t.num(e, "t", 0).to_f64() / 100000.0, r: t.num(e, "r", 0).to_f64() / 100000.0, b: t.num(e, "b", 0).to_f64() / 100000.0 } }
+
+/// A fill of the theme: `idx` counts from 1, and from 1001 for backgrounds.
+pub fn Deck.theme_dye(d: Deck, q: Tints, idx: i64, ph: u32) -> Option<Dye> {
+    if idx <= 0 || idx == 1000 { return .Some(Dye {}) }
+    let t = d.cards[q.theme].t
+    let .Some(l) = t.at(0, if idx > 1000 { "themeElements/fmtScheme/bgFillStyleLst" } else { "themeElements/fmtScheme/fillStyleLst" }) else { return .Some(Dye { kind: 1, colour: ph }) }
+    let k = t.tags(l)
+    let n = (if idx > 1000 { idx - 1001 } else { idx - 1 }).to_u64()
+    if n >= k.len() { return .Some(Dye { kind: 1, colour: ph }) }
+    d.dye_of(q.theme, k[n], q, ph)
+}
+
+/// The colours of a gradient at 256 steps, how much is seen through in the top byte.
+pub fn Dye.steps(o: Dye) -> Vec<u32> {
+    let l: Vec<u32> = []
+    let k: u64 = 0
+    let n = o.stops.len()
+    for i in 0..256u32 {
+        let at = i.to_f64() / 255.0
+        while k + 1 < n && o.stops[k + 1].0 < at { k += 1 }
+        let (a, b) = (o.stops[k], o.stops[std.num.min(k + 1, n - 1)])
+        let f = if at <= a.0 || b.0 <= a.0 { 0.0 } else { std.f64.min((at - a.0) / (b.0 - a.0), 1.0) }
+        let see = 1.0 - (a.2 + (b.2 - a.2) * f) * o.alpha
+        l.push((std.f64.clamp(see, 0.0, 1.0) * 255.0 + 0.5).to_u32() << 24 | mix(a.1, b.1, (f * 256.0).to_u32()))
+    }
+    l
+}

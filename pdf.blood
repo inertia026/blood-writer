@@ -26,6 +26,9 @@ pub struct Pdf {
     ink: u32 = 0xFFFFFFFF
     /// Letters lean up to the right, as a watermark does.
     lean: bool = false
+    /// Shares of cover used, in hundredths, and the objects of colour runs.
+    clear: Vec<u32> = []
+    runs: Vec<u64> = []
     /// Title, author and subject.
     about: str = ""
 }
@@ -132,6 +135,13 @@ pub fn Pdf.glyph(mut p: Pdf, files: [FontFile], file: u64, g: u32, c: u32, size:
 
 /// A picture; JPEG files go in as they are.
 pub fn Pdf.picture(mut p: Pdf, blob: u64, kind: u32, data: [u8], pic: Picture, x: f64, y: f64, w: f64, h: f64) {
+    let id = p.picture_object(blob, kind, data, pic)
+    let (a, b, c, d) = (num(x), num(p.h - y - h), num(w), num(h))
+    p.page.push("q $c 0 0 $d $a $b cm /I$id Do Q\n")
+}
+
+/// The object of a picture, stored the first time.
+pub fn Pdf.picture_object(mut p: Pdf, blob: u64, kind: u32, data: [u8], pic: Picture) -> u64 {
     let id: u64 = 0
     for q in p.pics { if q.0 == blob { id = q.1 } }
     if id == 0 {
@@ -159,8 +169,112 @@ pub fn Pdf.picture(mut p: Pdf, blob: u64, kind: u32, data: [u8], pic: Picture, x
             p.packed(id, "$head/DeviceRGB$mask", raw)
         }
     }
-    let (a, b, c, d) = (num(x), num(p.h - y - h), num(w), num(h))
-    p.page.push("q $c 0 0 $d $a $b cm /I$id Do Q\n")
+    id
+}
+
+/// Four decimals, for turns.
+priv fn fine(v: f64) -> str {
+    let n = std.f64.abs(v * 10000.0).round().to_i64()
+    let sign = if v < 0.0 && n > 0 { "-" } else { "" }
+    let rest = "${n % 10000 + 10000}"
+    "$sign${n / 10000}.${rest[1..]}"
+}
+/// A shift from points running down to what a PDF page wants.
+priv fn Pdf.turned(p: Pdf, m: Shift) -> str { "${fine(m.a)} ${fine(-m.b)} ${fine(m.c)} ${fine(-m.d)} ${num(m.x)} ${num(p.h - m.y)}" }
+
+/// Lines of closed shapes as a path, points from the page's top left corner.
+priv fn Pdf.outline(mut p: Pdf, l: [(f64, f64, f64, f64)]) {
+    let at = (-1.0e9f64, 0.0f64)
+    for q in l {
+        if q.0 != at.0 || q.1 != at.1 {
+            let (x, y) = (num(q.0), num(p.h - q.1))
+            p.page.push("$x $y m ")
+        }
+        let (x, y) = (num(q.2), num(p.h - q.3))
+        p.page.push("$x $y l\n")
+        at = (q.2, q.3)
+    }
+}
+priv fn Pdf.cover(mut p: Pdf, alpha: f64) {
+    let k = std.num.clamp(near(alpha * 100.0), 0, 100).to_u32()
+    if !p.clear.contains(k) { p.clear.push(k) }
+    p.page.push("/G$k gs ")
+}
+/// A filled shape.
+pub fn Pdf.region(mut p: Pdf, l: [(f64, f64, f64, f64)], colour: u32, alpha: f64) {
+    if l.len() == 0 { return }
+    p.page.push("q ")
+    if alpha < 0.995 { p.cover(alpha) }
+    let c = pdf_ink(colour)
+    p.page.push("$c rg ")
+    p.outline(l)
+    p.page.push("f Q\n")
+}
+/// A shape filled with colours that change: `v` is two points, or two circles, on the page.
+pub fn Pdf.glow(mut p: Pdf, l: [(f64, f64, f64, f64)], stops: [(f64, u32, f64)], v: [f64]) {
+    if l.len() == 0 || stops.len() == 0 { return }
+    let id = p.reserve_object()
+    let parts = ""
+    let ends = ""
+    let even = ""
+    let n = stops.len()
+    for i in 0..n - 1 {
+        let (a, b) = (pdf_ink(stops[i].1), pdf_ink(stops[i + 1].1))
+        parts.push("<</FunctionType 2/Domain[0 1]/N 1/C0[$a]/C1[$b]>>")
+        if i > 0 {
+            ends.push(fine(std.f64.clamp(stops[i].0, 0.0001, 0.9999)))
+            ends.push(" ")
+        }
+        even.push("0 1 ")
+    }
+    if n == 1 {
+        let a = pdf_ink(stops[0].1)
+        parts = "<</FunctionType 2/Domain[0 1]/N 1/C0[$a]/C1[$a]>>"
+        even = "0 1"
+    }
+    let at = ""
+    for i in 0..v.len() {
+        let y = if v.len() == 4 { i % 2 == 1 } else { i == 1 || i == 4 }
+        at.push(num(if y { p.h - v[i] } else { v[i] }))
+        at.push(" ")
+    }
+    let kind: u32 = if v.len() == 4 { 2 } else { 3 }
+    p.object(id, "<</ShadingType $kind/ColorSpace/DeviceRGB/Coords[$at]/Extend[true true]/Function<</FunctionType 3/Domain[0 1]/Functions[$parts]/Bounds[$ends]/Encode[$even]>>>>")
+    p.runs.push(id)
+    p.page.push("q ")
+    if stops[0].2 < 0.995 { p.cover(stops[0].2) }
+    p.outline(l)
+    p.page.push("W n /S$id sh Q\n")
+}
+/// A stored picture in the unit square of `m`, which is kept inside the lines.
+pub fn Pdf.picture_in(mut p: Pdf, id: u64, m: Shift, l: [(f64, f64, f64, f64)], alpha: f64) {
+    p.page.push("q ")
+    if alpha < 0.995 { p.cover(alpha) }
+    if l.len() > 0 {
+        p.outline(l)
+        p.page.push("W n ")
+    }
+    // The square of a picture stands on its foot.
+    let s = p.turned(Shift { a: 1.0, b: 0.0, c: 0.0, d: -1.0, x: 0.0, y: 1.0 }.then(m))
+    p.page.push("$s cm /I$id Do Q\n")
+}
+/// A letter whose pen stands at the start of `m`, one size long.
+pub fn Pdf.letter(mut p: Pdf, files: [FontFile], file: u64, g: u32, c: u32, m: Shift, fake: u32, colour: u32, alpha: f64) {
+    let k: u64 = 0
+    while k < p.fonts.len() && p.fonts[k].file != file { k += 1 }
+    if k == p.fonts.len() { p.fonts.push(PdfFont { file, glyphs: [], used: Vec.filled(65536, false) }) }
+    if !p.fonts[k].used[g.to_u64()] {
+        p.fonts[k].used[g.to_u64()] = true
+        p.fonts[k].glyphs.push((g, c))
+    }
+    let ink = pdf_ink(colour)
+    p.page.push("q ")
+    if alpha < 0.995 { p.cover(alpha) }
+    p.page.push("$ink rg BT /F$k 1 Tf ")
+    if fake & BOLD != 0 { p.page.push("2 Tr ${fine(0.03 * m.size())} w $ink RG ") }
+    let up = Shift { a: 1.0, b: 0.0, c: if fake & ITALIC != 0 { 0.2 } else { 0.0 }, d: -1.0, x: 0.0, y: 0.0 }.then(m)
+    let (s, code) = (p.turned(up), hex4(g))
+    p.page.push("$s Tm <$code> Tj ET Q\n")
 }
 
 /// Keeps what follows inside a box, until `pop_clip`.
@@ -229,7 +343,21 @@ pub fn Pdf.finish(mut p: Pdf, files: [FontFile]) -> Vec<u8> {
     for q in p.pages { kids.push("$q 0 R ") }
     let count = p.pages.len()
     p.object(1, "<</Type/Pages/Kids[$kids]/Count $count>>")
-    p.object(2, "<</Font<<$fonts>>/XObject<<$pics>>>>")
+    let more = ""
+    if p.clear.len() > 0 {
+        more.push("/ExtGState<<")
+        for k in p.clear {
+            let v = num(k.to_f64() / 100.0)
+            more.push("/G$k<</ca $v/CA $v>>")
+        }
+        more.push(">>")
+    }
+    if p.runs.len() > 0 {
+        more.push("/Shading<<")
+        for k in p.runs { more.push("/S$k $k 0 R") }
+        more.push(">>")
+    }
+    p.object(2, "<</Font<<$fonts>>/XObject<<$pics>>$more>>")
     let root = p.reserve_object()
     p.object(root, "<</Type/Catalog/Pages 1 0 R>>")
     let info = ""
