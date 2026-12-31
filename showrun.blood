@@ -394,6 +394,7 @@ priv fn App.deck_do(mut a: App, id: u32) -> bool needs { All } {
             let l: Vec<u64> = []
             for i in 0..a.sw.d.cards.len() { if a.sw.d.cards[i].t.is(0, "sld") || a.sw.d.cards[i].t.is(0, "sldLayout") || a.sw.d.cards[i].t.is(0, "sldMaster") || i == a.sw.d.main { l.push(i) } }
             let (w, h) = match id { D_WIDE => (12192000i64, 6858000i64), D_OLD => (9144000i64, 6858000i64), _ => (10692000i64, 7560000i64) }
+            if near(a.sw.d.w * 12700.0).to_i64() == w && near(a.sw.d.h * 12700.0).to_i64() == h { return true }
             a.sw.d.begin(l, "")
             a.sw.d.resize(w, h)
             a.sw.small = []

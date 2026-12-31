@@ -914,6 +914,10 @@ pub fn App.pane_run(mut a: App, id: u32) -> bool needs { All } {
         a.repaint()
         return true
     }
+    if id >= P_WASH_ALL && id < P_WASH0 + 13 {
+        a.take_wash(id)
+        return true
+    }
     if id >= P_MARK0 && id < P_MARK0 + 8 {
         // Lines keep a colour of their own, as pale ones are hard to see.
         let c = PENS[(id - P_MARK0).to_u64()]
@@ -1081,6 +1085,7 @@ priv fn App.pane_do(mut a: App, id: u32) -> bool needs { All } {
             let c = a.in_sight(i)
             a.drop_text(i, c.0 - 8.0, c.1 - 12.0, if id == P_TICK { "✓" } else { "✗" }, "Segoe UI Symbol", 0, 20.0, a.pf.ink)
         }
+        P_UNWATER => a.find_washes()
         P_WATER => a.ask_for(id, "Watermark", ["Words across every page"], ["DRAFT"])
         P_HEAD => a.ask_for(id, "At the top of every page", ["Words. A # becomes the page number"], [""])
         P_FOOT => a.ask_for(id, "At the foot of every page", ["Words. A # becomes the page number"], [""])

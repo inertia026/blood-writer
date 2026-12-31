@@ -393,7 +393,8 @@ pub fn App.draw_deck(mut a: App) needs { Win, Measure } {
     if !a.sw.grid { a.draw_slide() }
     if a.strip_box().w() > 0 { late = a.draw_small_slides(desk) }
     if !a.sw.grid && a.notes_box().h() > 0 { a.draw_notes() }
-    if late { let _ = Win.set_timer(a.hwnd, 8, 10, 0) }
+    // The small ones wait while something is dragged or typed.
+    if late { let _ = Win.set_timer(a.hwnd, 8, if a.sw.act != Grab.None || a.sw.edit != 0 { 150 } else { 10 }, 0) }
 }
 
 /// The small slides. Returns whether some are still to be drawn.

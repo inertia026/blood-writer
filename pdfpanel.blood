@@ -50,6 +50,9 @@ pub const P_HEAD: u32 = 8681
 pub const P_FOOT: u32 = 8682
 pub const P_EDIT_LINE: u32 = 8683
 pub const P_EMPTY: u32 = 8684
+pub const P_UNWATER: u32 = 8685
+pub const P_WASH_ALL: u32 = 8686
+pub const P_WASH0: u32 = 8687
 pub const P_INK0: u32 = 8700
 pub const P_MARK0: u32 = 8730
 
@@ -168,6 +171,7 @@ pub fn App.pane_panel(a: App, mut s: Shelf) {
             s.grid(.Row, 1, 32, [(P_NUM_OF, I_COUNT, "With the count, as in 1 of 9")])
             s.head("Words on every page")
             s.rows([(P_WATER, I_DROP, "Watermark…"), (P_HEAD, I_HEADER, "At the top…"), (P_FOOT, I_FOOTER, "At the foot…")])
+            s.grid(.Row, 1, 32, [(P_UNWATER, I_CLEAR, "Remove a watermark…")])
         }
         6 => {
             a.hands(mut s, 6, 13)

@@ -40,6 +40,8 @@ pub struct Letter {
     k: u32
     /// Not drawn, as under scanned pages.
     unseen: bool
+    /// Lets the page shine through.
+    faint: bool = false
 }
 
 @derive(Copy)
@@ -146,6 +148,13 @@ pub struct Easel {
     changed: bool = false
     fresh: Vec<(str, u64)>
     names: u32 = 0
+    /// Every command that draws has a number. With `seeing` they are noted; those in `drops` are left out.
+    tracks: u32 = 0
+    seeing: bool = false
+    traces: Vec<Trace>
+    drops: Vec<u32>
+    /// Inside a part the file calls a watermark.
+    wet: bool = false
     /// Text commands of the page itself; later ones belong to notes and form fields.
     own_shows: u32 = 0
 }
@@ -155,7 +164,7 @@ pub struct Easel {
 pub struct Thing { no: u32, picture: bool, own: u32 = 0, l: f64, b: f64, r: f64, t: f64 }
 
 pub fn Easel.new() -> Easel {
-    Easel { px: [], marks: [], fonts: [], paints: Paints.new(), letters: Letters.new(), dashes: [[]], masks: [Cover { q: Rect {}, m: [] }], softs: [[]], seen: [], home: Shift.none(), off: [], shapes: [], keys: [], slots: [], sizes: [], sharp: [], sharp_at: std.Map.new<u64, u64>(), soft_from: (0, 0.0, 0.0), things: [], cuts: [], moves: [], made: [], fresh: [] }
+    Easel { px: [], marks: [], fonts: [], paints: Paints.new(), letters: Letters.new(), dashes: [[]], masks: [Cover { q: Rect {}, m: [] }], softs: [[]], seen: [], home: Shift.none(), off: [], shapes: [], keys: [], slots: [], sizes: [], sharp: [], sharp_at: std.Map.new<u64, u64>(), soft_from: (0, 0.0, 0.0), things: [], cuts: [], moves: [], made: [], fresh: [], traces: [], drops: [] }
 }
 
 // ---- Shapes to coverage ----------------------------------------------------------------------

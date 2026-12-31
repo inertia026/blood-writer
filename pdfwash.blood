@@ -1,0 +1,354 @@
+/// Finds what is laid over or under every page of a PDF, such as a watermark, and takes it out.
+namespace writer
+
+/// Something drawn on a page: which drawing command it is, and what and where.
+@derive(Copy)
+pub struct Trace {
+    no: u32
+    /// 0 a shape, 1 a picture or a drawing of its own, 2 words.
+    kind: u32
+    sig: u64
+    l: f64
+    b: f64
+    r: f64
+    t: f64
+    /// Lets the page shine through.
+    faint: bool
+    /// The file itself calls it a watermark.
+    sure: bool
+    /// The commands inside it, and the text commands.
+    end: u32
+    show0: u32
+    show1: u32
+}
+
+/// One thing that can be taken out, and the pages it is on.
+pub struct Wash {
+    kind: u32
+    sig: u64
+    l: f64
+    b: f64
+    r: f64
+    t: f64
+    way: i32 = 0
+    size: f64 = 0.0
+    text: str = ""
+    faint: bool = false
+    sure: bool = false
+    pale: bool = false
+    likely: bool = false
+    /// Page, command, the last command inside, and the text commands inside.
+    hits: Vec<(u32, u32, u32, u32, u32)>
+    pages: u32 = 0
+    /// Commands that belong to it besides the first, for drawings of many parts.
+    more: Vec<(u32, u32)>
+}
+
+pub fn stir(h: u64, v: i64) -> u64 { (((h ^ (v & 0xFFFFFFFF).to_u64()) & 0xFFFFFFFF) * 16777619 ^ h >> 29) & 0xFFFFFFFFFFFF }
+
+/// Notes a shape by its outline.
+pub fn Easel.trace_path(mut a: Easel, p: Path, g: Brush, no: u32, wet: bool) {
+    if a.traces.len() > 20000 || p.parts.len() == 0 { return }
+    let q = Trace { no, kind: 0, sig: 77, l: 1000000000.0, b: 1000000000.0, r: -1000000000.0, t: -1000000000.0, faint: g.ink_a < 0.95 || g.pen_a < 0.95, sure: wet, end: no + 1, show0: 0, show1: 0 }
+    if !q.faint && !wet { return }
+    for part in p.parts { for c in part {
+        let z = a.home.at(c.0, c.1)
+        q.l = std.f64.min(q.l, z.0)
+        q.r = std.f64.max(q.r, z.0)
+        q.b = std.f64.min(q.b, z.1)
+        q.t = std.f64.max(q.t, z.1)
+        q.sig = stir(stir(q.sig, near(z.0).to_i64()), near(z.1).to_i64())
+    } }
+    a.traces.push(q)
+}
+
+/// Whether the words of a marked part, or the layer it is on, say watermark.
+pub fn Easel.says_water(mut a: Easel, mut s: Sheaf, t: Tray, args: [u64], res: u64) -> bool {
+    for q in args {
+        let n = t.nodes[q]
+        if n.t == Sort.Dict { for k in n.a..n.b { if t.is(t.kids[k], "Watermark") { return true } } }
+        if n.t == Sort.Name {
+            if t.is(q, "Watermark") { return true }
+            let x = s.get(s.get(res, "Properties"), t.name_at(q))
+            if x != 0 && s.layer_water(x) { return true }
+        }
+    }
+    false
+}
+
+pub fn Sheaf.layer_water(mut s: Sheaf, x: u64) -> bool {
+    if x == 0 { return false }
+    if s.text(s.get(x, "Subtype")) == "Watermark" { return true }
+    if low_case(s.text(s.get(x, "Name"))).contains("watermark") { return true }
+    for q in s.items(s.get(x, "OCGs")) { if low_case(s.text(s.get(q, "Name"))).contains("watermark") { return true } }
+    false
+}
+
+/// What makes a picture or drawing the same as another: its size and how long its data is.
+pub fn Sheaf.likeness(mut s: Sheaf, x: u64, picture: bool) -> u64 {
+    let h: u64 = if picture { 5 } else { 9 }
+    let n = s.t.nodes[x]
+    if n.t == Sort.Stream { h = stir(h, (n.b - std.num.min(n.a, n.b)).to_i64()) }
+    if picture { return stir(stir(h, count_of(s.num(x, "Width")).to_i64()), count_of(s.num(x, "Height")).to_i64()) }
+    for v in s.numbers(s.get(x, "BBox")) { h = stir(h, near(std.f64.clamp(v, -100000.0, 100000.0)).to_i64()) }
+    h
+}
+
+priv fn alike(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 3.0 }
+
+priv fn Wash.at(w: Wash, q: Trace) -> bool { alike(w.l, q.l) && alike(w.r, q.r) && alike(w.t, q.t) && alike(w.b, q.b) }
+
+/// Words as they are compared: capitals and gaps do not count.
+priv fn plain_words(s: str) -> str { low_case(s).replace(" ", "").replace("\u{FFFD}", "") }
+
+priv fn words_sig(s: str, way: i32) -> u64 {
+    let h = stir(3, way.to_i64())
+    for c in scalars(s) { h = stir(h, c.to_i64()) }
+    h
+}
+
+priv fn slanted(way: i32) -> bool {
+    let q = (way % 30 + 30) % 30
+    q >= 3 && q <= 27
+}
+
+priv fn Wash.see(mut w: Wash, i: u32, hit: (u32, u32, u32, u32, u32)) {
+    if w.hits.len() == 0 || w.hits[w.hits.len() - 1].0 != i { w.pages += 1 }
+    w.hits.push(hit)
+}
+
+/// Looks through all pages for things that may be a watermark; the likely ones come first.
+pub fn Folio.washes(mut f: Folio, mut fonts: Fonts) -> Vec<Wash> needs { Measure } {
+    let all: Vec<Wash> = []
+    let known = std.Map.new<u64, Vec<u32>>()
+    let n = f.leaves.len()
+    for i in 0..n {
+        let page = i.to_u32()
+        f.a.seeing = true
+        f.read(mut fonts, i)
+        f.a.seeing = false
+        let box = f.s.page_box(f.leaves[i].x)
+        let (cx, cy, pw, ph) = ((box.0 + box.2) / 2.0, (box.1 + box.3) / 2.0, box.2 - box.0, box.3 - box.1)
+        for q in f.a.traces {
+            if q.kind == 2 { continue }
+            let key = q.sig << 2 | q.kind.to_u64()
+            let list: Vec<u32> = known.get(key) ?? []
+            let at: Option<u64> = .None
+            for k in list { if all[k.to_u64()].at(q) { at = .Some(k.to_u64()) } }
+            let k = at ?? all.len()
+            if at is .None {
+                let w = Wash { kind: q.kind, sig: q.sig, l: q.l, b: q.b, r: q.r, t: q.t, hits: [], more: [] }
+                // In the middle of the page and not small.
+                w.pale = q.l < cx && q.r > cx && q.b < cy && q.t > cy && (q.r - q.l) > 0.3 * pw && (q.t - q.b) > 0.04 * ph
+                all.push(move w)
+                list.push(k.to_u32())
+                known.insert(key, move list)
+            }
+            all[k].faint = all[k].faint || q.faint
+            all[k].sure = all[k].sure || q.sure
+            all[k].see(page, (page, q.no, q.end, q.show0, q.show1))
+        }
+        // Notes of the kind that stand for watermarks.
+        for x in f.s.items(f.s.get(f.leaves[i].x, "Annots")) {
+            let sort = f.s.text(f.s.get(x, "Subtype"))
+            if sort != "Watermark" { continue }
+            let at: Option<u64> = .None
+            for k in 0..all.len() { if all[k].kind == 3 { at = .Some(k) } }
+            let k = at ?? all.len()
+            if at is .None { all.push(Wash { kind: 3, sig: 0, l: 0.0, b: 0.0, r: 0.0, t: 0.0, sure: true, hits: [], more: [] }) }
+            all[k].see(page, (page, 0, 0, 0, 0))
+        }
+        for r in f.rows(i) {
+            if r.fixed || r.letters.len() == 0 { continue }
+            let s = plain_words(r.text)
+            if s.len() < 3 { continue }
+            let way = near(std.f64.atan2(r.dy, r.dx) * 57.29577951308232 / 3.0)
+            let slant = slanted(way)
+            let m = f.a.marks[r.first.to_u64()]
+            let c = m.colour
+            let light = (c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)
+            let sig = words_sig(s, way)
+            let key = sig << 2 | 2
+            let list: Vec<u32> = known.get(key) ?? []
+            let at: Option<u64> = .None
+            let q = Trace { no: 0, kind: 2, sig, l: r.l, b: r.b, r: r.r, t: r.t, faint: m.faint, sure: false, end: 0, show0: m.show, show1: m.show }
+            for k in list { if slant || all[k.to_u64()].at(q) { at = .Some(k.to_u64()) } }
+            let k = at ?? all.len()
+            if at is .None {
+                all.push(Wash { kind: 2, sig, l: q.l, b: q.b, r: q.r, t: q.t, way, size: r.size, text: r.text.trim().clone(), pale: light > 1500 && light < 2500, hits: [], more: [] })
+                list.push(k.to_u32())
+                known.insert(key, move list)
+            }
+            all[k].faint = all[k].faint || m.faint
+            for t in f.a.traces { if t.kind == 2 && t.sure && m.show >= t.show0 && m.show < t.show1 { all[k].sure = true } }
+            all[k].see(page, (page, 0, 0, m.show, m.show))
+        }
+    }
+    f.a.traces = []
+    // A drawing is named by the words in it, and what is inside it does not count on its own.
+    let out: Vec<Wash> = []
+    let shapes: Option<u64> = .None
+    let least = std.num.max((n * 3 / 10).to_u32(), 2)
+    let many = std.num.max((n * 6 / 10).to_u32(), 2)
+    let good: Vec<bool> = []
+    for w in all {
+        let often = w.pages >= least
+        let likely = w.sure || (if w.kind == 2 {
+            (slanted(w.way) && w.size >= 16.0) || (w.faint && w.size >= 16.0) || (often && w.size >= 24.0 && w.pale)
+        } else if w.kind == 1 { w.pale && (often || w.faint) } else { w.pale && w.faint || often && w.faint })
+        good.push(likely)
+    }
+    for k in 0..all.len() {
+        if !good[k] && (all[k].pages < many || all[k].kind == 0) { continue }
+        let h = all[k].hits[0]
+        let inside = false
+        for j in 0..all.len() {
+            if j == k || all[j].kind != 1 || (!good[j] && all[j].pages < many) || all[j].pages < all[k].pages { continue }
+            for g in all[j].hits {
+                if g.0 != h.0 { continue }
+                if all[k].kind == 2 { if h.3 >= g.3 && h.3 < g.4 {
+                    inside = true
+                    if all[j].text.len() < 60 {
+                        let s = all[k].text.clone()
+                        if all[j].text != "" { all[j].text.push(" ") }
+                        all[j].text.push(s)
+                    }
+                    if good[k] { good[j] = true }
+                } } else if h.1 > g.1 && h.1 < g.2 { inside = true }
+            }
+            if inside { break }
+        }
+        if inside {
+            all[k].pages = 0
+            continue
+        }
+    }
+    for k in 0..all.len() {
+        let w = std.mem.replace(mut all[k], Wash { kind: 9, sig: 0, l: 0.0, b: 0.0, r: 0.0, t: 0.0, hits: [], more: [] })
+        if w.pages == 0 || (!good[k] && (w.pages < many || w.kind == 0)) { continue }
+        w.likely = good[k]
+        // The parts of a drawing made of loose shapes go together.
+        if w.kind == 0 {
+            if shapes is .Some(at) {
+                for h in w.hits { out[at].more.push((h.0, h.1)) }
+                out[at].pages = std.num.max(out[at].pages, w.pages)
+                continue
+            }
+            shapes = .Some(out.len())
+        }
+        out.push(move w)
+    }
+    out.sort_by({ x, y => if x.likely != y.likely { (if x.likely { .Less } else { .Greater }) } else if x.pages > y.pages { .Less } else if x.pages < y.pages { .Greater } else { .Equal } })
+    out
+}
+
+/// Takes a found thing out of all pages; tells from how many.
+pub fn Folio.wash_out(mut f: Folio, mut fonts: Fonts, list: [Wash]) -> u32 needs { Measure } {
+    let done: u32 = 0
+    f.begin()
+    for i in 0..f.leaves.len() {
+        let page = i.to_u32()
+        let drops: Vec<u32> = []
+        let (notes, words) = (false, false)
+        for w in list {
+            if w.kind == 2 { for h in w.hits { if h.0 == page { words = true } } } else if w.kind == 3 { for h in w.hits { if h.0 == page { notes = true } } } else {
+                for h in w.hits { if h.0 == page { drops.push(h.1) } }
+                for h in w.more { if h.0 == page { drops.push(h.1) } }
+            }
+        }
+        let cuts: Vec<(u32, u32)> = []
+        if words {
+            f.read(mut fonts, i)
+            for r in f.rows(i) {
+                if r.fixed { continue }
+                let s = plain_words(r.text)
+                if s.len() < 3 { continue }
+                let way = near(std.f64.atan2(r.dy, r.dx) * 57.29577951308232 / 3.0)
+                let sig = words_sig(s, way)
+                for w in list {
+                    if w.kind != 2 || w.sig != sig || !(slanted(way) || w.at(Trace { no: 0, kind: 2, sig, l: r.l, b: r.b, r: r.r, t: r.t, faint: false, sure: false, end: 0, show0: 0, show1: 0 })) { continue }
+                    for g in r.letters { if g.mark >= 0 { cuts.push((f.a.marks[g.mark.to_u64()].show, f.a.marks[g.mark.to_u64()].k)) } }
+                    for e in r.extra { cuts.push((f.a.marks[e.to_u64()].show, f.a.marks[e.to_u64()].k)) }
+                }
+            }
+        }
+        let some = false
+        if drops.len() > 0 || cuts.len() > 0 {
+            f.a.drops = move drops
+            some = f.rework(mut fonts, i, move cuts, [])
+            f.a.drops = []
+        }
+        if notes {
+            let x = f.s.loose(f.leaves[i].x)
+            let left: Vec<u64> = []
+            let raw = f.s.get(x, "Annots")
+            let n = f.s.t.nodes[raw]
+            if n.t == Sort.List { for k in n.a..n.b {
+                let q = f.s.t.kids[k]
+                if f.s.text(f.s.get(f.s.real(q), "Subtype")) != "Watermark" { left.push(q) } else { some = true }
+            } }
+            let fresh = f.s.t.list(.List, left)
+            f.s.put(x, "Annots", fresh)
+            f.leaves[i].x = x
+        }
+        if some { done += 1 }
+    }
+    f.done()
+    done
+}
+
+/// Looks for watermarks and shows what there is to take out.
+pub fn App.find_washes(mut a: App) needs { All } {
+    let list = a.pf.f.washes(mut a.l.fonts)
+    if list.len() == 0 {
+        a.warn("No watermark found", "No words, picture or drawing stands in the same place on the pages. On scanned pages a watermark is part of the picture, and cannot be told apart from it.")
+        return
+    }
+    let n = a.pf.f.leaves.len()
+    let m: Vec<(u32, u64, str)> = []
+    let sure: u64 = 0
+    for w in list { if w.likely { sure += 1 } }
+    if sure > 1 {
+        m.push((P_WASH_ALL, I_CHECK, "All $sure that look like watermarks"))
+        m.push((0, 0, ""))
+    }
+    for i in 0..std.num.min(list.len(), 13) {
+        if i == sure && i > 0 { m.push((0, 0, "")) }
+        let w = list[i]
+        let short = ""
+        let k: u32 = 0
+        for c in scalars(w.text) {
+            if k == 28 { short.push("…") }
+            if k < 28 { let _ = short.push_scalar(c) }
+            k += 1
+        }
+        let what: str = if short != "" { "“$short”" } else { match w.kind {
+            1 => "A picture",
+            3 => "Watermark notes",
+            _ => "A pale drawing"
+        } }
+        let p = w.pages
+        let count: str = if n == 1 { "" } else if p.to_u64() == n { "  ·  all $n pages" } else if p == 1 { "  ·  1 page" } else { "  ·  $p pages" }
+        m.push((P_WASH0 + i.to_u32(), if w.kind == 2 || short != "" { I_TEXT } else { I_PICTURE }, "$what$count"))
+    }
+    a.pf.wash = move list
+    a.pf.wash_at = a.pf.f.changes
+    let (x, y) = a.menu_spot(P_UNWATER)
+    a.open_menu(x, y, 330, 0, move m)
+    a.note = if sure > 0 { "Choose what to take out. Ctrl+Z brings it back" } else { "Nothing looks like a watermark, but these are the same on many pages" }
+    a.repaint()
+}
+
+pub fn App.take_wash(mut a: App, id: u32) needs { All } {
+    let all = std.mem.replace(mut a.pf.wash, [])
+    if a.pf.wash_at != a.pf.f.changes { return }
+    let list: Vec<Wash> = []
+    let k: u32 = 0
+    for w in all {
+        if (id == P_WASH_ALL && w.likely) || id == P_WASH0 + k { list.push(w.clone()) }
+        k += 1
+    }
+    let n = a.pf.f.wash_out(mut a.l.fonts, list)
+    a.note = if n == 0 { "It could not be taken out" } else if n == 1 { "Taken out of 1 page. Ctrl+Z brings it back" } else { "Taken out of $n pages. Ctrl+Z brings it back" }
+    a.pane_after()
+}
