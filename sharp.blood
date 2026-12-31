@@ -8,7 +8,7 @@ namespace writer
 struct Ledge { y: f64, long: f64, top: bool, to: f64, zone: bool, pair: u64, off: bool }
 
 /// Sizes used for finding level edges are for letters this many dots tall.
-const BIG: f64 = 100.0
+pub const BIG: f64 = 100.0
 
 priv const ALONE: u64 = 0xFFFFFFFF
 
@@ -133,16 +133,20 @@ priv fn moved(fit: [(f64, f64)], y: f64) -> f64 {
 pub fn FontFile.sharp(f: FontFile, g: u32, px: f64, shift: f64, fake: u32, stripes: u32) -> Glyph {
     let note = Area.notes()
     f.trace(g, Shift { a: BIG / f.em, b: 0.0, c: 0.0, d: -BIG / f.em, x: 0.0, y: 0.0 }, mut note, 0)
-    let fit = fit_rows(note.lines, px, f.tall)
-    if note.lines.len() == 0 { return Glyph { mask: [] } }
+    sharp_of(note.lines, 1.0, px, f.tall, shift, if fake & ITALIC != 0 { 0.2 } else { 0.0 }, if fake & BOLD != 0 { std.f64.max(px * 0.035, 0.6) } else { 0.0 }, stripes)
+}
+
+/// The same from the outline of a letter 100 dots tall, `wide` times as wide as it would be.
+pub fn sharp_of(big: [(f64, f64, f64, f64)], wide: f64, px: f64, tall: [f64; 4], shift: f64, slant: f64, extra: f64, stripes: u32) -> Glyph {
+    if big.len() == 0 { return Glyph { mask: [] } }
+    let fit = fit_rows(big, px, tall)
+    let lines = big.to_vec()
     let q = px / BIG
-    let slant = if fake & ITALIC != 0 { 0.2 } else { 0.0 }
-    let extra = if fake & BOLD != 0 { std.f64.max(px * 0.035, 0.6) } else { 0.0 }
     let (x0, y0, x1, y1) = (1000000.0f64, 1000000.0f64, -1000000.0f64, -1000000.0f64)
-    for i in 0..note.lines.len() {
-        let n = note.lines[i]
-        let v = (n.0 * q - n.1 * q * slant + shift, moved(fit, n.1 * q), n.2 * q - n.3 * q * slant + shift, moved(fit, n.3 * q))
-        note.lines[i] = v
+    for i in 0..lines.len() {
+        let n = lines[i]
+        let v = (n.0 * q * wide - n.1 * q * slant + shift, moved(fit, n.1 * q), n.2 * q * wide - n.3 * q * slant + shift, moved(fit, n.3 * q))
+        lines[i] = v
         x0 = std.f64.min(x0, std.f64.min(v.0, v.2))
         x1 = std.f64.max(x1, std.f64.max(v.0, v.2))
         y0 = std.f64.min(y0, std.f64.min(v.1, v.3))
@@ -157,7 +161,7 @@ pub fn FontFile.sharp(f: FontFile, g: u32, px: f64, shift: f64, fake: u32, strip
     for turn in 0..(if extra > 0.0 { 2u32 } else { 1u32 }) {
         let m = Area.new(w * fine, h)
         let by = turn.to_f64() * extra - l.to_f64()
-        for n in note.lines { m.line((n.0 + by) * k, n.1 - t.to_f64(), (n.2 + by) * k, n.3 - t.to_f64()) }
+        for n in lines { m.line((n.0 + by) * k, n.1 - t.to_f64(), (n.2 + by) * k, n.3 - t.to_f64()) }
         let more = m.mask(if px < 30.0 { 0.3 } else { 0.1 })
         if turn == 0 { mask = move more } else { for i in 0..mask.len() { mask[i] = std.num.max(mask[i], more[i]) } }
     }

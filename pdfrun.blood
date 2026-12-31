@@ -282,7 +282,11 @@ priv fn Easel.write(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, b: [u8], g: Br
             let big = std.f64.max(std.f64.abs(em.a) + std.f64.abs(em.c), std.f64.abs(em.b) + std.f64.abs(em.d))
             let plain = g.mode == 0 && big < 120.0
             let (px, py) = (std.f64.floor(em.x), std.f64.floor(em.y))
-            if em.x < -3000.0 || em.y < -3000.0 || em.x > 60000.0 || em.y > 60000.0 { a.lost = true } else if plain {
+            let still = plain && a.screen != 0 && big < 60.0 && em.d < -6.5 && em.a > 0.0 && em.a < 200.0 && code < 0x1000000 && g.font < 4000 && std.f64.abs(em.b) + std.f64.abs(em.c) < 0.001 && g.ink_a >= 1.0 && g.mask == 0 && g.soft == 0 && g.blend == 0
+            if still { if ink is .Some(p) { still = p.kind == 0 } }
+            if em.x < -3000.0 || em.y < -3000.0 || em.x > 60000.0 || em.y > 60000.0 { a.lost = true } else if still {
+                if ink is .Some(p) { a.sharp_letter(mut fonts, g, code, em, p.colour) }
+            } else if plain {
                 // Letters come again and again, so each shape is drawn once for four places in a dot.
                 let (sx, sy) = (((em.x - px) * 4.0).to_u32(), ((em.y - py) * 4.0).to_u32())
                 let at = a.letter_shape(mut fonts, g.font, code, em, sx, sy)
@@ -312,6 +316,43 @@ priv fn Easel.write(mut a: Easel, mut s: Sheaf, mut fonts: Fonts, b: [u8], g: Br
         w.tm = Shift { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: tx, y: ty }.then(w.tm)
     }
     k
+}
+
+/// Draws a letter fitted to the dots of the screen.
+priv fn Easel.sharp_letter(mut a: Easel, mut fonts: Fonts, g: Brush, code: u32, em: Shift, colour: u32) needs { Measure } {
+    let px = -em.d
+    let at = std.f64.floor(em.x)
+    let sub = ((em.x - at) * 4.0).to_u32() & 3
+    let key = g.font.to_u64() << 52 | code.to_u64() << 28 | near(px * 64.0).to_u64() << 16 | near(em.a * 64.0).to_u64() << 2 | sub.to_u64()
+    if !a.sharp_at.contains(key) {
+        if a.sharp.len() > 6000 {
+            a.sharp = []
+            a.sharp_at = std.Map.new<u64, u64>()
+        }
+        let k = g.font.to_u64()
+        if a.fonts[k].tall is .None {
+            let t = [0.0f64, 0.0, 0.0, 0.0]
+            let i: u64 = 0
+            for c in [120u32, 72, 100, 112] {
+                if a.fonts[k].code_for(c) is .Some(v) { for l in a.outline(mut fonts, g.font, v, Shift { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0 }) {
+                    t[i] = std.f64.max(t[i], if c == 112 { -l.1 } else { l.1 })
+                } }
+                i += 1
+            }
+            for i in 0..4u64 { if t[i] < 0.05 { t[i] = 9.0 } }
+            a.fonts[k].tall = .Some(t)
+        }
+        let big = a.outline(mut fonts, g.font, code, Shift { a: BIG, b: 0.0, c: 0.0, d: -BIG, x: 0.0, y: 0.0 })
+        a.sharp.push(sharp_of(big, em.a / px, px, a.fonts[k].tall ?? [9.0, 9.0, 9.0, 9.0], sub.to_f64() / 4.0, 0.0, 0.0, a.screen - 1))
+        a.sharp_at.insert(key, a.sharp.len() - 1)
+    }
+    let k = a.sharp_at.get(key) ?? 0
+    if a.sharp[k].w == 0 { return }
+    let c = Canvas { w: a.w, h: a.h, px: std.mem.replace(mut a.px, []), clip: g.clip.meet(Rect { l: 0, t: 0, r: a.w, b: a.h }) }
+    let (x, y) = (at.to_i32() + a.sharp[k].x, near(em.y) + a.sharp[k].y)
+    let (w, h) = (a.sharp[k].w, a.sharp[k].h)
+    if a.sharp[k].stripes { c.stamp_stripes(x, y, w, h, a.sharp[k].mask, colour) } else { c.stamp(x, y, w, h, a.sharp[k].mask, colour) }
+    a.px = std.mem.replace(mut c.px, [])
 }
 
 /// Joins loose lines back into paths.

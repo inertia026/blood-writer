@@ -489,7 +489,9 @@ pub fn App.draw_pane(mut a: App) needs { Win, Measure } {
             let sum: i64 = 0
             for p in a.pf.pics { sum += p.1.w.to_i64() * p.1.h.to_i64() }
             if sum > 30000000 { a.pf.pics = [] }
+            a.pf.f.a.screen = a.l.fonts.stripes + 1
             let p = a.pf.f.draw(mut a.l.fonts, i, w, h)
+            a.pf.f.a.screen = 0
             a.pf.pics.push((a.pf.f.leaves[i].x, move p))
             at = .Some(a.pf.pics.len() - 1)
             drawn = true

@@ -4,6 +4,8 @@ namespace writer
 pub struct Script {
     /// 0 drawn with a font of this computer, 1 TrueType, 2 CFF or Type 1, 3 little drawings.
     how: u8 = 0
+    /// Heights of small letters, capitals, tall letters and tails, once asked for.
+    tall: Option<[f64; 4]> = .None
     file: Option<FontFile> = .None
     shapes: Option<Shapes> = .None
     /// Codes of one byte: their widths, glyphs and letters.
