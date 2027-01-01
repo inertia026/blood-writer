@@ -1939,7 +1939,10 @@ pub fn Doc.correct_last(mut d: Doc) {
     let c = d.paras[at.p].text[at.i - 1]
     if char_class(c) != 1 { return }
     // Typing a comma and taking it away again reuses the same rules.
+    // A look just switched on or off still holds for the next line.
+    let style = d.typing
     d.type_text([','])
     d.correct(',')
     d.backspace(false)
+    d.typing = style
 }

@@ -46,7 +46,7 @@ ready for typing.
   notes to write.
 - **Honest functions.** A function says what it uses, such as files or the screen, in its first line.
   Tests can swap those for stand-ins, so page layout is tested without a window or a font.
-- **Tests are built in.** `blood test` runs this project's 186 tests and skips those whose result
+- **Tests are built in.** `blood test` runs this project's 187 tests and skips those whose result
   cannot have changed.
 - **One small tool.** Checking, testing and building all come from the single `blood` command, and it
   builds this Windows program from Linux.
@@ -166,7 +166,7 @@ Get-FileHash "RedInk Office.exe"
 The long number must be exactly this one:
 
 ```
-BCCC365C52A0D5B3F796108002C912480FD00995CD14117425417B9343CDDF3A
+4A1C198124B9E1A9C1BCED571AAE33315D5F7E683E629B0F005246C5C47FF177
 ```
 
 It belongs to the program on this page now, and changes with every new version. If yours differs, download

@@ -302,3 +302,17 @@ test "a PDF's index points at its objects" {
         assert std.text.from_utf8_lossy(b.view_of()[from..from + want.len()]) == want
     }
 }
+
+test "a look switched off stays off after enter" {
+    for look in [BOLD, ITALIC, UNDERLINE] {
+        let d = Doc.blank()
+        d.restyle(.On(look))
+        d.type_text(to16("teh"))
+        d.restyle(.Off(look))
+        d.correct_last()
+        d.newline()
+        d.type_text(to16("x"))
+        assert from16(d.paras[0].text) == "The" && d.style(d.paras[0].st[0]).flags & look != 0
+        assert d.style(d.paras[1].st[0]).flags & look == 0
+    }
+}
