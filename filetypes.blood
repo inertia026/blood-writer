@@ -6,7 +6,6 @@ pub const W_DEFAULTS_ON: u32 = 9311
 pub const W_DEFAULTS_OFF: u32 = 9312
 
 priv const USER: u64 = 0xFFFFFFFF80000001
-priv const EVERYONE: u64 = 0xFFFFFFFF80000000
 
 /// Each kind: its short name, what Windows calls it, and its endings. The icon follows the place here.
 pub const SORTS: [(str, str, str); 5] = [
@@ -68,9 +67,8 @@ pub fn App.set_defaults(mut a: App) needs { Win } {
         icon += 1
         for x in pieces(s.2, ' ') {
             ok = reg_put("$ABOUT_KEY\\FileAssociations", ".$x", c) && ok
+            // Only offered: naming this program as the one for a kind would push out the one in use.
             ok = reg_put("Software\\Classes\\.$x\\OpenWithProgids", c, "") && ok
-            // A kind that no program opens yet needs no choice.
-            if reg_text(EVERYONE, ".$x", "") == "" { ok = reg_put("Software\\Classes\\.$x", "", c) && ok }
         }
     }
     ok = reg_put(LISTED, APP, ABOUT_KEY) && ok

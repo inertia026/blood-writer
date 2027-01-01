@@ -11,6 +11,8 @@ pub struct Board {
     /// The kind of file: 0 XLSX, 1 CSV, 2 TSV.
     kind: u32 = 0
     zoom: i32 = 100
+    /// A row being filled with Tab: where it stands, and the column Enter goes back to.
+    trail: (u32, u32, u32)
     /// How far the part that is not frozen is scrolled, in pixels.
     x: f64 = 0.0
     y: f64 = 0.0
@@ -82,7 +84,7 @@ pub struct Board {
     fits: (u32, u32)
 }
 
-pub fn Board.of(move w: calc.Work) -> Board { Board { w: move w, text: Input { t: [] }, lay: Lay {}, rules: calc.RuleBook {}, ref_zone: calc.Zone {}, fill_to: calc.Zone {}, fill_from: calc.Zone {}, float_seat: calc.Seat {}, tally: calc.Tally {}, lay_key: (0, 0, 0, 0), over: (0, 0), ref_at: (0, 0), home: (0, 0, 0), far: (0, 0), fits: (0, 0) } }
+pub fn Board.of(move w: calc.Work) -> Board { Board { w: move w, text: Input { t: [] }, lay: Lay {}, rules: calc.RuleBook {}, ref_zone: calc.Zone {}, fill_to: calc.Zone {}, fill_from: calc.Zone {}, float_seat: calc.Seat {}, tally: calc.Tally {}, lay_key: (0, 0, 0, 0), over: (0, 0), trail: (0, 0, 0xFFFFFFFF), ref_at: (0, 0), home: (0, 0, 0), far: (0, 0), fits: (0, 0) } }
 
 // ---- Where things are ------------------------------------------------------------------------
 

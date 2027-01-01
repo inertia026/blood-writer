@@ -70,7 +70,7 @@ all the more impressive.
 - **Save as Word:** the whole PDF as a DOCX with its text, headings, lists, tables, columns, pictures and links, or
   opened at once on the Word side
 - **Remove a watermark:** finds words, pictures or drawings that stand behind or over the text on the pages, shows
-  what it found and takes out the ones you tick
+  what it found and takes out the one you click, or all of them
 - **Mark:** highlight, underline, strike out, pen, lines, arrows, boxes, ovals
 - **Put on:** pictures, stamps such as PAID or DRAFT, ticks, crosses, the date; page numbers, a watermark
   and lines at the top and foot of every page

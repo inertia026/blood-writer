@@ -989,7 +989,15 @@ priv fn App.to_cell(mut a: App, r: u32, c: u32, reach: bool) needs { Win, Measur
 priv fn App.next_cell(mut a: App, dr: i64, dc: i64) needs { Win, Measure } {
     let z = a.k.w.zone()
     if a.k.w.sheet().block(z.r0, z.c0) == z || a.k.w.at.sel.len() > 1 {
+        let (r, c, q) = (a.k.w.at.r, a.k.w.at.c, a.k.trail)
+        let on = q.2 != 0xFFFFFFFF && q.0 == r && q.1 == c
+        a.k.trail = (0, 0, 0xFFFFFFFF)
+        if dr == 1 && on && r + 1 < calc.ROWS {
+            a.go_cell(r + 1, q.2)
+            return
+        }
         a.step_cell(dr, dc, false)
+        if dc == 1 { a.k.trail = (a.k.w.at.r, a.k.w.at.c, if on { q.2 } else { c }) }
         return
     }
     let (r, c) = (a.k.w.at.r.to_i64() + dr, a.k.w.at.c.to_i64() + dc)

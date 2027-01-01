@@ -314,7 +314,7 @@ pub fn App.find_washes(mut a: App) needs { All } {
     let sure: u64 = 0
     for w in list { if w.likely { sure += 1 } }
     if sure > 1 {
-        m.push((P_WASH_ALL, I_CHECK, "All $sure that look like watermarks"))
+        m.push((P_WASH_ALL, I_CHECK, "Take out all $sure that look like watermarks"))
         m.push((0, 0, ""))
     }
     for i in 0..std.num.min(list.len(), 13) {
@@ -328,19 +328,19 @@ pub fn App.find_washes(mut a: App) needs { All } {
             k += 1
         }
         let what: str = if short != "" { "“$short”" } else { match w.kind {
-            1 => "A picture",
-            3 => "Watermark notes",
-            _ => "A pale drawing"
+            1 => "a picture",
+            3 => "watermark notes",
+            _ => "a pale drawing"
         } }
         let p = w.pages
         let count: str = if n == 1 { "" } else if p.to_u64() == n { "  ·  all $n pages" } else if p == 1 { "  ·  1 page" } else { "  ·  $p pages" }
-        m.push((P_WASH0 + i.to_u32(), if w.kind == 2 || short != "" { I_TEXT } else { I_PICTURE }, "$what$count"))
+        m.push((P_WASH0 + i.to_u32(), if w.kind == 2 || short != "" { I_TEXT } else { I_PICTURE }, "Take out $what$count"))
     }
     a.pf.wash = move list
     a.pf.wash_at = a.pf.f.changes
     let (x, y) = a.menu_spot(P_UNWATER)
-    a.open_menu(x, y, 330, 0, move m)
-    a.note = if sure > 0 { "Choose what to take out. Ctrl+Z brings it back" } else { "Nothing looks like a watermark, but these are the same on many pages" }
+    a.open_menu(x, y, 400, 0, move m)
+    a.note = if sure > 0 { "Click what to take out. Ctrl+Z brings it back" } else { "Nothing looks like a watermark, but these are the same on many pages" }
     a.repaint()
 }
 
