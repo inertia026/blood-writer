@@ -25,7 +25,7 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start worki
 
 | | |
 |---|---|
-| Size of the whole program | **3.6 MB** (3,612,160 bytes), logo and spelling dictionary included |
+| Size of the whole program | **4.7 MB** (4,708,352 bytes), logo and spelling dictionary included |
 | Opens in | **about 0.13 seconds** |
 | Opens a 393-page Word document in | **under 0.5 seconds** |
 | Memory in use after starting | **about 30 MB** |
@@ -166,7 +166,7 @@ Get-FileHash "RedInk Office.exe"
 The long number must be exactly this one:
 
 ```
-2C7CAB266140B6F23736CEC50A96D25E92739BCDE2EDFEA8E84C1848EE51E645
+BCCC365C52A0D5B3F796108002C912480FD00995CD14117425417B9343CDDF3A
 ```
 
 It belongs to the program on this page now, and changes with every new version. If yours differs, download
