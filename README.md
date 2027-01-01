@@ -90,8 +90,8 @@ all the more impressive.
 
 ## Telling files apart
 **File > Open files with this app** tells Windows about the app. Once you choose it for a kind of file, each kind
-shows the logo in a colour of its own: Word blue, Excel green, PDF red, presentations orange, text grey. The same
-button undoes it. It is set up for the place where the program is now, so press it again after moving the program.
+shows the logo in a colour of its own: Word blue, Excel green, PDF red, presentations orange, text grey. Until you
+choose, a kind may show an empty icon and Windows asks which program to use. The same button undoes it all. It is set up for the place where the program is now, so press it again after moving the program.
 
 ## The Excel side
 - **Files:** opens XLSX, XLSM (without its macros), older XLS, CSV and TSV; saves XLSX, CSV and TSV;

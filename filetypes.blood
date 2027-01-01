@@ -48,7 +48,7 @@ pub fn App.ask_defaults(mut a: App) needs { Win } {
     let more = if on && !same { "\nThe program has moved since this was last done; doing it again puts that right." } else { "" }
     let buttons: Vec<(u32, str)> = [(W_DEFAULTS_ON, if on { "Do it again" } else { "Set it up" }), (C_CANCEL, "Cancel")]
     if on { buttons.push((W_DEFAULTS_OFF, "Undo it")) }
-    a.tell("Open files with $APP", "Files will show an icon in their own colour: blue for Word, green for Excel, red for PDF, orange for presentations and grey for plain text.\nWindows then opens its own page, where you choose $APP for each kind. Only you can make that choice.$more", buttons)
+    a.tell("Open files with $APP", "Files will show an icon in their own colour: blue for Word, green for Excel, red for PDF, orange for presentations and grey for plain text.\nWindows then opens its own page, where you choose $APP for each kind. Only you can make that choice. Until then a kind may show an empty icon, and Windows asks which program to use.$more", buttons)
 }
 
 /// Writes everything Windows needs to list the program and to give each kind its icon.
