@@ -294,7 +294,12 @@ pub struct Chart {
     dots: bool = true
     grid: bool = true
     series: Vec<Series> = []
+    /// Colours of its own for what has none; empty for the usual ones.
+    inks: Vec<u32> = []
 }
+
+/// The colour of part `i`.
+pub fn Chart.ink(c: Chart, i: u64) -> u32 { if i < c.inks.len() { c.inks[i] } else { CHART_INKS[i % 10] } }
 
 /// Something floating over the cells: a picture from `Book.blobs` or a chart.
 pub struct Float {

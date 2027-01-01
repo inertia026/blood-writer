@@ -50,6 +50,7 @@ pub struct Deck {
     ahead: Vec<Past>
     /// Pictures already opened, by part name.
     pics: Vec<(str, Picture)>
+    chart_inks: Vec<u32> = []
     fitted: Vec<(str, Picture)>
     /// Table looks of the file.
     looks: Option<Wood> = .None

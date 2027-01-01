@@ -594,6 +594,16 @@ pub fn Book.blob_id(mut b: Book, kind: u32, move data: Vec<u8>) -> u32 {
 /// A chart of a Word document, which stands on the values kept with it.
 pub fn chart_alone(move d: Vec<u8>) -> Chart fails { writer.BadPack } { read_chart(Book.bare(), Shop { alone: true }, move d)? }
 
+/// A chart of a presentation, in the colours of its design: dark, light, dark, light, then the six accents.
+pub fn chart_dressed(move d: Vec<u8>, base: [u32]) -> Chart fails { writer.BadPack } {
+    let p = Shop { alone: true }
+    for i in 0..4u64 { p.theme[i ^ 1] = base[i] }
+    for i in 4..10u64 { p.theme[i] = base[i] }
+    let c = read_chart(Book.bare(), p, move d)?
+    for i in 4..10u64 { c.inks.push(base[i]) }
+    c
+}
+
 priv fn read_chart(b: Book, p: Shop, move d: Vec<u8>) -> Chart fails { writer.BadPack } {
     let x = writer.Xml.of(move d)
     let c = Chart { legend: 0 }

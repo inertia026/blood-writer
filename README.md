@@ -1,12 +1,12 @@
 # RedInk Office
 
-**Word documents, Excel workbooks and PDF files in one small program, a single file written from scratch in
+**Word documents, Excel workbooks, PDF files and presentations in one small program, a single file written from scratch in
 [Blood](https://github.com/anomalyco/blood).**
 
 Blood is a brand-new programming language, and it is amazing. RedInk Office (Blood Writer until now)
 was made to push it to its limit, and Blood kept up: no libraries, no framework, no installer. Just one
-small file that opens in the blink of an eye. The **Word / Excel / PDF** switch at the top left changes sides,
-and a file opens on the side it belongs to. Documents are blue, sheets are green and PDF files are red. One slim
+small file that opens in the blink of an eye. The **Word / Excel / PDF / Slides** switch at the top left changes sides,
+and a file opens on the side it belongs to. Documents are blue, sheets green, PDF files red and slides orange. One slim
 row at the top holds the switch, the file's name and the tabs, so the page or sheet gets the room.
 
 ### [Download RedInk Office.exe](https://github.com/inertia026/blood-writer/raw/main/RedInk%20Office.exe)
@@ -18,6 +18,8 @@ Copy it to a USB stick, open it on a 64-bit Windows 10 or 11 PC, and start worki
 ![The Excel side with a workbook open](images/sheet.png)
 
 ![The PDF side with a file open](images/pdf.png)
+
+![The Slides side with a presentation open](images/slides.png)
 
 ## Lightning fast
 
@@ -34,9 +36,9 @@ ready for typing.
 
 ## Why Blood is amazing
 
-- **Tiny programs.** A word processor, a spreadsheet and a PDF editor with their own DOCX, DOC, XLSX, XLS, RTF, CSV,
+- **Tiny programs.** A word processor, a spreadsheet, a PDF editor and a slide maker with their own DOCX, DOC, XLSX, XLS, PPTX, PPT, RTF, CSV,
   Markdown and PDF code (reading and writing), 495 worksheet functions, charts, picture reading, font drawing, spelling
-  dictionary and interface fit in 3.6 MB.
+  dictionary and interface fit in 4.7 MB.
 - **Real speed.** Blood compiles to native code and has no garbage collector to make it pause.
 - **It can do everything itself.** ZIP packing, PNG and JPEG reading, TrueType font drawing, page
   layout, the spell checker, even the logo: all of it here is Blood code.
@@ -44,11 +46,11 @@ ready for typing.
   notes to write.
 - **Honest functions.** A function says what it uses, such as files or the screen, in its first line.
   Tests can swap those for stand-ins, so page layout is tested without a window or a font.
-- **Tests are built in.** `blood test` runs this project's 174 tests and skips those whose result
+- **Tests are built in.** `blood test` runs this project's 186 tests and skips those whose result
   cannot have changed.
 - **One small tool.** Checking, testing and building all come from the single `blood` command, and it
   builds this Windows program from Linux.
-- **Pleasant to read.** About 53,000 lines of plain code make up the whole app.
+- **Pleasant to read.** About 65,000 lines of plain code make up the whole app.
 
 Blood is still very young (this uses version 0.0.20, a pre-alpha), which makes what it can already do
 all the more impressive.
@@ -64,13 +66,32 @@ all the more impressive.
 - **Merge:** add other PDF files, whole or only some of their pages, and also Word files, Excel files,
   text files and pictures, before, after or between the pages
 - **Save only some pages:** the chosen ones as a new PDF, each page by itself, as PNG pictures, or only
-  the words. The text can also be opened in Word
+  the words
+- **Save as Word:** the whole PDF as a DOCX with its text, headings, lists, tables, columns, pictures and links, or
+  opened at once on the Word side
+- **Remove a watermark:** finds words, pictures or drawings that stand behind or over the text on the pages, shows
+  what it found and takes out the ones you tick
 - **Mark:** highlight, underline, strike out, pen, lines, arrows, boxes, ovals
 - **Put on:** pictures, stamps such as PAID or DRAFT, ticks, crosses, the date; page numbers, a watermark
   and lines at the top and foot of every page
 - **Erase area:** takes the words out of the file, not only out of sight
 - **Find** in the whole file, replace one or all, count and mark
 - Files locked with a password open once you type it. Undo works for everything
+
+## The Slides side
+- **Files:** opens PPTX, PPTM (without its macros), PPSX, POTX and the older PPT, PPS and POT; saves PPTX and PPSX;
+  exports PDF, pictures or only the words, and prints
+- **Slides:** new, double, delete, hide, drag to a new place, layouts, slides from another file, all slides small
+- **On a slide:** text boxes, shapes, lines, tables and pictures; drag, size and turn them, line them up, space them
+  evenly, group them, bring them to the front
+- **Text:** fonts, sizes, colours, bullets and numbers, alignment, links, find and replace
+- **Look:** ready designs, backgrounds, slide size, page numbers, changes between slides
+- **Show:** full screen from the start or this slide, with a pen and a pointer; notes for the speaker
+
+## Telling files apart
+**File > Open files with this app** tells Windows about the app. Once you choose it for a kind of file, each kind
+shows the logo in a colour of its own: Word blue, Excel green, PDF red, presentations orange, text grey. The same
+button undoes it. It is set up for the place where the program is now, so press it again after moving the program.
 
 ## The Excel side
 - **Files:** opens XLSX, XLSM (without its macros), older XLS, CSV and TSV; saves XLSX, CSV and TSV;
@@ -167,10 +188,11 @@ Ctrl+L/E/R/J align, Ctrl+[ and ] size, Ctrl+1/2/3 headings, Ctrl+0 normal, Ctrl+
 Ctrl+M indent, Ctrl+K link, Ctrl+D date, Ctrl+Enter page break, Ctrl+Shift+C copy formatting,
 Ctrl+8 formatting marks, Ctrl+Space clear formatting, Shift+F3 change case, F7 next misspelled word,
 F11 focus mode, Ctrl+wheel zoom. Double-click a page's top or bottom to edit its header or footer;
-Esc goes back. Ctrl+click opens a link. Ctrl+Tab goes round Word, Excel and PDF. Alt+Shift+Up or Down moves
+Esc goes back. Ctrl+click opens a link. Ctrl+Tab goes round Word, Excel, PDF and Slides. Alt+Shift+Up or Down moves
 lines, Ctrl+Shift+D doubles them, Ctrl+T adds a tick box, Ctrl+Q works out a sum. The Excel side uses the
 keys known from Excel. Tab moves between table cells; after the last cell the cursor stands
 outside the table, where Enter adds a row and Tab goes on below. On the PDF side Ctrl+M adds another file.
+On the Slides side Ctrl+M adds a slide, Ctrl+D doubles, Ctrl+G groups, F5 starts the show and Shift+F5 starts it here.
 
 ## Limits
 - Opens the older `.doc` but saves it as a new DOCX or another kind, so the original stays as it is.
@@ -190,9 +212,16 @@ outside the table, where Enter adds a row and Tab goes on below. On the PDF side
 - PDF files: a changed line does not push the words after it to the next line. JPEG 2000 and JBIG2 pictures,
   found in some scans, are not shown (they stay in the file). Words in scanned pages are pictures and cannot
   be edited. A saved file has no password and no digital signature any more; the app asks first.
+- PDF to Word: pages that are scans come across as pictures, since the app does not read words out of pictures. A
+  watermark that is part of a scan cannot be taken out.
+- Presentations: animations, sound and video are not played. In PPT files, drawings of the kinds EMF and WMF show as
+  an empty frame. PPT files are saved as PPTX. OpenDocument (ODP) files do not open.
 - Spelling is English only.
 - Theme, background, recent files and added words are kept in `RedInk Office settings.txt` beside the
   program.
+
+## Testing
+[TESTING.md](TESTING.md) is the plan every release goes through.
 
 ## Running it
 - Needs 64-bit Windows 10 or 11. Nothing else.
@@ -214,13 +243,14 @@ clipboard, the printer, handing web links to the browser, and the font files the
 `more` the newer document commands, `guard` file safety, `ui` panels and menus, `ruler` rulers and dragging edges, `draw` pages and printing, `browse` file window, `app` commands, `main` window
 and input. For the Excel side: `cells` `formula` `eval` `funcs` `fx_…` `numbers` the
 engine, `xlsx_…` `xls_in` `csv` its files, `edit` `change` `tools` `things` `rules` changes and undo, `grid`
-`chart` `board` `sheet_…` the screen, keys and commands. For the PDF side: `pdfin` `pdfnames` `pdffont`
+`chart` `board` `sheet_…` the screen, keys and commands. For the Slides side: the files that begin with `show`, and `pptold`
+for PPT. `filetypes` tells Windows about the app. For the PDF side: `pdfin` `pdfnames` `pdffont`
 `pdfscript` `pdfcolour` reading, `pdfdraw` `pdfrun` drawing, `pdfleaf` `pdfbook` changes and saving, `pdfpane`
-`pdfpanel` `pdfdesk` the screen, panels and commands. The word list comes from the English spelling file that ships with the Vim editor.
+`pdfpanel` `pdfdesk` the screen, panels and commands, `pdfwash` watermarks, `pdfword` PDF to Word. The word list comes from the English spelling file that ships with the Vim editor.
 
 ## Building it
 You need Linux or WSL with [Blood](https://github.com/anomalyco/blood) 0.0.20, and the Windows import
-libraries for `user32`, `gdi32`, `shell32` and `winspool`. Set `BLOOD_WINLIBS` to their folder if it is
+libraries for `user32`, `gdi32`, `shell32`, `winspool` and `advapi32`. Set `BLOOD_WINLIBS` to their folder if it is
 not `/opt/blood/winlibs-gui`. Then, in this folder:
 
     blood test

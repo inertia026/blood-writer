@@ -260,6 +260,16 @@ pub fn Deck.left_out(d: Deck, i: u64) -> bool { !d.cards[i].t.flag(0, "show", tr
 
 /// Draws the charts of a slide beforehand, as the stage only knows pictures.
 pub fn App.ready_charts(mut a: App, i: u64) needs { Measure } {
+    let base = a.sw.d.tints(i).base
+    if base != a.sw.d.chart_inks {
+        // Another design: charts are drawn again in its colours.
+        a.sw.d.chart_inks = base.clone()
+        let kept: Vec<(str, Picture)> = []
+        let all = std.mem.replace(mut a.sw.d.pics, [])
+        for p in move all { if !p.0.starts_with("chart:") { kept.push(move p) } }
+        a.sw.d.pics = move kept
+        a.sw.d.fitted = []
+    }
     let list: Vec<(str, f64, f64)> = []
     for c in [i, a.sw.d.cards[i].on, a.sw.d.master_of(i)] {
         let t = a.sw.d.cards[c].t
@@ -283,7 +293,7 @@ pub fn App.ready_charts(mut a: App, i: u64) needs { Measure } {
         // Drawn at twice the size of a screen, within reason.
         let sc = std.f64.min(2.0, 2400.0 / std.f64.max(std.f64.max(q.1, q.2) * 1.3333, 1.0))
         let (w, h) = (std.num.max(near(q.1 * sc * 1.3333), 8), std.num.max(near(q.2 * sc * 1.3333), 8))
-        let p = try { a.chart_picture(calc.chart_alone(b.clone())?, w, h, sc) } catch { _ => Picture { w: 1, h: 1, px: [0xFFE4E7EC] } }
+        let p = try { a.chart_picture(calc.chart_dressed(b.clone(), base)?, w, h, sc) } catch { _ => Picture { w: 1, h: 1, px: [0xFFE4E7EC] } }
         a.sw.d.pics.push(("chart:${q.0}", move p))
     }
 }

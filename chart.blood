@@ -187,7 +187,7 @@ priv fn App.chart_inside(mut a: App, ch: calc.Chart, w: f64, h: f64, sc: f64) ne
             let k = a.k.w.b.find(f.s)
             if k != calc.NONE { code = a.k.w.b.fmt_of(a.k.w.b.look(a.k.w.b.sheets[k.to_u64()].look_at(f.r0, f.c0)).fmt).to_owned() }
         }
-        list.push(Plot { name: if nm.len() > 0 { nm[0].clone() } else { "Series $no" }, v: move v, x: move x, size: move size, colour: if q.color == calc.NONE { calc.CHART_INKS[i % 10] } else { q.color }, kind })
+        list.push(Plot { name: if nm.len() > 0 { nm[0].clone() } else { "Series $no" }, v: move v, x: move x, size: move size, colour: if q.color == calc.NONE { ch.ink(i) } else { q.color }, kind })
     }
     let (l, t, r, b) = (10.0 * sc, 8.0 * sc, w - 12.0 * sc, h - 8.0 * sc)
     let title = ch.title.clone()
@@ -205,7 +205,7 @@ priv fn App.chart_inside(mut a: App, ch: calc.Chart, w: f64, h: f64, sc: f64) ne
     for q in list { n = std.num.max(n, q.v.len()) }
     if ch.legend != 0 {
         let keys: Vec<(str, u32)> = []
-        if round { for i in 0..std.num.min(n, 40) { keys.push((if i < names.len() { names[i].clone() } else { let no = i + 1; "$no" }, calc.CHART_INKS[i % 10])) } } else { for q in list { keys.push((q.name.clone(), q.colour)) } }
+        if round { for i in 0..std.num.min(n, 40) { keys.push((if i < names.len() { names[i].clone() } else { let no = i + 1; "$no" }, ch.ink(i))) } } else { for q in list { keys.push((q.name.clone(), q.colour)) } }
         let face = a.l.fonts.face("Calibri", 0)
         let most: f64 = 0.0
         let total: f64 = 0.0
@@ -533,7 +533,7 @@ priv fn App.chart_round(mut a: App, ch: calc.Chart, list: Vec<Plot>, l: f64, t: 
             let v = (list[k].v[i] ?? 0.0).abs()
             if v <= 0.0 { continue }
             let to = at + v / total * 6.283185307179586
-            a.wedge(x, y, r1, r0, at, to, calc.CHART_INKS[i % 10], 255)
+            a.wedge(x, y, r1, r0, at, to, ch.ink(i), 255)
             if to - at < 6.28 {
                 a.streak(x + r0 * at.sin(), y - r0 * at.cos(), x + r1 * at.sin(), y - r1 * at.cos(), std.f64.max(1.5 * sc, 1.0), 0xFFFFFF)
                 a.streak(x + r0 * to.sin(), y - r0 * to.cos(), x + r1 * to.sin(), y - r1 * to.cos(), std.f64.max(1.5 * sc, 1.0), 0xFFFFFF)
@@ -548,7 +548,7 @@ priv fn App.chart_round(mut a: App, ch: calc.Chart, list: Vec<Plot>, l: f64, t: 
                 at += v / total * 6.283185307179586
                 if v / total < 0.03 { continue }
                 let d = if ring { (r0 + r1) / 2.0 } else { r1 * 0.68 }
-                let c = calc.CHART_INKS[i % 10]
+                let c = ch.ink(i)
                 a.words_at(x + d * m.sin(), y - d * m.cos() + small * 0.35, small, true, 1, calc.format("0%", calc.Val.Num(v / total), false, 11).s, if is_dark(c) { 0xFFFFFF } else { 0x303030 })
             }
         }
