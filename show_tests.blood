@@ -1,0 +1,306 @@
+/// Tests of presentations, and of what the PDF side does with watermarks and Word files.
+namespace writer
+
+/// A presentation with `n` slides, each with a box that says "Slide 1" and so on.
+priv fn deck_of(n: u64) -> Deck {
+    let d = new_deck(0)
+    let l = d.layouts()[1]
+    while d.order.len() < n { let _ = d.new_slide(l, d.order.len()) }
+    for i in 0..n {
+        let c = d.order[i]
+        let k = d.add_text_box(c, 50.0, 400.0, 300.0, 40.0)
+        let .Some(b) = d.cards[c].t.kid(k, "txBody") else { continue }
+        d.cards[c].t.cut_all(b, ["p"])
+        let _ = d.cards[c].t.add(b, "<a:p><a:r><a:t>Slide ${i + 1}</a:t></a:r></a:p>")
+    }
+    d
+}
+priv fn seat_for(x: f64, y: f64, w: f64, h: f64) -> Seat1 { Seat1 { x, y, w, h, m: Shift { a: 1.0, b: 0.0, c: 0.0, d: 1.0, x: 0.0, y: 0.0 } } }
+priv fn order_of(d: Deck) -> str {
+    let o = ""
+    for i in d.order { o.push("${d.words_on(i).replace("Slide ", "").trim()} ") }
+    o.trim().clone()
+}
+priv fn reread(mut d: Deck) -> Deck { read_deck(d.save(false)) ?? Deck.empty() }
+
+test "a presentation is the same after saving" {
+    let d = deck_of(4)
+    assert order_of(d) == "1 2 3 4"
+    d.set_notes(d.order[1], "Say hello\nThen <begin> & go")
+    d.cards[d.order[2]].t.set(0, "show", "0")
+    d.set_ground(d.order[0], .Some(0x112233))
+    d.set_entry(d.order[3], "fade", .Some(5))
+    let g = reread(mut d)
+    assert order_of(g) == "1 2 3 4" && g.w == 960.0 && g.h == 540.0
+    assert g.notes_text(g.order[1]) == "Say hello\nThen <begin> & go"
+    assert g.left_out(g.order[2]) && !g.left_out(g.order[1])
+    assert g.cards[g.order[3]].entry().0 == "fade"
+    assert g.cards[g.order[3]].entry().1 == 5000
+    // And once more, from a file this program wrote itself.
+    assert order_of(reread(mut g)) == "1 2 3 4"
+}
+
+test "slide changes are undone and done again" {
+    let d = deck_of(3)
+    let c = d.order[0]
+    let many = d.cards[c].things().len()
+    d.begin([c], "")
+    let k = d.add_shape(c, "ellipse", seat_for(100.0, 100.0, 80.0, 40.0))
+    assert d.cards[c].things().len() == many + 1
+    d.begin([c], "")
+    d.turn_things(c, [k], 30.0)
+    assert d.seat_of(c, k) is .Some(s) && s.rot == 30.0
+    assert d.undo() && d.seat_of(c, k) is .Some(s) && s.rot == 0.0
+    assert d.undo() && d.cards[c].things().len() == many
+    assert !d.undo()
+    assert d.redo() && d.redo() && !d.redo()
+    assert d.seat_of(c, k) is .Some(s) && s.rot == 30.0
+}
+
+test "a slide goes from one presentation to another with its picture" {
+    let d = deck_of(2)
+    let png = write_png(Picture { w: 2, h: 1, px: [0xFF102030, 0xFF405060] })
+    let _ = d.add_picture(d.order[1], png, 10.0, 10.0, 50.0, 25.0)
+    d.set_notes(d.order[1], "With a picture")
+    let l = d.lift(d.order[1])
+    let o = deck_of(1)
+    let _ = o.land(l, 1)
+    let g = reread(mut o)
+    assert g.order.len() == 2 && g.notes_text(g.order[1]) == "With a picture"
+    let .Some(name) = g.cards[g.order[1]].tied("image") else { assert false; return }
+    assert (g.part(name) ?? []) == png
+}
+
+test "things are grouped, taken apart and lined up" {
+    let d = deck_of(1)
+    let c = d.order[0]
+    let a = d.add_shape(c, "rect", seat_for(100.0, 100.0, 50.0, 50.0))
+    let b = d.add_shape(c, "rect", seat_for(300.0, 200.0, 50.0, 50.0))
+    let .Some(g) = d.group(c, [a, b]) else { assert false; return }
+    let .Some(s) = d.seat_of(c, g) else { assert false; return }
+    assert std.f64.abs(s.x - 100.0) < 0.1 && std.f64.abs(s.w - 250.0) < 0.1 && std.f64.abs(s.h - 150.0) < 0.1
+    d.put_seat(c, g, Seat1 { w: 500.0, ..s })
+    let l = d.ungroup(c, g)
+    assert l.len() == 2
+    let .Some(s) = d.seat_of(c, l[1]) else { assert false; return }
+    // Twice as wide a group leaves its parts twice as wide and as far apart.
+    assert std.f64.abs(s.x - 500.0) < 0.1 && std.f64.abs(s.w - 100.0) < 0.1 && std.f64.abs(s.y - 200.0) < 0.1
+}
+
+test "a table on a slide gains and loses rows and columns" {
+    let d = deck_of(1)
+    let c = d.order[0]
+    let x = d.add_table(c, 2, 3, 50.0, 50.0, 300.0)
+    let (rows, cells) = (d.cards[c].t.at(x, "graphic/graphicData/tbl") is .Some(_), d.cards[c].t.texts_of(x).len())
+    assert rows && cells == 6
+    for q in [(1u32, 9u64), (3, 12), (4, 8), (5, 6)] {
+        let first = d.cards[c].t.texts_of(x)[0]
+        assert d.cards[c].t.table_change(first, q.0)
+        assert d.cards[c].t.texts_of(x).len() == q.1
+    }
+    let g = reread(mut d)
+    let c = g.order[0]
+    let l = g.cards[c].things()
+    assert g.cards[c].t.texts_of(l[l.len() - 1]).len() == 6
+}
+
+test "another slide size keeps everything in its place" {
+    let d = deck_of(1)
+    let c = d.order[0]
+    let k = d.add_shape(c, "rect", seat_for(480.0, 270.0, 96.0, 54.0))
+    d.resize(9144000, 6858000)
+    let .Some(s) = d.seat_of(c, k) else { assert false; return }
+    assert d.w == 720.0 && d.h == 540.0
+    assert s.x >= 300.0 && s.x + s.w <= 720.0 && s.y >= 200.0 && s.y + s.h <= 540.0
+}
+
+test "damaged presentations are refused or read in part, never worse" {
+    let d = deck_of(2)
+    let good = d.save(false)
+    let r: u64 = 12345
+    for n in 0..60u64 {
+        let b = good.clone()
+        for _ in 0..1 + n % 8 {
+            r = (r * 1103515245 + 12345) % 2147483648
+            b[r % b.len()] = (r >> 8 & 255).to_u8()
+        }
+        if n % 3 == 0 { b.truncate(r % good.len()) }
+        if read_deck(b) is .Some(g) { for i in g.order { let _ = g.words_on(i) } }
+    }
+    assert read_deck([]) is .None
+}
+
+// ---- Old presentations -----------------------------------------------------------------------
+
+priv fn le(mut o: Vec<u8>, v: u64, n: u64) { for k in 0..n { o.push((v >> (k * 8) & 255).to_u8()) } }
+/// A record of an old file.
+priv fn rec8(t: u64, no: u64, body: [u8], deep: bool) -> Vec<u8> {
+    let o: Vec<u8> = []
+    le(mut o, no << 4 | (if deep { 15 } else { 0 }), 2)
+    le(mut o, t, 2)
+    le(mut o, body.len(), 4)
+    o.push_bytes(body)
+    o
+}
+priv fn nums8(l: [u64]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    for v in l { le(mut o, v, 4) }
+    o
+}
+/// An old file with one slide: a title kept in the outline and a red box with words of its own.
+priv fn old_show() -> Vec<u8> {
+    let spring: Vec<u8> = []
+    spring.push_str("Spring work")
+    let said = rec8(3999, 0, nums8([0]), false)
+    said.push_bytes(rec8(4008, 0, spring, false))
+    let list = rec8(1011, 0, nums8([2, 0, 1, 256, 0]), false)
+    list.push_bytes(said)
+    let top = rec8(1001, 1, nums8([5760, 4320, 0, 0, 0, 0, 0, 0, 0, 0]), false)
+    top.push_bytes(rec8(4080, 0, list, true))
+    let doc = rec8(1000, 0, top, true)
+    let holder = rec8(0xF00A, 1, nums8([1025, 0xA00]), false)
+    holder.push_bytes(rec8(0xF010, 0, [100, 0, 200, 0, 184, 11, 88, 2], false))
+    holder.push_bytes(rec8(0xF011, 0, rec8(3011, 0, [0, 0, 0, 0, 13, 0, 0, 0], false), true))
+    holder.push_bytes(rec8(0xF00D, 0, rec8(3998, 0, nums8([0]), false), true))
+    let words = rec8(3999, 0, nums8([4]), false)
+    words.push_bytes(rec8(4000, 0, [72, 0, 105, 0], false))
+    let box = rec8(0xF00A, 2, nums8([1026, 0xA00]), false)
+    let look: Vec<u8> = []
+    for q in [(385u64, 0x0000FFu64), (447, 0x100010)] { le(mut look, q.0, 2); le(mut look, q.1, 4) }
+    box.push_bytes(rec8(0xF00B, 2, look, false))
+    box.push_bytes(rec8(0xF010, 0, [232, 3, 200, 0, 184, 11, 208, 7], false))
+    box.push_bytes(rec8(0xF00D, 0, words, true))
+    let all = rec8(0xF004, 0, holder, true)
+    all.push_bytes(rec8(0xF004, 0, box, true))
+    let at = nums8([0, 0, 0, 0, 0])
+    at.push_bytes([0, 0, 0, 0])
+    let slide = rec8(1007, 2, at, false)
+    slide.push_bytes(rec8(1036, 0, rec8(0xF002, 0, rec8(0xF003, 0, all, true), true), true))
+    let show = doc.clone()
+    show.push_bytes(rec8(1006, 0, slide, true))
+    let places = show.len()
+    show.push_bytes(rec8(6002, 0, nums8([1 | 2 << 20, 0, doc.len()]), false))
+    let edit = show.len()
+    show.push_bytes(rec8(4085, 0, nums8([0, 0, 0, places, 1, 2, 0]), false))
+    let user = rec8(4086, 0, nums8([20, 0xE391C05F, edit, 0]), false)
+    // The container: a start, two streams of eight sectors, the list of names, the list of sectors.
+    while show.len() < 4096 { show.push(0) }
+    while user.len() < 4096 { user.push(0) }
+    let o: Vec<u8> = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]
+    while o.len() < 24 { o.push(0) }
+    for v in [0x3Eu64, 3, 0xFFFE, 9, 6, 0, 0, 0] { le(mut o, v, 2) }
+    o.push_bytes(nums8([0, 1, 16, 0, 4096, 0xFFFFFFFE, 0, 0xFFFFFFFE, 0, 17]))
+    while o.len() < 512 { o.push(255) }
+    o.push_bytes(show)
+    o.push_bytes(user)
+    for q in [("Root Entry", 5u64, 0xFFFFFFFFu64, 1u64, 0xFFFFFFFEu64), ("PowerPoint Document", 2, 2, 0xFFFFFFFF, 0), ("Current User", 2, 0xFFFFFFFF, 0xFFFFFFFF, 8)] {
+        let e: Vec<u8> = []
+        for c in to16(q.0) { le(mut e, c.to_u64(), 2) }
+        while e.len() < 64 { e.push(0) }
+        le(mut e, q.0.len() * 2 + 2, 2)
+        le(mut e, q.1, 2)
+        e.push_bytes(nums8([0xFFFFFFFF, q.2, q.3]))
+        while e.len() < 116 { e.push(0) }
+        e.push_bytes(nums8([q.4, if q.1 == 5 { 0 } else { 4096 }, 0]))
+        o.push_bytes(e)
+    }
+    while o.len() < 512 * 18 { o.push(0) }
+    let next: Vec<u64> = [if k == 7 || k == 15 || k == 16 { 0xFFFFFFFE } else if k == 17 { 0xFFFFFFFD } else if k > 17 { 0xFFFFFFFF } else { k + 1 } for k in 0..128u64]
+    o.push_bytes(nums8(next))
+    o
+}
+
+test "an old presentation is read, and damage to it does no harm" {
+    let f = old_show()
+    let .Some(d) = read_old_deck(f) else { assert false; return }
+    assert d.order.len() == 1 && d.w == 720.0 && d.h == 540.0
+    let c = d.order[0]
+    assert d.title_of(c) == "Spring work" && d.words_on(c).contains("Hi")
+    let l = d.cards[c].things()
+    assert l.len() == 2
+    let .Some(s) = d.seat_of(c, l[1]) else { assert false; return }
+    assert s.x == 25.0 && s.y == 125.0 && s.w == 350.0 && s.h == 125.0
+    assert d.cards[c].t.attr_at(l[1], "spPr/solidFill/srgbClr", "val") == "FF0000"
+    assert order_of(reread(mut d)) == order_of(d)
+    let r: u64 = 99
+    for n in 0..300u64 {
+        let b = f.clone()
+        for _ in 0..1 + n % 6 {
+            r = (r * 1103515245 + 12345) % 2147483648
+            b[512 + r % 1100] = (r >> 9 & 255).to_u8()
+        }
+        if read_old_deck(b) is .Some(g) { for i in g.order { let _ = g.words_on(i) } }
+    }
+}
+
+// ---- Watermarks, and PDF files as documents ----------------------------------------------------
+
+priv fn stamped(n: u32) -> Folio {
+    let kids = ""
+    let rest = ""
+    for i in 0..n {
+        let (page, words) = (10 + i * 2, 11 + i * 2)
+        let say = "q 0.85 g BT /F1 70 Tf 0.7 0.7 -0.7 0.7 120 200 Tm (DRAFT COPY) Tj ET Q BT /F1 20 Tf 50 720 Td (Garden part ${i + 1}) Tj ET BT /F1 11 Tf 50 680 Td (The beds are dug over in the spring and then left) Tj 0 -14 Td (to settle for a week before any seeds go in.) Tj ET"
+        kids.push("$page 0 R ")
+        rest.push("$page 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<</Font<</F1 3 0 R>>>>/Contents $words 0 R>> endobj\n$words 0 obj <</Length ${say.len()}>> stream\n$say\nendstream endobj\n")
+    }
+    let d: Vec<u8> = []
+    d.push_str("%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[$kids]/Count $n>> endobj\n3 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>> endobj\n${rest}trailer <</Root 1 0 R>>\n%%EOF")
+    Folio.open(move d, "") ?? Folio.empty()
+}
+priv fn all_words(mut f: Folio, mut fonts: Fonts) -> str needs { Measure } {
+    let o = ""
+    for i in 0..f.leaves.len() {
+        f.read(mut fonts, i)
+        for r in f.rows(i) { o.push("${r.text}|") }
+    }
+    o
+}
+
+test "a watermark is found and taken out, and nothing else" {
+    provide { Measure.Fixed } {
+        let fonts = Fonts.new()
+        let f = stamped(3)
+        assert all_words(mut f, mut fonts).contains("DRAFT COPY")
+        let l = f.washes(mut fonts)
+        assert l.len() > 0
+        assert f.wash_out(mut fonts, [l[0].clone()]) == 3
+        let g = Folio.open(f.save(.None), "") ?? Folio.empty()
+        let now = all_words(mut g, mut fonts)
+        assert !now.contains("DRAFT") && now.contains("Garden part 3") && now.contains("to settle for a week")
+        assert f.undo(false) && all_words(mut f, mut fonts).contains("DRAFT COPY")
+    }
+}
+
+test "a PDF becomes a document with its paragraphs joined" {
+    provide { Measure.Fixed } {
+        let fonts = Fonts.new()
+        let f = stamped(2)
+        let l = f.washes(mut fonts)
+        let _ = f.wash_out(mut fonts, [l[0].clone()])
+        let d = f.to_doc(mut fonts)
+        let all = ""
+        for p in d.paras { all.push("${from16(p.text)}|") }
+        assert all.contains("left to settle for a week before any seeds go in.|")
+        assert all.contains("Garden part 2")
+        assert !all.contains("DRAFT")
+    }
+}
+
+test "every kind of file has a side and an icon" {
+    assert TILES.len() == SORTS.len() + 1
+    for s in SORTS {
+        for x in pieces(s.2, ' ') {
+            match s.0 {
+                "Slides" => { assert deck_kind(x) }
+                "Excel" => { assert sheet_kind(x) }
+                _ => { assert !deck_kind(x) && !sheet_kind(x) }
+            }
+        }
+    }
+    // Each icon is clear at its corners and in its own colour at the edge.
+    for k in 0..TILES.len() {
+        let p = draw_badge(32, k)
+        assert p.px[0] >> 24 < 200 && p.px[32 * 16 + 2] & 0xFFFFFF == TILES[k]
+    }
+}

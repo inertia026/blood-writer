@@ -854,6 +854,8 @@ priv fn Weaver.edges_of(mut w: Weaver, mut all: Vec<Scene>) {
         let up = b.base < all[i].h * 0.11
         if !up && b.base - b.size < all[i].h * 0.89 { continue }
         let s = no_digits(b.text)
+        // A large line that changes from page to page is a title of its own.
+        if up && b.size > 13.5 && s.contains("#") { continue }
         let at: Option<u64> = .None
         for k in 0..seen.len() { if seen[k].2 == up && std.f64.abs(seen[k].1 - b.base) < 3.0 && seen[k].0 == s { at = .Some(k) } }
         if at is .Some(k) { if !seen[k].3.contains(i.to_u32()) { seen[k].3.push(i.to_u32()) } } else if seen.len() < 400 { seen.push((move s, b.base, up, [i.to_u32()])) }
