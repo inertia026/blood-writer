@@ -133,6 +133,9 @@ pub fn folder_names(dir: str) -> Vec<(str, u32)> needs { Win } {
     out
 }
 
+/// Shows the busy pointer until the mouse next moves.
+pub fn show_busy() needs { Win } { let _ = Win.set_cursor(Win.load_cursor(0, 32514)) }
+
 /// Copies text to memory Windows can keep an address of; release it with `free_mem`.
 pub fn keep16(s: [u16]) -> u64 needs { Win } {
     let p = Win.heap_alloc(Win.heap(), 8, s.len() * 2 + 2)

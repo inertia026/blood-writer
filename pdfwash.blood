@@ -303,6 +303,7 @@ pub fn Folio.wash_out(mut f: Folio, mut fonts: Fonts, list: [Wash]) -> u32 needs
 
 /// Looks for watermarks and shows what there is to take out.
 pub fn App.find_washes(mut a: App) needs { All } {
+    show_busy()
     let list = a.pf.f.washes(mut a.l.fonts)
     if list.len() == 0 {
         a.warn("No watermark found", "No words, picture or drawing stands in the same place on the pages. On scanned pages a watermark is part of the picture, and cannot be told apart from it.")

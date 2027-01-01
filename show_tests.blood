@@ -287,6 +287,28 @@ test "a PDF becomes a document with its paragraphs joined" {
     }
 }
 
+test "damaged PDF files do no harm to the converter" {
+    provide { Measure.Fixed } {
+        let fonts = Fonts.new()
+        let f = stamped(2)
+        let good = f.save(.None)
+        let r: u64 = 4321
+        for n in 0..80u64 {
+            let b = good.clone()
+            for _ in 0..1 + n % 9 {
+                r = (r * 1103515245 + 12345) % 2147483648
+                // Other digits and letters reach further into the file than bytes without meaning.
+                b[r % b.len()] = if n % 2 == 0 { (r >> 9 & 255).to_u8() } else { "0123456789 -./<>[]()TjmQqWcmre".byte(r >> 9 & 27) }
+            }
+            if Folio.open(move b, "") is .Some(g) {
+                let g = move g
+                let _ = g.washes(mut fonts)
+                let _ = g.to_doc(mut fonts)
+            }
+        }
+    }
+}
+
 test "every kind of file has a side and an icon" {
     assert TILES.len() == SORTS.len() + 1
     for s in SORTS {

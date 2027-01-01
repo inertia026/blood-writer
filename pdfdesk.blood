@@ -1517,6 +1517,7 @@ pub fn App.write_pdf(mut a: App) needs { All } {
             }
             bytes.push_str(text)
         } else if kind == "docx" {
+            show_busy()
             let d = a.pf.f.to_doc(mut a.l.fonts)
             a.pf.leaves = []
             bytes = try { write_docx(d)? } catch { BadPack {} => [] }
@@ -1551,6 +1552,7 @@ pub fn App.write_pdf(mut a: App) needs { All } {
 
 /// Opens the PDF as a new Word document.
 pub fn App.pdf_to_word(mut a: App) needs { All } {
+    show_busy()
     let d = a.pf.f.to_doc(mut a.l.fonts)
     a.pf.leaves = []
     a.switch(0)
