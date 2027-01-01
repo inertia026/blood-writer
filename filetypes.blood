@@ -1,0 +1,103 @@
+/// Tells Windows, on the user's word, which files this program opens, each kind with an icon of its
+/// own colour, and takes all of that back again. It is written for this user only.
+namespace writer
+
+pub const W_DEFAULTS_ON: u32 = 9311
+pub const W_DEFAULTS_OFF: u32 = 9312
+
+priv const USER: u64 = 0xFFFFFFFF80000001
+priv const EVERYONE: u64 = 0xFFFFFFFF80000000
+
+/// Each kind: its short name, what Windows calls it, and its endings. The icon follows the place here.
+pub const SORTS: [(str, str, str); 5] = [
+    ("Word", "Word document", "docx docm dotx dotm doc rtf"),
+    ("Excel", "Excel workbook", "xlsx xlsm xltx xltm xls csv tsv"),
+    ("PDF", "PDF document", "pdf"),
+    ("Slides", "Presentation", "pptx pptm ppsx ppsm potx potm ppt pps pot"),
+    ("Text", "Text document", "txt md markdown log"),
+]
+
+priv const ABOUT_KEY: str = "Software\\RedInk Office\\Capabilities"
+priv const LISTED: str = "Software\\RegisteredApplications"
+
+/// The class name Windows keeps for a kind.
+priv fn class_of(short: str) -> str { "RedInkOffice.$short" }
+
+priv fn reg_put(key: str, name: str, value: str) -> bool needs { Win } {
+    let v = wide(value)
+    Win.reg_set(USER, wide(key), wide(name), 1, v, v.len().to_u32() * 2) == 0
+}
+
+/// A text in the registry, or nothing.
+priv fn reg_text(root: u64, key: str, name: str) -> str needs { Win } {
+    let v: Vec<u16> = Vec.filled(1024, 0)
+    let n: u32 = 2000
+    if Win.reg_get(root, wide(key), wide(name), 2, 0, mut v.view_of_mut(), mut n) != 0 { return "" }
+    from16(v)
+}
+
+/// Whether Windows has been told, and whether it was told about this very file.
+priv fn told_windows() -> (bool, bool) needs { Win } {
+    let c = class_of(SORTS[0].0)
+    let now = reg_text(USER, "Software\\Classes\\$c\\shell\\open\\command", "")
+    let me = own_path()
+    (now != "", now == "\"$me\" \"%1\"")
+}
+
+pub fn App.ask_defaults(mut a: App) needs { Win } {
+    let (on, same) = told_windows()
+    let more = if on && !same { "\nThe program has moved since this was last done; doing it again puts that right." } else { "" }
+    let buttons: Vec<(u32, str)> = [(W_DEFAULTS_ON, if on { "Do it again" } else { "Set it up" }), (C_CANCEL, "Cancel")]
+    if on { buttons.push((W_DEFAULTS_OFF, "Undo it")) }
+    a.tell("Open files with $APP", "Files will show an icon in their own colour: blue for Word, green for Excel, red for PDF, orange for presentations and grey for plain text.\nWindows then opens its own page, where you choose $APP for each kind. Only you can make that choice.$more", buttons)
+}
+
+/// Writes everything Windows needs to list the program and to give each kind its icon.
+pub fn App.set_defaults(mut a: App) needs { Win } {
+    let me = own_path()
+    let ok = reg_put(ABOUT_KEY, "ApplicationName", APP)
+    ok = reg_put(ABOUT_KEY, "ApplicationDescription", "Documents, sheets, PDF files and presentations in one small program") && ok
+    ok = reg_put(ABOUT_KEY, "ApplicationIcon", "$me,-1") && ok
+    let icon: u64 = 2
+    for s in SORTS {
+        let c = class_of(s.0)
+        let at = "Software\\Classes\\$c"
+        ok = reg_put(at, "", s.1) && ok
+        ok = reg_put("$at\\DefaultIcon", "", "$me,-$icon") && ok
+        ok = reg_put("$at\\shell\\open\\command", "", "\"$me\" \"%1\"") && ok
+        icon += 1
+        for x in pieces(s.2, ' ') {
+            ok = reg_put("$ABOUT_KEY\\FileAssociations", ".$x", c) && ok
+            ok = reg_put("Software\\Classes\\.$x\\OpenWithProgids", c, "") && ok
+            // A kind that no program opens yet needs no choice.
+            if reg_text(EVERYONE, ".$x", "") == "" { ok = reg_put("Software\\Classes\\.$x", "", c) && ok }
+        }
+    }
+    ok = reg_put(LISTED, APP, ABOUT_KEY) && ok
+    Win.shell_told(0x08000000, 0, 0, 0)
+    if !ok {
+        a.warn("Windows did not allow it", "The settings for file types could not be written on this computer. Nothing else has changed.")
+        return
+    }
+    a.close_dialog()
+    a.note = "Now choose $APP on the Windows page"
+    a.repaint()
+    let _ = Win.browse(a.hwnd, wide("open"), wide("ms-settings:defaultapps?registeredAppUser=RedInk%20Office"), 0, 0, 1)
+}
+
+pub fn App.drop_defaults(mut a: App) needs { Win } {
+    for s in SORTS {
+        let c = class_of(s.0)
+        for x in pieces(s.2, ' ') {
+            let _ = Win.reg_drop(USER, wide("Software\\Classes\\.$x\\OpenWithProgids"), wide(c))
+            if reg_text(USER, "Software\\Classes\\.$x", "") == c { let _ = Win.reg_drop(USER, wide("Software\\Classes\\.$x"), wide("")) }
+        }
+        let _ = Win.reg_drop_all(USER, wide("Software\\Classes\\$c"))
+    }
+    let _ = Win.reg_drop(USER, wide(LISTED), wide(APP))
+    let _ = Win.reg_drop_all(USER, wide("Software\\RedInk Office"))
+    Win.shell_told(0x08000000, 0, 0, 0)
+    a.close_dialog()
+    a.note = "Windows no longer lists $APP for your files"
+    a.repaint()
+}

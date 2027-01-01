@@ -58,12 +58,20 @@ priv fn Artist.paint(mut a: Artist, mask: Vec<f64>, x0: f64, y0: f64, c0: u32, x
     }
 }
 
+/// The tiles of the icons for files, after the program's own: documents, sheets, PDF files, slides and plain text.
+pub const TILES: [u32; 6] = [TILE, 0x2B5FC0, 0x107C41, 0xB3261E, 0xD9641A, 0x5B6472]
+
 /// The logo at any size, clear outside its tile: three brush strokes that end as one pen point.
-pub fn draw_logo(size: i32) -> Picture {
+pub fn draw_logo(size: i32) -> Picture { draw_badge(size, 0) }
+
+/// The logo as a kind of file wears it, by its place in `TILES`: pale strokes on a coloured tile.
+pub fn draw_badge(size: i32, kind: u64) -> Picture {
     let a = Artist { size, k: size.to_f64() / 776.0, px: Vec.filled((size * size).to_u64(), [0.0, 0.0, 0.0, 0.0]) }
     let edge = std.f64.max(7.0, 0.5 / a.k)
-    a.paint(a.bar(70.0, 58.0, 830.0, 818.0, 168.0), 0.0, 58.0, 0xE2D0AF, 0.0, 818.0, 0xC9B28A)
-    a.paint(a.bar(70.0 + edge, 58.0 + edge, 830.0 - edge, 818.0 - edge, 168.0 - edge), 0.0, 0.0, TILE, 1.0, 0.0, TILE)
+    let tile = TILES[kind]
+    if kind == 0 { a.paint(a.bar(70.0, 58.0, 830.0, 818.0, 168.0), 0.0, 58.0, 0xE2D0AF, 0.0, 818.0, 0xC9B28A) }
+    if kind != 0 { edge = 0.0 }
+    a.paint(a.bar(70.0 + edge, 58.0 + edge, 830.0 - edge, 818.0 - edge, 168.0 - edge), 0.0, 0.0, tile, 1.0, 0.0, tile)
     let m = read_picture(from_words(STROKES)) ?? Picture { w: 0, h: 0, px: [] }
     if m.w > 0 && size > 0 {
         // Small ones fill more of the tile and are drawn wider, or the strokes would be lost.
@@ -77,6 +85,14 @@ pub fn draw_logo(size: i32) -> Picture {
             if c.3 <= 0.0 { continue }
             let i = (y * size + x).to_u64()
             let p = a.px[i]
+            if kind != 0 {
+                // How far a dot is from the paper says how much of it is ink; dark ink becomes a shade.
+                let (r, g, b) = (c.0 / c.3, c.1 / c.3, c.2 / c.3)
+                let ink = std.f64.min(1.0, std.f64.sqrt((r - 240.0) * (r - 240.0) + (g - 226.0) * (g - 226.0) + (b - 200.0) * (b - 200.0)) / 150.0) * c.3 * p[3]
+                let light = std.f64.min(1.0, 0.74 + (r + g + b) / 1500.0)
+                a.px[i] = [p[0] * (1.0 - ink) + 252.0 * light * ink, p[1] * (1.0 - ink) + 244.0 * light * ink, p[2] * (1.0 - ink) + 230.0 * light * ink, p[3]]
+                continue
+            }
             // Dots partly outside the picture keep the tile's colour there.
             a.px[i] = [p[0] * (1.0 - c.3) + c.0 * p[3], p[1] * (1.0 - c.3) + c.1 * p[3], p[2] * (1.0 - c.3) + c.2 * p[3], p[3]]
         } }
@@ -182,11 +198,13 @@ pub fn with_logo(file: [u8]) -> Option<Vec<u8>> {
     let sizes: [i32; 5] = [16, 24, 32, 48, 256]
     let list: Vec<Kept> = []
     let blob: Vec<u8> = []
+    let groups: Vec<Vec<u8>> = []
+    let id: u32 = 1
+    for kind in 0..TILES.len() {
     let group: Vec<u8> = []
     for v in [0u32, 1, sizes.len().to_u32()] { add_two(mut group, v) }
-    let id: u32 = 1
     for s in sizes {
-        let png = write_png(draw_logo(s))
+        let png = write_png(draw_badge(s, kind))
         list.push(Kept { kind: 3, id, lang: 1033, at: blob.len().to_u32(), len: png.len().to_u32() })
         let side = (s & 255).to_u8()
         group.push_bytes([side, side, 0, 0])
@@ -198,9 +216,13 @@ pub fn with_logo(file: [u8]) -> Option<Vec<u8>> {
         while blob.len() % 8 != 0 { blob.push(0) }
         id += 1
     }
-    list.push(Kept { kind: 14, id: 1, lang: 1033, at: blob.len().to_u32(), len: group.len().to_u32() })
-    blob.push_bytes(group)
-    while blob.len() % 8 != 0 { blob.push(0) }
+    groups.push(move group)
+    }
+    for k in 0..groups.len() {
+        list.push(Kept { kind: 14, id: k.to_u32() + 1, lang: 1033, at: blob.len().to_u32(), len: groups[k].len().to_u32() })
+        blob.push_bytes(groups[k])
+        while blob.len() % 8 != 0 { blob.push(0) }
+    }
     // Windows wants everything it looks up inside the one section, so what was there moves in too.
     for k in kept {
         let from = (k.at - shift).to_u64()

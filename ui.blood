@@ -114,7 +114,7 @@ pub fn App.panel_controls(a: App) -> Vec<Ctl> {
             for i in 0..MADE.len() { list.push((W_MADE0 + i.to_u32(), 0, MADE[i].0)) }
             s.grid(.Button, 3, 30, list)
             s.head("Saving")
-            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute")])
+            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute"), (W_DEFAULTS, I_TICK, "Open files with this app…")])
             a.recent_list(mut s)
         }
         2 => {

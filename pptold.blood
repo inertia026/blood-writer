@@ -1,0 +1,629 @@
+/// Reading the older presentation format, PPT, by building the slides anew. The file is a run of
+/// records inside records; drawings are kept the way old Word and Excel files keep them.
+namespace writer
+
+/// One record: its type, its own number, and where what it holds starts and ends.
+@derive(Copy)
+priv struct Rec8 { t: u64, no: u64, a: u64, e: u64 }
+
+priv fn recs(b: [u8], a: u64, e: u64) -> Vec<Rec8> {
+    let o: Vec<Rec8> = []
+    let i = a
+    let end = std.num.min(e, b.len())
+    while i + 8 <= end {
+        let z = std.num.min(i + 8 + le32(b, i + 4), end)
+        o.push(Rec8 { t: le16(b, i + 2), no: le16(b, i) >> 4, a: i + 8, e: z })
+        i = z
+    }
+    o
+}
+priv fn rec_in(b: [u8], r: Rec8, t: u64) -> Option<Rec8> {
+    for q in recs(b, r.a, r.e) { if q.t == t { return .Some(q) } }
+    .None
+}
+priv fn si32(b: [u8], i: u64) -> i64 { le32(b, i).to_u32().to_i32().to_i64() }
+
+/// How a stretch of text looks. Colours are as the file has them, places in 576ths of an inch.
+@derive(Copy)
+priv struct Tone8 {
+    flags: u64 = 0
+    font: u64 = 0
+    size: u64 = 18
+    colour: u64 = 0x01000000
+    lift: i64 = 0
+    align: u64 = 0
+    bullet: bool = false
+    mark: u64 = 0x2022
+    mark_font: u64 = 999
+    left: i64 = 0
+    first: i64 = 0
+    line: i64 = 100
+    before: i64 = 0
+    after: i64 = 0
+}
+
+/// Applies the settings of a paragraph at `i`, and says where they end.
+priv fn para_tone(b: [u8], i: u64, mut t: Tone8) -> u64 {
+    let m = le32(b, i)
+    let i = i + 4
+    if m & 15 != 0 { if m & 1 != 0 { t.bullet = le16(b, i) & 1 != 0 }; i += 2 }
+    if m & 0x80 != 0 { t.mark = le16(b, i); i += 2 }
+    if m & 0x10 != 0 { t.mark_font = le16(b, i); i += 2 }
+    if m & 0x40 != 0 { i += 2 }
+    if m & 0x20 != 0 { i += 4 }
+    if m & 0x800 != 0 { t.align = le16(b, i); i += 2 }
+    if m & 0x1000 != 0 { t.line = si16(b, i); i += 2 }
+    if m & 0x2000 != 0 { t.before = si16(b, i); i += 2 }
+    if m & 0x4000 != 0 { t.after = si16(b, i); i += 2 }
+    if m & 0x100 != 0 { t.left = si16(b, i); i += 2 }
+    if m & 0x400 != 0 { t.first = si16(b, i); i += 2 }
+    if m & 0x8000 != 0 { i += 2 }
+    if m & 0x100000 != 0 { i += 2 + le16(b, i) * 4 }
+    if m & 0x10000 != 0 { i += 2 }
+    if m & 0xE0000 != 0 { i += 2 }
+    if m & 0x200000 != 0 { i += 2 }
+    i
+}
+/// The same for letters.
+priv fn ink_tone(b: [u8], i: u64, mut t: Tone8) -> u64 {
+    let m = le32(b, i)
+    let i = i + 4
+    if m & 0x3EB7 != 0 {
+        t.flags = (t.flags & ~(m & 7)) | (le16(b, i) & m & 7)
+        i += 2
+    }
+    if m & 0x10000 != 0 { t.font = le16(b, i); i += 2 }
+    for k in [0x200000u64, 0x400000, 0x800000] { if m & k != 0 { i += 2 } }
+    if m & 0x20000 != 0 { t.size = le16(b, i); i += 2 }
+    if m & 0x40000 != 0 { t.colour = le32(b, i); i += 4 }
+    if m & 0x80000 != 0 { t.lift = si16(b, i); i += 2 }
+    i
+}
+
+/// Words with their kind and where their settings are.
+priv struct Said8 { kind: u64 = 4, text: Vec<u16>, a: u64 = 0, e: u64 = 0, number: bool = false }
+
+priv fn said(b: [u8], l: [Rec8]) -> Said8 {
+    let s = Said8 { text: [] }
+    for r in l {
+        match r.t {
+            3999 => { s.kind = le32(b, r.a) }
+            4000 => { for k in 0..(r.e - r.a) / 2 { s.text.push(le16(b, r.a + k * 2).to_u16()) } }
+            4008 => { for k in r.a..r.e { s.text.push(b[k].to_u16()) } }
+            4001 => { s.a = r.a; s.e = r.e }
+            4056 => { s.number = true }
+            _ => {}
+        }
+    }
+    s
+}
+
+/// What slides take from their master.
+priv struct Lead8 {
+    id: u64
+    r: Rec8
+    colours: [u32; 8]
+    tones: Vec<[Tone8; 5]>
+    /// The places kept for titles and text: kind, box and how the text stands.
+    holders: Vec<(u64, [f64; 4], u64)>
+}
+
+/// Turns the numbers of a group's own space into those of the slide.
+@derive(Copy)
+priv struct Fold8 { kx: f64 = 1.0, x: f64 = 0.0, ky: f64 = 1.0, y: f64 = 0.0 }
+priv fn Fold8.on(f: Fold8, q: [f64; 4]) -> [f64; 4] { [q[0] * f.kx + f.x, q[1] * f.ky + f.y, q[2] * f.kx + f.x, q[3] * f.ky + f.y] }
+
+priv struct Ppt {
+    b: Vec<u8>
+    store: Vec<u8>
+    fonts: Vec<str>
+    /// Where each picture starts in `store`, and its name in the new file.
+    blips: Vec<u64>
+    names: Vec<str>
+    colours: [u32; 8]
+    d: Deck
+    left: u32 = 20000
+}
+
+priv fn bgr(v: u64) -> u32 { ((v & 255) << 16 | (v & 0xFF00) | (v >> 16 & 255)).to_u32() }
+priv fn Ppt.ink(z: Ppt, v: u64) -> u32 { if v >> 24 < 8 { z.colours[v >> 24] } else { bgr(v) } }
+priv fn Ppt.dye(z: Ppt, v: u64) -> u32 { if v >> 24 & 8 != 0 { z.colours[v & 7] } else if v >> 24 & 16 != 0 { z.colours[4] } else { bgr(v) } }
+
+priv fn colours_in(b: [u8], r: Rec8, was: [u32; 8]) -> [u32; 8] {
+    let o = was
+    for q in recs(b, r.a, r.e) { if q.t == 2032 && q.no == 1 { for k in 0..8u64 { o[k] = bgr(le32(b, q.a + k * 4)) } } }
+    o
+}
+
+/// The settings of a drawing: number and value, with where a long value lies.
+priv fn traits(b: [u8], r: Rec8) -> Vec<(u64, u64, u64)> {
+    let o: Vec<(u64, u64, u64)> = []
+    for q in recs(b, r.a, r.e) {
+        if q.t != 0xF00B { continue }
+        let long = q.a + q.no * 6
+        for k in 0..q.no {
+            let at = q.a + k * 6
+            if at + 6 > q.e { break }
+            let (id, v) = (le16(b, at), le32(b, at + 2))
+            o.push((id & 0x3FFF, v, if id & 0x8000 != 0 { long } else { 0 }))
+            if id & 0x8000 != 0 { long += v }
+        }
+    }
+    o
+}
+priv fn trait_of(l: [(u64, u64, u64)], id: u64) -> Option<u64> {
+    for q in l { if q.0 == id { return .Some(q.1) } }
+    .None
+}
+/// A switch kept as two bits: whether it is set at all, and to what.
+priv fn switched(l: [(u64, u64, u64)], id: u64, bit: u64, other: bool) -> bool {
+    let v = trait_of(l, id) ?? 0
+    if v & bit << 16 != 0 { v & bit != 0 } else { other }
+}
+
+/// Where a drawing stands: left, top, right and bottom.
+priv fn stand_of(b: [u8], r: Rec8) -> Option<([f64; 4], bool)> {
+    for q in recs(b, r.a, r.e) {
+        if q.t == 0xF00F && q.e - q.a >= 16 { return .Some(([si32(b, q.a).to_f64(), si32(b, q.a + 4).to_f64(), si32(b, q.a + 8).to_f64(), si32(b, q.a + 12).to_f64()], true)) }
+        if q.t == 0xF010 && q.e - q.a >= 16 { return .Some(([si32(b, q.a + 4).to_f64(), si32(b, q.a).to_f64(), si32(b, q.a + 8).to_f64(), si32(b, q.a + 12).to_f64()], false)) }
+        if q.t == 0xF010 && q.e - q.a >= 8 { return .Some(([si16(b, q.a + 2).to_f64(), si16(b, q.a).to_f64(), si16(b, q.a + 4).to_f64(), si16(b, q.a + 6).to_f64()], false)) }
+    }
+    .None
+}
+
+priv const UNIT8: f64 = 1587.5
+priv fn emu8(v: f64) -> i64 { std.f64.clamp(v * UNIT8, -100000000.0, 100000000.0).round().to_i64() }
+
+/// Ready-made shapes by the number old files give them.
+priv const KINDS8: [(u64, str); 72] = [(1, "rect"), (2, "roundRect"), (3, "ellipse"), (4, "diamond"), (5, "triangle"), (6, "rtTriangle"), (7, "parallelogram"), (8, "trapezoid"), (9, "hexagon"), (10, "octagon"), (11, "plus"), (12, "star5"), (13, "rightArrow"), (15, "homePlate"), (16, "cube"), (20, "line"), (21, "plaque"), (22, "can"), (23, "donut"), (32, "line"), (33, "bentConnector2"), (34, "bentConnector3"), (35, "bentConnector4"), (36, "bentConnector5"), (37, "curvedConnector2"), (38, "curvedConnector3"), (39, "curvedConnector4"), (40, "curvedConnector5"), (55, "chevron"), (56, "pentagon"), (57, "noSmoking"), (58, "star8"), (59, "star16"), (60, "star32"), (61, "wedgeRectCallout"), (62, "wedgeRoundRectCallout"), (63, "wedgeEllipseCallout"), (64, "wave"), (65, "foldedCorner"), (66, "leftArrow"), (67, "downArrow"), (68, "upArrow"), (69, "leftRightArrow"), (70, "upDownArrow"), (71, "irregularSeal1"), (72, "irregularSeal2"), (73, "lightningBolt"), (74, "heart"), (76, "quadArrow"), (84, "bevel"), (85, "leftBracket"), (86, "rightBracket"), (87, "leftBrace"), (88, "rightBrace"), (92, "star24"), (95, "blockArc"), (96, "smileyFace"), (109, "flowChartProcess"), (110, "flowChartDecision"), (111, "flowChartInputOutput"), (112, "flowChartPredefinedProcess"), (114, "flowChartDocument"), (116, "flowChartTerminator"), (117, "flowChartPreparation"), (118, "flowChartManualInput"), (119, "flowChartManualOperation"), (120, "flowChartConnector"), (183, "sun"), (184, "moon"), (185, "bracketPair"), (186, "bracePair"), (187, "star4")]
+
+/// The looks of each kind of text on a master, five levels each.
+priv fn tones_in(b: [u8], r: Rec8, was: Vec<[Tone8; 5]>) -> Vec<[Tone8; 5]> {
+    let o = was.clone()
+    for q in recs(b, r.a, r.e) {
+        if q.t != 4003 || q.no > 8 { continue }
+        if q.no >= 5 { o[q.no] = o[if q.no == 6 { 0u64 } else { 1 }] }
+        let i = q.a + 2
+        let l = o[q.no]
+        for k in 0..std.num.min(le16(b, q.a), 5) {
+            if i >= q.e { break }
+            if q.no >= 5 { i += 2 } else if k > 0 { l[k] = l[k - 1] }
+            let t = l[k]
+            i = para_tone(b, i, mut t)
+            i = ink_tone(b, i, mut t)
+            l[k] = t
+        }
+        o[q.no] = l
+    }
+    o
+}
+
+priv fn gap8(tag: str, v: i64) -> str { if v >= 0 { "<a:$tag><a:spcPct val=\"${std.num.min(v, 1000) * 1000}\"/></a:$tag>" } else { "<a:$tag><a:spcPts val=\"${std.num.min(-v, 12000) * 25 / 2}\"/></a:$tag>" } }
+
+/// A text as the paragraphs of a new slide.
+priv fn Ppt.prose(z: Ppt, s: Said8, tones: [[Tone8; 5]]) -> str {
+    let o = ""
+    let n = s.text.len()
+    let kind = std.num.min(s.kind, 8)
+    // Where each run of settings ends, and where it is kept.
+    let forms: Vec<(u64, u64, u64)> = []
+    let inks: Vec<(u64, u64)> = []
+    let i = s.a
+    let at: u64 = 0
+    while i + 10 <= s.e && at <= n {
+        at += le32(z.b, i)
+        let blank = Tone8 {}
+        forms.push((at, std.num.min(le16(z.b, i + 4), 4), i + 6))
+        i = para_tone(z.b, i + 6, mut blank)
+    }
+    at = 0
+    while i + 8 <= s.e && at <= n {
+        at += le32(z.b, i)
+        let blank = Tone8 {}
+        inks.push((at, i + 4))
+        i = ink_tone(z.b, i + 4, mut blank)
+    }
+    let from: u64 = 0
+    let (f, k) = (0u64, 0u64)
+    loop {
+        let to = from
+        while to < n && s.text[to] != 13 { to += 1 }
+        while f < forms.len() && forms[f].0 <= from { f += 1 }
+        let level: u64 = if f < forms.len() { forms[f].1 } else { 0 }
+        let t = tones[kind][level]
+        if f < forms.len() { let _ = para_tone(z.b, forms[f].2, mut t) }
+        o.push("<a:p><a:pPr marL=\"${emu8(t.left.to_f64())}\" indent=\"${emu8((t.first - t.left).to_f64())}\" algn=\"${match t.align { 1 => "ctr", 2 => "r", 3 => "just", _ => "l" }}\"")
+        if level > 0 { o.push(" lvl=\"$level\"") }
+        o.push(">${gap8("lnSpc", if t.line == 0 { 100 } else { t.line })}${gap8("spcBef", t.before)}${gap8("spcAft", t.after)}")
+        if t.bullet && to > from {
+            let odd = t.mark_font < z.fonts.len() && (z.fonts[t.mark_font].starts_with("Wingdings") || z.fonts[t.mark_font].starts_with("Symbol") || z.fonts[t.mark_font].starts_with("Monotype"))
+            let c: u64 = if odd || t.mark >= 0xF000 || t.mark < 33 { match t.mark & 255 { 0xA7 => 0x25AA, 0xD8 => 0x27A2, 0xFC => 0x2713, 0x2D => 0x2013, _ => 0x2022 } } else { t.mark }
+            o.push("<a:buFont typeface=\"Arial\"/><a:buChar char=\"")
+            put_xml(mut o, from16([c.to_u16()]))
+            o.push("\"/>")
+        } else { o.push("<a:buNone/>") }
+        o.push("</a:pPr>")
+        let i = from
+        loop {
+            while k < inks.len() && inks[k].0 <= i { k += 1 }
+            let stop = if k < inks.len() { std.num.min(inks[k].0, to) } else { to }
+            let q = t
+            if k < inks.len() { let _ = ink_tone(z.b, inks[k].1, mut q) }
+            let tag = if i >= to { "endParaRPr" } else { "rPr" }
+            let look = "<a:$tag lang=\"en-US\" sz=\"${std.num.clamp(q.size, 1, 4000) * 100}\" b=\"${q.flags & 1}\" i=\"${q.flags >> 1 & 1}\" u=\"${if q.flags & 4 != 0 { "sng" } else { "none" }}\"${if q.lift != 0 { " baseline=\"${std.num.clamp(q.lift, -100, 100) * 1000}\"" } else { "" }}>${paint_xml(z.ink(q.colour), 100)}"
+            if q.font < z.fonts.len() {
+                look.push("<a:latin typeface=\"")
+                put_xml(mut look, z.fonts[q.font])
+                look.push("\"/>")
+            }
+            look.push("</a:$tag>")
+            if i >= to { if to == from { o.push(look) }; break }
+            let a = i
+            for j in i..stop + 1 {
+                if j < stop && s.text[j] != 11 && !(s.number && s.text[j] == '*') { continue }
+                if j > a {
+                    o.push("<a:r>$look<a:t>")
+                    let w: Vec<u16> = []
+                    for c in s.text[a..j] { if c >= 32 || c == 9 { w.push(c) } }
+                    put_xml(mut o, from16(w))
+                    o.push("</a:t></a:r>")
+                }
+                if j < stop { o.push(if s.text[j] == 11 { "<a:br>$look</a:br>" } else { "<a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"slidenum\">$look<a:t>1</a:t></a:fld>" }) }
+                a = j + 1
+            }
+            i = std.num.max(stop, i + 1)
+        }
+        o.push("</a:p>")
+        if to >= n { break }
+        from = to + 1
+    }
+    o
+}
+
+/// The name in the new file of a picture of the old one, or nothing if it is of a kind not shown.
+priv fn Ppt.blip(mut z: Ppt, no: u64) -> str {
+    if no == 0 || no > z.blips.len() { return "" }
+    if z.names[no - 1] != "" { return if z.names[no - 1] == "-" { "" } else { z.names[no - 1].clone() } }
+    let at = z.blips[no - 1]
+    let end = std.num.min(at + 8 + le32(z.store, at + 4), z.store.len())
+    let kind = le16(z.store, at + 2)
+    let data: Vec<u8> = []
+    if at + 64 < end && kind != 0xF01F { data = picture_in(z.store, at + 8, end) ?? [] }
+    if at + 64 < end && kind == 0xF01F {
+        // A bitmap without the start that a file of its own has.
+        let from = at + 8 + (if le16(z.store, at) >> 4 == 0x7A9 { 33 } else { 17 })
+        let bits = le16(z.store, from + 14)
+        let used = le32(z.store, from + 32)
+        let list = if bits > 8 { 0 } else if used == 0 { 1u64 << bits } else { std.num.min(used, 256) }
+        let file: Vec<u8> = [66, 77]
+        for v in [end - from + 14, 0, 14 + le32(z.store, from) + list * 4] { for k in 0..4u64 { file.push((v >> (k * 8) & 255).to_u8()) } }
+        file.push_bytes(z.store[from..end])
+        if read_picture(file) is .Some(p) { data = write_png(p) }
+    }
+    if data.len() == 0 {
+        z.names[no - 1] = "-"
+        return ""
+    }
+    let name = z.d.fresh_name("ppt/media/image", if image_kind(data) == 2 { "jpeg" } else { "png" })
+    z.d.made.push((name.clone(), move data))
+    z.names[no - 1] = name.clone()
+    name
+}
+
+/// How an area is filled.
+priv fn Ppt.filling(mut z: Ppt, c: u64, l: [(u64, u64, u64)]) -> str {
+    let kind = trait_of(l, 384) ?? 0
+    let one = z.dye(trait_of(l, 385) ?? 0x08000004)
+    let part = std.num.clamp((trait_of(l, 386) ?? 65536) * 100 / 65536, 0, 100).to_i64()
+    if kind >= 1 && kind <= 3 {
+        let name = z.blip(trait_of(l, 390) ?? 0)
+        if name != "" && kind > 1 {
+            let tie = z.d.cards[c].tie("image", name, false)
+            let how = if kind == 2 { "<a:tile tx=\"0\" ty=\"0\" sx=\"100000\" sy=\"100000\" flip=\"none\" algn=\"tl\"/>" } else { "<a:stretch><a:fillRect/></a:stretch>" }
+            return "<a:blipFill><a:blip xmlns:r=\"$OFFICE_NS\" r:embed=\"$tie\"/>$how</a:blipFill>"
+        }
+    }
+    if kind >= 4 && kind <= 7 {
+        let two = z.dye(trait_of(l, 387) ?? 0x08000000)
+        if (trait_of(l, 396) ?? 0) == 100 { let q = one; one = two; two = q }
+        let turn = (trait_of(l, 395) ?? 0).to_u32().to_i32().to_i64() / 65536
+        return "<a:gradFill rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\">${bare_paint(one)}</a:gs><a:gs pos=\"100000\">${bare_paint(two)}</a:gs></a:gsLst><a:lin ang=\"${((90 + turn) % 360 + 360) % 360 * 60000}\" scaled=\"0\"/></a:gradFill>"
+    }
+    paint_xml(one, part)
+}
+priv fn bare_paint(c: u32) -> str { paint_xml(c, 100).replace("<a:solidFill>", "").replace("</a:solidFill>", "") }
+
+/// The outline of a shape drawn by hand.
+priv fn Ppt.outline8(z: Ppt, l: [(u64, u64, u64)]) -> str {
+    let (pts, segs) = (0u64, 0u64)
+    for q in l { if q.2 != 0 { if q.0 == 325 { pts = q.2 } else if q.0 == 326 { segs = q.2 } } }
+    if pts == 0 { return "" }
+    let (x0, y0) = ((trait_of(l, 320) ?? 0).to_u32().to_i32().to_i64(), (trait_of(l, 321) ?? 0).to_u32().to_i32().to_i64())
+    let (x1, y1) = ((trait_of(l, 322) ?? 21600).to_u32().to_i32().to_i64(), (trait_of(l, 323) ?? 21600).to_u32().to_i32().to_i64())
+    if x1 <= x0 || y1 <= y0 { return "" }
+    let n = le16(z.b, pts)
+    let wide = le16(z.b, pts + 4) == 8
+    let o = "<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"${x1 - x0}\" h=\"${y1 - y0}\">"
+    let at: u64 = 0
+    let steps: Vec<(u64, u64)> = []
+    if segs == 0 { steps = [(2, 1), (0, std.num.max(n, 1) - 1)] } else { for k in 0..le16(z.b, segs) { let v = le16(z.b, segs + 6 + k * 2); steps.push((v >> 13, v & 0x1FFF)) } }
+    for q in steps {
+        if q.0 == 3 { o.push("<a:close/>"); continue }
+        if q.0 > 2 { continue }
+        let each: u64 = if q.0 == 1 { 3 } else { 1 }
+        let times = if q.0 == 2 { 1 } else if q.1 == 0 && q.0 == 0 { 1 } else { q.1 }
+        for _ in 0..times {
+            if at + each > n { break }
+            let tag = match q.0 { 1 => "cubicBezTo", 2 => "moveTo", _ => "lnTo" }
+            o.push("<a:$tag>")
+            for _ in 0..each {
+                let (x, y) = if wide { (si32(z.b, pts + 6 + at * 8), si32(z.b, pts + 10 + at * 8)) } else { (si16(z.b, pts + 6 + at * 4), si16(z.b, pts + 8 + at * 4)) }
+                o.push("<a:pt x=\"${x - x0}\" y=\"${y - y0}\"/>")
+                at += 1
+            }
+            o.push("</a:$tag>")
+        }
+    }
+    o.push("</a:path></a:pathLst></a:custGeom>")
+    o
+}
+
+/// Everything in a group, put on slide `c`. From a master only what is not a place for text.
+priv fn Ppt.walk(mut z: Ppt, c: u64, r: Rec8, f: Fold8, lead: Lead8, outline: [Said8], master: bool, deep: u32) {
+    for q in recs(z.b, r.a, r.e) {
+        if z.left == 0 { return }
+        if q.t == 0xF004 { z.thing(c, q, f, lead, outline, master) }
+        if q.t != 0xF003 || deep > 20 { continue }
+        let g = f
+        if rec_in(z.b, q, 0xF004) is .Some(first) {
+            if rec_in(z.b, first, 0xF009) is .Some(own) && stand_of(z.b, first) is .Some(s) {
+                let (l, t) = (si32(z.b, own.a).to_f64(), si32(z.b, own.a + 4).to_f64())
+                let (w, h) = (si32(z.b, own.a + 8).to_f64() - l, si32(z.b, own.a + 12).to_f64() - t)
+                let b = if s.1 { f.on(s.0) } else { s.0 }
+                let (kx, ky) = (if w != 0.0 { (b[2] - b[0]) / w } else { 1.0 }, if h != 0.0 { (b[3] - b[1]) / h } else { 1.0 })
+                g = Fold8 { kx, x: b[0] - l * kx, ky, y: b[1] - t * ky }
+            }
+        }
+        z.walk(c, q, g, lead, outline, master, deep + 1)
+    }
+}
+
+priv fn Ppt.thing(mut z: Ppt, c: u64, r: Rec8, f: Fold8, lead: Lead8, outline: [Said8], master: bool) {
+    let .Some(head) = rec_in(z.b, r, 0xF00A) else { return }
+    let bits = le32(z.b, head.a + 4)
+    // Groups themselves, what was deleted, and the background are not things.
+    if bits & 0x415 != 0 { return }
+    z.left -= 1
+    let l = traits(z.b, r)
+    let holder: u64 = 0
+    if rec_in(z.b, r, 0xF011) is .Some(own) { if rec_in(z.b, own, 3011) is .Some(p) { holder = le8(z.b, p.a + 4) } }
+    if master && holder != 0 { return }
+    let s = Said8 { text: [] }
+    if rec_in(z.b, r, 0xF00D) is .Some(box) {
+        let inner = recs(z.b, box.a, box.e)
+        s = said(z.b, inner)
+        for q in inner {
+            if q.t != 3998 { continue }
+            let no = le32(z.b, q.a)
+            if no < outline.len() { s = Said8 { text: outline[no].text.clone(), number: s.number, ..outline[no] } }
+        }
+    }
+    let stand: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let anchor: u64 = 0
+    let role: u64 = if s.kind == 0 || s.kind == 6 { 1 } else if s.kind == 1 || s.kind == 5 || s.kind > 6 { 2 } else { 0 }
+    if holder != 0 { for h in lead.holders { if h.0 == role { stand = h.1; anchor = h.2 } } }
+    if stand_of(z.b, r) is .Some(q) { stand = if q.1 { f.on(q.0) } else { q.0 } }
+    let wordy = s.text.len() > 0
+    let pib = trait_of(l, 260) ?? 0
+    if holder != 0 && !wordy && pib == 0 { return }
+    let (x, y, w, h) = (std.f64.min(stand[0], stand[2]), std.f64.min(stand[1], stand[3]), std.f64.abs(stand[2] - stand[0]), std.f64.abs(stand[3] - stand[1]))
+    let turn = ((trait_of(l, 4) ?? 0).to_u32().to_i32().to_i64() / 65536 % 360 + 360) % 360
+    if (turn >= 45 && turn < 135) || (turn >= 225 && turn < 315) {
+        // The box of a thing on its side is kept as if it lay flat.
+        x += (w - h) / 2.0
+        y += (h - w) / 2.0
+        let k = w
+        w = h
+        h = k
+    }
+    let at = "<a:xfrm${if turn != 0 { " rot=\"${turn * 60000}\"" } else { "" }}${if bits & 0x40 != 0 { " flipH=\"1\"" } else { "" }}${if bits & 0x80 != 0 { " flipV=\"1\"" } else { "" }}><a:off x=\"${emu8(x)}\" y=\"${emu8(y)}\"/><a:ext cx=\"${emu8(w)}\" cy=\"${emu8(h)}\"/></a:xfrm>"
+    let id = z.d.cards[c].t.top_id(0) + 1
+    let up = z.d.cards[c].shapes()
+    let line = head.no == 20 || (head.no >= 32 && head.no <= 40)
+    let plain = holder != 0 || head.no == 202 || pib != 0
+    let edge = "<a:ln><a:noFill/></a:ln>"
+    if switched(l, 511, 8, !plain) {
+        let w = std.num.clamp(trait_of(l, 459) ?? 9525, 0, 20000000)
+        let dash = match trait_of(l, 462) ?? 0 { 0 => "", 1 | 6 => "dash", 2 | 5 => "sysDot", 7 => "lgDash", 3 | 8 => "dashDot", _ => "lgDashDot" }
+        edge = "<a:ln w=\"$w\">${paint_xml(z.dye(trait_of(l, 448) ?? 0x08000001), 100)}"
+        if dash != "" { edge.push("<a:prstDash val=\"$dash\"/>") }
+        if (trait_of(l, 464) ?? 0) != 0 { edge.push("<a:headEnd type=\"triangle\"/>") }
+        if (trait_of(l, 465) ?? 0) != 0 { edge.push("<a:tailEnd type=\"triangle\"/>") }
+        edge.push("</a:ln>")
+    }
+    if pib != 0 {
+        let name = z.blip(pib)
+        if name != "" {
+            let tie = z.d.cards[c].tie("image", name, false)
+            let cut = ""
+            for q in [(258u64, "l"), (256, "t"), (259, "r"), (257, "b")] {
+                let v = (trait_of(l, q.0) ?? 0).to_u32().to_i32().to_i64()
+                if v != 0 { cut.push(" ${q.1}=\"${v * 100000 / 65536}\"") }
+            }
+            let _ = z.d.cards[c].t.add(up, "<p:pic><p:nvPicPr><p:cNvPr id=\"$id\" name=\"Picture $id\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip xmlns:r=\"$OFFICE_NS\" r:embed=\"$tie\"/><a:srcRect$cut/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>$at<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>$edge</p:spPr></p:pic>")
+            return
+        }
+        // A drawing this program cannot show keeps its place.
+        edge = "<a:ln w=\"9525\">${paint_xml(0xA0A0A0, 100)}<a:prstDash val=\"dash\"/></a:ln>"
+    }
+    let kind = "rect"
+    for q in KINDS8 { if q.0 == head.no { kind = q.1.clone() } }
+    if line {
+        let _ = z.d.cards[c].t.add(up, "<p:cxnSp><p:nvCxnSpPr><p:cNvPr id=\"$id\" name=\"Line $id\"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>$at<a:prstGeom prst=\"$kind\"><a:avLst/></a:prstGeom>$edge</p:spPr></p:cxnSp>")
+        return
+    }
+    let fill = if switched(l, 447, 16, !plain) { z.filling(c, l) } else { "<a:noFill/>" }
+    let form = z.outline8(l)
+    if form == "" {
+        let adj = if head.no == 2 && trait_of(l, 327) is .Some(v) { "<a:gd name=\"adj\" fmla=\"val ${std.num.min(v, 10800) * 100000 / 21600}\"/>" } else { "" }
+        form = "<a:prstGeom prst=\"$kind\"><a:avLst>$adj</a:avLst></a:prstGeom>"
+    }
+    let words = if wordy { z.prose(s, lead.tones) } else { "<a:p><a:endParaRPr lang=\"en-US\"/></a:p>" }
+    anchor = trait_of(l, 135) ?? anchor
+    let pad = ""
+    for q in [(129u64, "lIns", 91440u64), (130, "tIns", 45720), (131, "rIns", 91440), (132, "bIns", 45720)] { pad.push(" ${q.1}=\"${std.num.min(trait_of(l, q.0) ?? q.2, 10000000)}\"") }
+    let title = role == 1 && holder != 0
+    let _ = z.d.cards[c].t.add(up, "<p:sp><p:nvSpPr><p:cNvPr id=\"$id\" name=\"${if title { "Title" } else if wordy { "Text" } else { "Shape" }} $id\"/><p:cNvSpPr/><p:nvPr>${if title { "<p:ph type=\"title\"/>" } else { "" }}</p:nvPr></p:nvSpPr><p:spPr>$at$form$fill$edge</p:spPr><p:txBody><a:bodyPr wrap=\"${if (trait_of(l, 133) ?? 0) == 2 { "none" } else { "square" }}\"$pad anchor=\"${match anchor { 1 | 4 => "ctr", 2 | 5 => "b", _ => "t" }}\"${if anchor >= 3 && anchor <= 5 { " anchorCtr=\"1\"" } else { "" }}><a:noAutofit/></a:bodyPr><a:lstStyle/>$words</p:txBody></p:sp>")
+}
+
+/// The drawing of a slide: what holds its things, and the shape that is its background.
+priv fn board8(b: [u8], r: Rec8) -> (Option<Rec8>, Option<Rec8>) {
+    let .Some(p) = rec_in(b, r, 1036) else { return (.None, .None) }
+    let .Some(g) = rec_in(b, p, 0xF002) else { return (.None, .None) }
+    (rec_in(b, g, 0xF003), rec_in(b, g, 0xF004))
+}
+
+/// Gives slide `c` a background from a slide or master of the old file.
+priv fn Ppt.behind(mut z: Ppt, c: u64, r: Rec8) {
+    let fill = paint_xml(z.colours[0], 100)
+    if board8(z.b, r).1 is .Some(s) {
+        let l = traits(z.b, s)
+        if trait_of(l, 385) is .Some(_) || trait_of(l, 384) is .Some(_) { fill = z.filling(c, l) }
+    }
+    let .Some(k) = z.d.cards[c].t.kid(0, "cSld") else { return }
+    let _ = z.d.cards[c].t.put(k, 0, "<p:bg><p:bgPr>$fill<a:effectLst/></p:bgPr></p:bg>")
+}
+
+/// Everything a master gives its slides.
+priv fn lead_of(b: [u8], id: u64, r: Rec8, tones: Vec<[Tone8; 5]>) -> Lead8 {
+    let o = Lead8 { id, r, colours: colours_in(b, r, [0xFFFFFF, 0, 0x808080, 0, 0xBBE0E3, 0x333399, 0x009999, 0x99CC00]), tones: tones_in(b, r, tones), holders: [] }
+    let .Some(g) = board8(b, r).0 else { return o }
+    for q in recs(b, g.a, g.e) {
+        if q.t != 0xF004 { continue }
+        let .Some(box) = rec_in(b, q, 0xF00D) else { continue }
+        let .Some(at) = stand_of(b, q) else { continue }
+        let kind = said(b, recs(b, box.a, box.e)).kind
+        let l = traits(b, q)
+        if kind < 2 { o.holders.push((kind + 1, at.0, trait_of(l, 135) ?? 0)) }
+    }
+    o
+}
+
+/// The slides of an old file, or `None` if it is not one, is damaged or is locked.
+pub fn read_old_deck(file: [u8]) -> Option<Deck> {
+    let (b, store, user) = shows_in(file)
+    if b.len() < 100 || le32(user, 12) == 0xF3D1C4DF { return .None }
+    // Each part of the file has a number; the newest list says where it is.
+    let places: Vec<u64> = []
+    let edit = le32(user, 16)
+    let root: u64 = 0
+    for _ in 0..2000u32 {
+        if le16(b, edit + 2) != 4085 { break }
+        if root == 0 { root = le32(b, edit + 24) }
+        let list = le32(b, edit + 20)
+        if le16(b, list + 2) == 6002 {
+            let i = list + 8
+            let end = std.num.min(i + le32(b, list + 4), b.len())
+            while i + 4 <= end {
+                let (no, many) = (le32(b, i) & 0xFFFFF, le32(b, i) >> 20)
+                i += 4
+                for k in 0..many {
+                    if i + 4 > end { break }
+                    while places.len() <= no + k { places.push(0) }
+                    if places[no + k] == 0 { places[no + k] = le32(b, i) + 1 }
+                    i += 4
+                }
+            }
+        }
+        let older = le32(b, edit + 16)
+        if older == 0 || older >= edit { break }
+        edit = older
+    }
+    let .Some(top) = part_at(b, places, root, 1000) else { return .None }
+    let (wide, high) = (5760i64, 4320i64)
+    if rec_in(b, top, 1001) is .Some(q) { wide = si32(b, q.a); high = si32(b, q.a + 4) }
+    if wide < 576 || high < 576 || wide > 32256 || high > 32256 { return .None }
+    let z = Ppt { b: [], store: move store, fonts: [], blips: [], names: [], colours: [0, 0, 0, 0, 0, 0, 0, 0], d: bare_deck(0, wide * 3175 / 2, high * 3175 / 2) }
+    let tones: Vec<[Tone8; 5]> = Vec.filled(9, [Tone8 {}, Tone8 {}, Tone8 {}, Tone8 {}, Tone8 {}])
+    if rec_in(b, top, 1010) is .Some(env) {
+        if rec_in(b, env, 2005) is .Some(l) {
+            for q in recs(b, l.a, l.e) {
+                if q.t != 4023 { continue }
+                let w: Vec<u16> = []
+                for k in 0..32u64 { if le16(b, q.a + k * 2) == 0 || q.a + k * 2 >= q.e { break }; w.push(le16(b, q.a + k * 2).to_u16()) }
+                while z.fonts.len() < q.no && q.no < 5000 { z.fonts.push("Arial") }
+                z.fonts.push(from16(w))
+            }
+        }
+        tones = tones_in(b, env, tones)
+    }
+    if rec_in(b, top, 1035) is .Some(g) { if rec_in(b, g, 0xF000) is .Some(g) { if rec_in(b, g, 0xF001) is .Some(g) {
+        for q in recs(b, g.a, g.e) { if q.t == 0xF007 { z.blips.push(le32(b, q.a + 28)); z.names.push("") } }
+    } } }
+    // The masters, the slides with the words of their outline, and the notes.
+    let leads: Vec<Lead8> = []
+    let slides: Vec<(u64, Vec<Said8>)> = []
+    let notes: Vec<(u64, u64)> = []
+    for l in recs(b, top.a, top.e) {
+        if l.t != 4080 { continue }
+        let now: Vec<Rec8> = []
+        for q in recs(b, l.a, l.e) {
+            if l.no == 0 && (q.t == 3999 || q.t == 1011) && now.len() > 0 {
+                let w = said(b, now)
+                if slides.len() > 0 { slides[slides.len() - 1].1.push(move w) }
+                now = []
+            }
+            if q.t != 1011 { if l.no == 0 && (q.t == 3999 || now.len() > 0) { now.push(q) }; continue }
+            let no = le32(b, q.a)
+            match l.no {
+                1 => { if part_at(b, places, no, 1016) is .Some(r) { leads.push(lead_of(b, le32(b, q.a + 12), r, tones)) } }
+                0 => slides.push((no, []))
+                _ => notes.push((le32(b, q.a + 12), no))
+            }
+        }
+        if now.len() > 0 && slides.len() > 0 { let w = said(b, now); slides[slides.len() - 1].1.push(move w) }
+    }
+    if leads.len() == 0 { leads.push(Lead8 { id: 0, r: Rec8 { t: 0, no: 0, a: 0, e: 0 }, colours: [0xFFFFFF, 0, 0x808080, 0, 0xBBE0E3, 0x333399, 0x009999, 0x99CC00], tones: tones.clone(), holders: [] }) }
+    z.b = move b
+    let on = z.d.layouts()[0]
+    for k in z.d.layouts() { if z.d.cards[k].t.attr(0, "type") == "titleOnly" { on = k } }
+    for s in slides {
+        let .Some(r) = part_at(z.b, places, s.0, 1006) else { continue }
+        let at = rec_in(z.b, r, 1007) ?? Rec8 { t: 0, no: 0, a: 0, e: 0 }
+        let (wants, own) = (le32(z.b, at.a + 12), if at.t == 0 { 7 } else { le16(z.b, at.a + 20) })
+        let m: u64 = 0
+        for k in 0..leads.len() { if leads[k].id == wants { m = k } }
+        let c = z.d.new_slide(on, z.d.order.len())
+        for k in z.d.cards[c].things() { z.d.cards[c].t.cut(k) }
+        z.colours = if own & 2 != 0 { leads[m].colours } else { colours_in(z.b, r, leads[m].colours) }
+        z.behind(c, if own & 4 != 0 && leads[m].r.t != 0 { leads[m].r } else { r })
+        if own & 1 != 0 && leads[m].r.t != 0 { if board8(z.b, leads[m].r).0 is .Some(g) { z.walk(c, g, Fold8 {}, leads[m], [], true, 0) } }
+        if board8(z.b, r).0 is .Some(g) { z.walk(c, g, Fold8 {}, leads[m], s.1, false, 0) }
+        if rec_in(z.b, r, 1017) is .Some(q) { if le16(z.b, q.a + 10) & 4 != 0 { z.d.cards[c].t.set(0, "show", "0") } }
+        let about = le32(z.b, at.a + 16)
+        for q in notes {
+            if about == 0 || q.0 != about { continue }
+            let .Some(r) = part_at(z.b, places, q.1, 1008) else { continue }
+            let .Some(g) = board8(z.b, r).0 else { continue }
+            for x in recs(z.b, g.a, g.e) {
+                let .Some(box) = rec_in(z.b, x, 0xF00D) else { continue }
+                let w = said(z.b, recs(z.b, box.a, box.e))
+                if w.kind != 2 || w.text.len() == 0 { continue }
+                let text: Vec<u16> = [if c == 13 { 10u16 } else { c } for c in w.text]
+                z.d.set_notes(c, from16(text))
+            }
+        }
+    }
+    z.d.past = []
+    z.d.at = 0
+    let z = move z
+    .Some(move z.d)
+}
+
+/// A part of the file by its number, if it is of the kind wanted.
+priv fn part_at(b: [u8], places: [u64], no: u64, kind: u64) -> Option<Rec8> {
+    if no >= places.len() || places[no] == 0 { return .None }
+    let at = places[no] - 1
+    if at + 8 > b.len() || le16(b, at + 2) != kind { return .None }
+    .Some(Rec8 { t: kind, no: le16(b, at) >> 4, a: at + 8, e: std.num.min(at + 8 + le32(b, at + 4), b.len()) })
+}

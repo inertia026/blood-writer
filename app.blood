@@ -508,7 +508,7 @@ pub fn App.retitle(mut a: App) needs { Win } {
 // ---- Settings --------------------------------------------------------------------------------
 
 /// Where the running program's file is.
-priv fn own_path() -> str needs { Win } {
+pub fn own_path() -> str needs { Win } {
     let s: Vec<u16> = Vec.filled(1024, 0)
     let _ = Win.module_path(0, mut s.view_of_mut(), 1000)
     from16(s)
@@ -1598,6 +1598,11 @@ pub fn App.run(mut a: App, id: u32) needs { All } {
     if id == S_WORD || id == S_EXCEL || id == P_SIDE || id == D_SIDE {
         a.menu_open = false
         a.switch(if id == D_SIDE { 3 } else if id == P_SIDE { 2 } else if id == S_EXCEL { 1 } else { 0 })
+        return
+    }
+    if id >= W_DEFAULTS && id <= W_DEFAULTS_OFF {
+        a.menu_open = false
+        if id == W_DEFAULTS { a.ask_defaults() } else if id == W_DEFAULTS_ON { a.set_defaults() } else { a.drop_defaults() }
         return
     }
     if a.pdfs {

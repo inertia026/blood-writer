@@ -94,6 +94,12 @@ pub extern service Win {
     fn find_close(h: u64) -> i32 = "FindClose";
     fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW";
 
+    fn reg_set(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr v: [u16], n: u32) -> i32 = "RegSetKeyValueW";
+    fn reg_get(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut v: [u16], mut n: u32) -> i32 = "RegGetValueW";
+    fn reg_drop(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
+    fn reg_drop_all(root: u64, @ptr key: [u16]) -> i32 = "RegDeleteTreeW";
+    fn shell_told(what: i32, flags: u32, a: u64, b: u64) = "SHChangeNotify";
+
     fn heap() -> u64 = "GetProcessHeap";
     fn heap_alloc(h: u64, flags: u32, n: u64) -> u64 = "HeapAlloc";
     fn heap_free(h: u64, flags: u32, p: u64) -> i32 = "HeapFree";

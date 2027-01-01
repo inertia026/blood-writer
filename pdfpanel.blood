@@ -112,6 +112,8 @@ pub fn App.pane_panel(a: App, mut s: Shelf) {
                 s.head("This file")
                 s.grid(.Row, 1, 32, [(P_ABOUT, I_COUNT, "About this file")])
             }
+            s.head("Windows")
+            s.grid(.Row, 1, 32, [(W_DEFAULTS, I_TICK, "Open files with this app…")])
             a.recent_list(mut s)
         }
         2 => {

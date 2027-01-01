@@ -179,7 +179,7 @@ pub fn App.sheet_panel(a: App, mut s: Shelf) {
         1 => {
             s.grid(.Row, 1, 36, [(C_NEW, I_SHEET, "New workbook"), (C_OPEN, I_OPEN, "Open…"), (C_SAVE, I_SAVE, "Save"), (C_SAVE_AS, I_SAVEAS, "Save as…"), (C_PDF, I_PDF, "Export as PDF…"), (C_PRINT, I_PRINT, "Print…")])
             s.head("Saving")
-            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute")])
+            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute"), (W_DEFAULTS, I_TICK, "Open files with this app…")])
             a.recent_list(mut s)
         }
         2 => {

@@ -4,13 +4,13 @@ namespace writer
 
 /// Numbers read past the end of the file are 0, so a damaged file reads as less text.
 @inline(never)
-priv fn le8(b: [u8], i: u64) -> u64 { if i < b.len() { b[i].to_u64() } else { 0 } }
+pub fn le8(b: [u8], i: u64) -> u64 { if i < b.len() { b[i].to_u64() } else { 0 } }
 @inline(never)
-priv fn le16(b: [u8], i: u64) -> u64 { le8(b, i) | le8(b, i + 1) << 8 }
+pub fn le16(b: [u8], i: u64) -> u64 { le8(b, i) | le8(b, i + 1) << 8 }
 @inline(never)
-priv fn le32(b: [u8], i: u64) -> u64 { le16(b, i) | le16(b, i + 2) << 16 }
+pub fn le32(b: [u8], i: u64) -> u64 { le16(b, i) | le16(b, i + 2) << 16 }
 @inline(never)
-priv fn si16(b: [u8], i: u64) -> i64 { le16(b, i).to_u16().to_i16().to_i64() }
+pub fn si16(b: [u8], i: u64) -> i64 { le16(b, i).to_u16().to_i16().to_i64() }
 
 // ---- The streams in the file -----------------------------------------------------------------
 
@@ -35,6 +35,10 @@ priv struct Streams {
     one: Vec<u8> = []
     data: Vec<u8> = []
     book: Vec<u8> = []
+    /// A presentation: its records, its pictures and where its newest list is.
+    show: Vec<u8> = []
+    pics: Vec<u8> = []
+    user: Vec<u8> = []
 }
 
 priv fn streams_of(b: [u8]) -> Option<Streams> {
@@ -79,19 +83,22 @@ priv fn streams_of(b: [u8]) -> Option<Streams> {
         let size = le32(dir, at + 120)
         let from = le32(dir, at + 116)
         let name = from16(name)
-        if !(name == "WordDocument" || name == "0Table" || name == "1Table" || name == "Data" || same_name(name, "Workbook") || same_name(name, "Book")) { continue }
+        if !(name == "WordDocument" || name == "0Table" || name == "1Table" || name == "Data" || same_name(name, "Workbook") || same_name(name, "Book") || name == "PowerPoint Document" || name == "Pictures" || name == "Current User") { continue }
         let s = if size < le32(b, 56) { chain(small, small_next, from, 6, 0) } else { chain(b, next, from, shift, 1) }
         if s.len() > size { s.truncate(size) }
         match name {
             "WordDocument" => { got.main = move s }
             "0Table" => { got.zero = move s }
             "1Table" => { got.one = move s }
+            "PowerPoint Document" => { got.show = move s }
+            "Pictures" => { got.pics = move s }
+            "Current User" => { got.user = move s }
             q if same_name(q, "Workbook") => { got.book = move s }
             q if same_name(q, "Book") => { if got.book.len() == 0 { got.book = move s } }
             _ => { got.data = move s }
         }
     }
-    if got.main.len() < 100 && got.book.len() < 100 { .None } else { .Some(move got) }
+    if got.main.len() < 100 && got.book.len() < 100 && got.show.len() < 100 { .None } else { .Some(move got) }
 }
 
 // ---- What formatting is kept -----------------------------------------------------------------
@@ -967,6 +974,13 @@ pub fn book_in(b: [u8]) -> Vec<u8> {
     let .Some(s) = streams_of(b) else { return [] }
     let s = move s
     move s.book
+}
+
+/// A presentation inside an old file: its records, its pictures, and who saved it last.
+pub fn shows_in(b: [u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let .Some(s) = streams_of(b) else { return ([], [], []) }
+    let s = move s
+    (move s.show, move s.pics, move s.user)
 }
 
 /// The PNG or JPEG file inside a picture's record; it starts after one or two checksums.

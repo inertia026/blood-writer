@@ -48,7 +48,7 @@ pub fn App.deck_panel(a: App, mut s: Shelf) {
             s.head("Save as something else")
             s.grid(.Row, 1, 32, [(D_AS_PNG, I_PICTURE, "Every slide as a picture…"), (D_AS_PIC, I_PICTURE, "Chosen slides as pictures…"), (D_AS_TXT, I_TEXT, "The words…")])
             s.head("Saving")
-            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute"), (D_ABOUT, I_COUNT, "About this file")])
+            s.grid(.Row, 1, 32, [(C_AUTOSAVE, I_CLOCK, "Save by itself every minute"), (W_DEFAULTS, I_TICK, "Open files with this app…"), (D_ABOUT, I_COUNT, "About this file")])
             a.recent_list(mut s)
         }
         2 => {
